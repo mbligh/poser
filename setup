@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Install pinned browser dependencies locally, using only the standard library."""
+import hashlib
+import pathlib
+import shutil
+import tarfile
+import tempfile
+import urllib.request
+
+ROOT = pathlib.Path(__file__).resolve().parent
+VENDOR = ROOT / "vendor"
+VENDOR.mkdir(exist_ok=True)
+
+def download(url, digest, output):
+    print(f"Downloading {url}", flush=True)
+    with urllib.request.urlopen(url, timeout=90) as response, output.open("wb") as out:
+        shutil.copyfileobj(response, out)
+    if hashlib.sha256(output.read_bytes()).hexdigest() != digest:
+        raise RuntimeError(f"Checksum mismatch for {url}")
+
+def package(name, version, folder, digest):
+    with tempfile.TemporaryDirectory(dir=VENDOR) as temp:
+        tmp = pathlib.Path(temp)
+        archive = tmp / "package.tgz"
+        download(f"https://registry.npmjs.org/{name}/-/{name}-{version}.tgz", digest, archive)
+        with tarfile.open(archive) as tar:
+            tar.extractall(tmp, filter="data")
+        target = VENDOR / folder
+        if target.exists():
+            shutil.rmtree(target)
+        (tmp / "package").rename(target)
+
+package("three", "0.170.0", "three", "4a608a355dcaba72e0e5383cdc814303f5b6060b43c238cdf6932dceb699238d")
+package("mannequin-js", "5.2.3", "mannequin", "f4314dca75bcd42bf48d9ef24923372a933aa73f4ec3186f6312911c18084311")
+download("https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/CesiumMan/glTF-Binary/CesiumMan.glb", "b7001eaeea8254bd44773bcd247e78696d94169388fbb2a1800fc69434e777d9", VENDOR / "CesiumMan.glb")
+download("https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/CesiumMan/README.md", "1bf7fa794013d2e0de8c244518936b04d95cba780f4510c8cceee4c23dbc04a8", VENDOR / "CesiumMan.md")
+print("Ready. Run ./serve")

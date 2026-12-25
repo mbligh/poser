@@ -1,0 +1,15 @@
+# Poser project
+
+Goal: approachable self-hosted miniature editor for existing sculpt libraries, with joint posing, interchangeable parts, and printable geometry. The UI should make basic rigging and posing accessible without needing to learn Blender.
+
+## Current prototype
+
+Static Three.js frontend, using locally installed Mannequin.js procedural figures and CesiumMan skinned model. Generic skinned GLB import, joint selection and forward kinematic controls, pose presets for mannequins, rigid STL attachment and local project JSON import/export. Binary STL export bakes the current pose, scales to millimetres, adds an optional round base and rotates to Z-up. Python standard-library HTTP server offers optional headless Blender voxel remeshing. No database for this local-file prototype. Trusted LAN deployment on Debian 13.
+
+## Next iterations
+
+- STL inspection, connected-component selection and separation.
+- Interactive anatomical landmark placement with skeleton templates, automatic weights, and manual correction.
+- Inverse kinematics, joint limits, drag handles and pose mirroring.
+- Preserve fine sculpt detail at export and verify manifoldness, connectivity, minimum thickness and base contact.
+- Add reusable user-defined character and accessory libraries and saved presets; consider MongoDB Atlas if shared persistent metadata is needed.

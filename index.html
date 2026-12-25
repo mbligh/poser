@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Poser · Miniature studio</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{"imports":{"three":"./vendor/three/build/three.module.js","three/addons/":"./vendor/three/examples/jsm/","mannequin":"./vendor/mannequin/src/mannequin.js","mannequin/":"./vendor/mannequin/src/"}}
+</script>
+</head>
+<body>
+<header><div class="brand"><span class="mark">P</span> Poser <small>Miniature studio</small></div><div class="toolbar"><button id="load">Open project</button><button id="save">Save project</button><button class="primary" id="export">Export STL</button></div></header>
+<main>
+<aside class="left">
+<h2>Character</h2>
+<div class="models" id="models">
+<button data-model="male">Male mannequin</button><button data-model="female">Female mannequin</button><button data-model="child">Child mannequin</button><button data-model="cesium">Human · CesiumMan</button>
+</div>
+<button id="import-glb" class="wide">+ Import rigged GLB</button>
+<h2>Pose presets</h2><div class="presets"><button data-pose="neutral">Reset</button><button data-pose="ready">Ready</button><button data-pose="stride">Stride</button><button data-pose="wave">Wave</button></div>
+<h2>Joints</h2><div id="joints"></div>
+</aside>
+<section id="viewport">
+<div class="viewtop"><span id="figure-name">Male mannequin</span><button id="frame">Frame model</button><label class="toggle"><input type="checkbox" id="markers" checked> Joints</label></div>
+<div class="viewbottom"><span>Drag to orbit · Scroll to zoom · Click a joint to pose</span><span id="status" role="status">Loading studio…</span></div>
+</section>
+<aside class="right">
+<h2>Pose <span id="joint-name"></span></h2><div id="sliders"></div>
+<button id="reset-joint" class="wide">Reset joint</button>
+<h2>Accessories</h2><button id="import-stl" class="wide">+ Attach STL to joint</button><div id="accessories"></div><div id="accessory-edit"></div>
+<h2>Print settings</h2>
+<label>Figure height (mm)<input type="number" id="height" min="10" max="200" value="32"></label>
+<label>Base diameter (mm)<input type="number" id="diameter" min="10" max="200" value="32"></label>
+<label>Base thickness (mm)<input type="number" id="thickness" min="1" max="10" step="0.5" value="3"></label>
+<label class="toggle"><input id="base" type="checkbox" checked> Include round base</label>
+<label class="toggle"><input id="repair" type="checkbox" checked> Voxel repair (Blender)</label>
+<label>Voxel size (mm)<input id="voxel" type="number" min=".08" max="1" step=".02" value=".16"></label>
+<p class="muted">Repair fuses overlapping solid geometry and may soften small details. Check the exported model in your slicer.</p>
+</aside>
+</main>
+<input hidden type="file" id="glb-file" accept=".glb"><input hidden type="file" id="stl-file" accept=".stl"><input hidden type="file" id="project-file" accept=".json">
+<script type="module" src="app.js"></script>
+</body></html>

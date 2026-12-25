@@ -24,7 +24,7 @@ const root=new T.Group(), handles=new T.Group();scene.add(root,handles);
 const clay=new T.MeshStandardMaterial({color:0xc7bba6,roughness:.75});
 const baseMat=new T.MeshStandardMaterial({color:0x777e83,roughness:.72});
 const base=new T.Mesh(new T.CylinderGeometry(1,1,1,96),baseMat);scene.add(base);
-const names={male:'Male mannequin',female:'Female mannequin',child:'Child mannequin',cesium:'Human · CesiumMan',glb:'Imported GLB'};
+const names={male:'Male mannequin',female:'Female mannequin',child:'Child mannequin',cesium:'Human · CesiumMan',makehuman:'MakeHuman · anatomical',glb:'Imported GLB'};
 const mannequinJoints=[
  ['body','Body','tilt turn bend'],['torso','Torso','tilt turn bend'],['head','Head','tilt turn nod'],
  ['l_arm','Left shoulder','straddle turn raise'],['l_elbow','Left elbow','bend'],['l_wrist','Left wrist','tilt turn bend'],['l_fingers','Left fingers','bend'],
@@ -32,6 +32,11 @@ const mannequinJoints=[
  ['l_leg','Left hip','straddle turn raise'],['l_knee','Left knee','bend'],['l_ankle','Left ankle','tilt turn bend'],
  ['r_leg','Right hip','straddle turn raise'],['r_knee','Right knee','bend'],['r_ankle','Right ankle','tilt turn bend']
 ];
+const humanNames={spine05:'Hips',spine03:'Waist',spine01:'Chest',neck01:'Neck',head:'Head'};
+for(const [side,label] of [['L','Left'],['R','Right']]){
+ for(const [id,part] of [['clavicle','clavicle'],['upperarm01','shoulder'],['lowerarm01','elbow'],['wrist','wrist'],['upperleg01','hip'],['lowerleg01','knee'],['foot','ankle']])humanNames[id+'.'+side]=label+' '+part;
+ for(let f=1;f<=5;f++)for(let n=1;n<=3;n++)humanNames['finger'+f+'-'+n+'.'+side]=label+' '+['thumb','index','middle','ring','little'][f-1]+' '+n;
+}
 const cesiumNames={Skeleton_torso_joint_1:'Hips',Skeleton_torso_joint_2:'Spine',torso_joint_3:'Chest',Skeleton_neck_joint_1:'Neck',Skeleton_neck_joint_2:'Head',
  Skeleton_arm_joint_R:'Right shoulder',Skeleton_arm_joint_R__2_:'Right elbow',Skeleton_arm_joint_R__3_:'Right wrist',Skeleton_arm_joint_L__4_:'Left shoulder',Skeleton_arm_joint_L__3_:'Left elbow',Skeleton_arm_joint_L__2_:'Left wrist',
  leg_joint_R_1:'Right hip',leg_joint_R_2:'Right knee',leg_joint_R_3:'Right ankle',leg_joint_R_5:'Right foot',leg_joint_L_1:'Left hip',leg_joint_L_2:'Left knee',leg_joint_L_3:'Left ankle',leg_joint_L_5:'Left foot'};
@@ -50,8 +55,8 @@ function align(){
  updateHandles();
 }
 function frame(){
- const b=bound(),center=b.getCenter(new T.Vector3()),size=b.getSize(new T.Vector3());
- orbit.target.copy(center);const d=Math.max(size.y,size.x,size.z,1)*1.8;
+ const b=bound();if(base.visible)b.expandByObject(base);const center=b.getCenter(new T.Vector3()),size=b.getSize(new T.Vector3());
+ orbit.target.copy(center);const d=Math.max(size.y,size.x/Math.max(camera.aspect,.3),size.z,1)*2.5;
  camera.position.copy(center).add(new T.Vector3(d*.45,d*.2,d));orbit.update();
 }
 new ResizeObserver(()=>{const w=vp.clientWidth,h=vp.clientHeight;if(!w||!h)return;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix();}).observe(vp);
@@ -65,7 +70,7 @@ const handleMat=new T.MeshBasicMaterial({color:0xe0b67e,depthTest:false,transpar
 const activeMat=new T.MeshBasicMaterial({color:0x79e1ff,depthTest:false});
 function updateHandles(){
  handles.visible=$('markers').checked;
- for(const p of handles.children){p.position.copy(p.userData.joint.target.getWorldPosition(v));p.material=p.userData.joint===selected?activeMat:handleMat;}
+ for(const p of handles.children){p.position.copy(p.userData.joint.target.getWorldPosition(v));p.material=p.userData.joint===selected?activeMat:handleMat;p.visible=kind!=='makehuman'||!p.userData.joint.id.startsWith('finger')||p.userData.joint===selected;}
 }
 function slider(container,label,value,min,max,step,fn){
  const row=document.createElement('div');row.className='joint-row';const l=document.createElement('span'),out=document.createElement('output');l.textContent=label;out.textContent=Number(value).toFixed(step<1?2:0);row.append(l,out);
@@ -87,10 +92,11 @@ function setupJoints(){
  if(kind==='male'||kind==='female'||kind==='child'){
   joints=mannequinJoints.map(([id,label,axes])=>{let object=model[id];axes=axes.split(' ');const values=axes.map(a=>Number(object[a])||0);return {id,label,object,target:id.endsWith('fingers')?model[id[0]+'_wrist']:object,axes,values,initial:[...values],mannequin:true};});
  }else{
-  joints=[];model.traverse(o=>{if(o.isBone){joints.push({id:o.name||'bone-'+joints.length,label:cesiumNames[o.name]||o.name||'Bone '+(joints.length+1),object:o,target:o,axes:['X rotation','Y rotation','Z rotation'],values:[0,0,0],initial:[0,0,0],rest:o.quaternion.clone()});}});
+  joints=[];model.traverse(o=>{if(o.isBone&&(kind!=='makehuman'||Object.hasOwn(humanNames,o.userData.name||o.name))){joints.push({id:(kind==='makehuman'?o.userData.name:o.name)||'bone-'+joints.length,label:(kind==='makehuman'?humanNames[o.userData.name||o.name]:cesiumNames[o.name])||o.name||'Bone '+(joints.length+1),object:o,target:o,axes:['X rotation','Y rotation','Z rotation'],values:[0,0,0],initial:[0,0,0],rest:o.quaternion.clone()});}});
  }
+ if(kind==='makehuman')joints.sort((a,b)=>Object.values(humanNames).indexOf(a.label)-Object.values(humanNames).indexOf(b.label));
  handles.clear();for(const j of joints){const p=new T.Mesh(handleGeo,handleMat);p.renderOrder=100;p.userData.joint=j;handles.add(p);}
- select(joints[0]||null);
+ select(joints.find(j=>j.label==='Hips')||joints[0]||null);
 }
 function b64(buffer){const bytes=new Uint8Array(buffer);let s='';for(let i=0;i<bytes.length;i+=32768)s+=String.fromCharCode(...bytes.subarray(i,i+32768));return btoa(s);}
 function unb64(str){return Uint8Array.from(atob(str),c=>c.charCodeAt(0)).buffer;}
@@ -98,9 +104,9 @@ async function changeModel(type,data=null){
  if(loading)return;loading=true;msg('Loading character…');
  try{
   let next;
-  if(type==='cesium'||type==='glb'){
+  if(type==='cesium'||type==='makehuman'||type==='glb'){
    const loader=new GLTFLoader();
-   const gltf=type==='cesium'?await loader.loadAsync('vendor/CesiumMan.glb'):await loader.parseAsync(data,'');
+   const gltf=type==='glb'?await loader.parseAsync(data,''):await loader.loadAsync(type==='makehuman'?'vendor/MakeHuman.glb':'vendor/CesiumMan.glb');
    next=gltf.scene;let count=0;next.traverse(o=>{if(o.isBone)count++;});
    if(!count)throw Error('This GLB has no skeleton. Import a rigged GLB or attach an STL component.');
   }else next=new ({male:Male,female:Female,child:Child}[type])();
@@ -113,6 +119,7 @@ async function changeModel(type,data=null){
   const scale=1.7/sz.y;model.scale.multiplyScalar(scale);model.position.sub(center.multiplyScalar(scale));
   setupJoints();align();frame();
   $('figure-name').textContent=names[kind];document.querySelectorAll('[data-model]').forEach(b=>b.classList.toggle('active',b.dataset.model===kind));
+  document.querySelectorAll('[data-pose]').forEach(b=>{b.disabled=kind!=='male'&&kind!=='female'&&kind!=='child'&&b.dataset.pose!=='neutral';});
   renderAccessories();msg(joints.length+' pose controls');
  }catch(e){console.error(e);msg(e.message);throw e;}finally{loading=false;}
 }
@@ -127,7 +134,7 @@ function preset(name){
 }
 let down;
 renderer.domElement.addEventListener('pointerdown',e=>{down=[e.clientX,e.clientY];});
-renderer.domElement.addEventListener('pointerup',e=>{if(!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>6||!handles.visible)return;const rect=renderer.domElement.getBoundingClientRect(),ray=new T.Raycaster();ray.setFromCamera(new T.Vector2((e.clientX-rect.left)/rect.width*2-1,-(e.clientY-rect.top)/rect.height*2+1),camera);const hit=ray.intersectObjects(handles.children)[0];if(hit)select(hit.object.userData.joint);});
+renderer.domElement.addEventListener('pointerup',e=>{if(!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>6||!handles.visible)return;const rect=renderer.domElement.getBoundingClientRect(),ray=new T.Raycaster();ray.setFromCamera(new T.Vector2((e.clientX-rect.left)/rect.width*2-1,-(e.clientY-rect.top)/rect.height*2+1),camera);const hit=ray.intersectObjects(handles.children.filter(p=>p.visible))[0];if(hit)select(hit.object.userData.joint);});
 function addAccessory(data,name,j,transform=null){
  if(!j)throw Error('Select a joint first.');
  const geometry=new STLLoader().parse(data);geometry.computeBoundingBox();const box=geometry.boundingBox,sz=box.getSize(new T.Vector3());const largest=Math.max(sz.x,sz.y,sz.z);if(!Number.isFinite(largest)||largest<=0)throw Error('Invalid STL dimensions.');

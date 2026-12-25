@@ -3,6 +3,7 @@
 import hashlib
 import pathlib
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import urllib.request
@@ -34,4 +35,18 @@ package("three", "0.170.0", "three", "4a608a355dcaba72e0e5383cdc814303f5b6060b43
 package("mannequin-js", "5.2.3", "mannequin", "f4314dca75bcd42bf48d9ef24923372a933aa73f4ec3186f6312911c18084311")
 download("https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/CesiumMan/glTF-Binary/CesiumMan.glb", "b7001eaeea8254bd44773bcd247e78696d94169388fbb2a1800fc69434e777d9", VENDOR / "CesiumMan.glb")
 download("https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/CesiumMan/README.md", "1bf7fa794013d2e0de8c244518936b04d95cba780f4510c8cceee4c23dbc04a8", VENDOR / "CesiumMan.md")
+if shutil.which("blender"):
+    with tempfile.TemporaryDirectory() as temp:
+        source = pathlib.Path(temp)
+        base = "https://raw.githubusercontent.com/makehumancommunity/makehuman/master/makehuman/data/"
+        for path, digest in [
+            ("3dobjs/base.obj", "8e761e6624b8f54536409135d1636da63b32486a90d4897f84e121d144f6fb4c"),
+            ("rigs/default.mhskel", "99f179bce0aa850b45d4191a1d0d234c5851f881c057439470ded3bddf729a24"),
+            ("rigs/default_weights.mhw", "0f3641d651ae3d00ad6b4ccee43142edb109d3bd909d27d9e4139ef1beed8625"),
+        ]:
+            download(base + path, digest, source / pathlib.Path(path).name)
+        subprocess.run(["blender", "-b", "--factory-startup", "-t", "2", "--python-exit-code", "1",
+                        "--python", str(ROOT / "makehuman-model"), "--", str(source), str(VENDOR / "MakeHuman.glb")], check=True)
+else:
+    print("Blender unavailable: skipping MakeHuman model generation.")
 print("Ready. Run ./serve")

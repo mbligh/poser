@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Build a rigged GLB from the CC0 MakeHuman body, skeleton and weights."""
+import bpy
+import json
+import sys
+from mathutils import Vector
+from pathlib import Path
+
+source, output = map(Path, sys.argv[sys.argv.index("--") + 1:])
+vertices, faces = [], []
+group = ""
+for line in (source / "base.obj").read_text().splitlines():
+    fields = line.split()
+    if not fields:
+        continue
+    if fields[0] == "v":
+        x, y, z = map(float, fields[1:4])
+        vertices.append(Vector((x, -z, y)) * .1)
+    elif fields[0] == "g":
+        group = fields[1]
+    elif fields[0] == "f" and group in ("body", "helper-l-eye", "helper-r-eye"):
+        faces.append([int(p.split("/")[0]) - 1 for p in fields[1:]])
+used = sorted({i for face in faces for i in face})
+indices = {old: new for new, old in enumerate(used)}
+rig = json.loads((source / "default.mhskel").read_text())
+weights = json.loads((source / "default_weights.mhw").read_text())["weights"]
+def point(name):
+    ids = rig["joints"][name]
+    return sum((vertices[i] for i in ids), Vector()) / len(ids)
+
+bpy.ops.object.select_all(action="SELECT")
+bpy.ops.object.delete(use_global=False)
+mesh = bpy.data.meshes.new("MakeHuman body")
+mesh.from_pydata([vertices[i] for i in used], [], [[indices[i] for i in face] for face in faces])
+mesh.update()
+obj = bpy.data.objects.new("MakeHuman", mesh)
+bpy.context.collection.objects.link(obj)
+for poly in mesh.polygons:
+    poly.use_smooth = True
+arm = bpy.data.armatures.new("MakeHuman skeleton")
+skeleton = bpy.data.objects.new("MakeHuman rig", arm)
+bpy.context.collection.objects.link(skeleton)
+skeleton.select_set(True)
+bpy.context.view_layer.objects.active = skeleton
+bpy.ops.object.mode_set(mode="EDIT")
+for name, info in rig["bones"].items():
+    bone = arm.edit_bones.new(name)
+    bone.head = point(info["head"])
+    bone.tail = point(info["tail"])
+    if bone.length < .00001:
+        bone.tail = bone.head + Vector((0,0,.001))
+    plane = rig["planes"].get(info.get("rotation_plane"))
+    if plane:
+        a,b,c = map(point, plane)
+        normal = (b-a).cross(c-a)
+        if normal.length > 1e-8:
+            bone.align_roll(normal.normalized())
+for name, info in rig["bones"].items():
+    if info["parent"]:
+        arm.edit_bones[name].parent = arm.edit_bones[info["parent"]]
+bpy.ops.object.mode_set(mode="OBJECT")
+for name, entries in weights.items():
+    if name not in rig["bones"]:
+        continue
+    vg = obj.vertex_groups.new(name=name)
+    for index, value in entries:
+        if index in indices and value > 0:
+            vg.add([indices[index]], value, "REPLACE")
+# The original mesh and original weight indices are retained.
+obj.parent = skeleton
+mod = obj.modifiers.new("MakeHuman deformation", "ARMATURE")
+mod.object = skeleton
+bpy.ops.export_scene.gltf(filepath=str(output), export_format="GLB", export_animations=False)

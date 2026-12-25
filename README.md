@@ -12,11 +12,11 @@ cd poser
 ./serve --host 0.0.0.0
 ```
 
-Open http://slagg:8789 on your LAN. Blender is optional if you turn off voxel repair. Setup downloads pinned and checksummed Three.js, Mannequin.js and CesiumMan assets. No Node.js or database required. The browser uses only local assets after setup. The HTTP server has no authentication and is intended for a trusted LAN only. Do not expose it directly to the internet.
+Open http://slagg:8789 on your LAN. Blender is needed to generate the anatomical MakeHuman character and to repair exported meshes. The mannequins, CesiumMan and raw STL export can work without it. Setup downloads pinned and checksummed Three.js, Mannequin.js and CesiumMan assets. No Node.js or database required. The browser uses only local assets after setup. The HTTP server has no authentication and is intended for a trusted LAN only. Do not expose it directly to the internet.
 
 ## Use
 
-- Choose a mannequin or the skinned CesiumMan demonstration model.
+- Choose a mannequin the rigged anatomical MakeHuman base body (unclothed), or the skinned CesiumMan demonstration model.
 - Click the gold joint markers or select a named joint in the list. Adjust sliders. A generic imported skeleton uses local XYZ rotational offsets.
 - Try mannequin pose presets or manually adjust each joint. Generic GLB poses are manual.
 - Import a rigged GLB with embedded geometry. Import STL accessories and attach them to a selected joint. Adjust position, rotation and size.
@@ -31,4 +31,5 @@ The prototype does not yet automatically separate or re-rig full STL sculptures,
 - [Mannequin.js](https://github.com/boytchev/mannequin.js), Pavel Boytchev, GPL-3.0 (5.2.3).
 - [Three.js](https://github.com/mrdoob/three.js), MIT (r170).
 - [CesiumMan](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CesiumMan), © 2017 Cesium, CC BY 4.0. The Cesium logo is a Cesium mark. The studio displays neutral material, without the texture. Original model attribution is downloaded alongside the model in vendor/CesiumMan.md.
+- [MakeHuman](https://github.com/makehumancommunity/makehuman), base mesh, skeleton and weights, CC0 (Data Collection AB, Joel Palmius and Jonas Hauquier). The setup script builds a weighted GLB from the original body and eye geometry and omits construction helper meshes.
 - Blender, GPL.

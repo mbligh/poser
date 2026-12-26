@@ -296,7 +296,7 @@ function hasRaiseLimit(j){return j.id.endsWith('_arm');}
 function isHip(j){return /^(Hips|Left hip|Right hip)$/.test(j.label);}
 function namedRange(j,axis){
  if(isHip(j))return [-90,90];
- if(j.label==='Waist'||j.label==='Chest')return [-45,45];
+ if(j.label==='Waist'||j.label==='Chest'||j.label==='Head')return [-45,45];
  if(j.label==='Neck')return axis==='X rotation'?[-70,70]:[-90,90];
  if(/^(Left|Right) wrist$/.test(j.label))return [-90,90];
  if(!j.mannequin&&/^(Left|Right) elbow$/.test(j.label)){
@@ -308,7 +308,6 @@ function namedRange(j,axis){
  if(axis==='turn'&&j.id.endsWith('_ankle'))return [-30,30];
  if(axis==='turn'&&j.id.endsWith('_arm'))return [-90,90];
  if(axis==='raise'&&hasRaiseLimit(j))return [-90,180];
- if(axis==='tilt'&&j.id==='head')return [-90,90];
  return null;
 }
 function angleRange(j,i){

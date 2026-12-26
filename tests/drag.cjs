@@ -44,7 +44,9 @@ for(const [label,part,axis,limit,other] of [
  ['Right ankle','Right foot (Right ankle)','turn',30,'tilt'],
  ['Left shoulder','Left upper arm (Left shoulder)','turn',90,'raise'],
  ['Right shoulder','Right upper arm (Right shoulder)','turn',90,'raise'],
- ['Head','Head','tilt',90,'turn']
+ ['Head','Head','tilt',45,'turn'],
+ ['Head','Head','turn',45,'nod'],
+ ['Head','Head','nod',45,'tilt']
 ]){
  await page.getByRole('button',{name:part,exact:true}).click();
  const control=page.locator('#sliders input[aria-label="'+axis[0].toUpperCase()+axis.slice(1)+'"]');
@@ -58,11 +60,11 @@ for(const [label,part,axis,limit,other] of [
  assert(Math.abs(actual+limit)<1e-5,label+' negative drag bound: '+actual);
  await page.evaluate(x=>window.testPose.editAngle(...x),[label,other,130]);
  const values=(await state()).values[label];
- const axisIndex=label==='Head'?0:1;
+ const axisIndex=['tilt','turn','nod'].indexOf(axis);
  assert(Math.abs(values[axisIndex])<=limit+1e-5,label+' coupled angle bound');
  await page.getByRole('button',{name:'Reset part',exact:true}).click();
 }
-console.log('Ankle and shoulder turn and head tilt limits verified');
+console.log('Ankle and shoulder turn and head limits verified');
 for(const side of ['Left','Right']){
  const label=side+' shoulder';
  await page.getByRole('button',{name:side+' upper arm ('+label+')',exact:true}).click();
@@ -176,6 +178,7 @@ console.log('Waist limits verified on all three axes');
 async function checkRigLimits(){
  const controls=[
   ['Chest','Chest',Array(3).fill([-45,45])],
+  ['Head','Head',Array(3).fill([-45,45])],
   ['Neck','Neck',[[-70,70],[-90,90],[-90,90]]]
  ];
  for(const side of ['Left','Right']){
@@ -196,7 +199,7 @@ async function checkRigLimits(){
    }
   }
  }
- console.log((await state()).kind,'chest, neck, hand, forearm and lower-leg limits verified');
+ console.log((await state()).kind,'chest, head, neck, hand, forearm and lower-leg limits verified');
 }
 await checkRigLimits();
 await page.locator('#ik').check();await page.locator('#drag-axis').selectOption('auto');await page.locator('#markers').check();

@@ -155,21 +155,30 @@ for(const name of ['Hips','Left upper leg (Left hip)','Right upper leg (Right hi
  const limits=await page.locator('#sliders input').evaluateAll(inputs=>inputs.map(o=>[o.min,o.max]));
  assert.deepStrictEqual(limits,Array(3).fill(['-90','90']));
 }
-for(const side of ['Left','Right']){
- const label=side+' knee';
- await page.getByRole('button',{name:side+' lower leg ('+label+')',exact:true}).click();
- const limits=await page.locator('#sliders input').evaluateAll(inputs=>inputs.map(o=>[o.min,o.max]));
- assert.deepStrictEqual(limits,[['-45','45'],['-180','180'],['-180','180']]);
- for(const value of [-100,100,0]){
-  await page.evaluate(args=>window.testPose.editAngle(...args),[label,'X rotation',value]);
-  assert.equal((await state()).values[label][0],Math.sign(value)*45);
+async function checkLowerLegs(){
+ for(const side of ['Left','Right']){
+  const label=side+' knee';
+  await page.getByRole('button',{name:side+' lower leg ('+label+')',exact:true}).click();
+  const limits=await page.locator('#sliders input').evaluateAll(inputs=>inputs.map(o=>[Number(o.min),Number(o.max)]));
+  assert.deepStrictEqual(limits,[[-45,45],[-45,45],[-135,0]]);
+  for(const [i,[min,max]] of limits.entries()){
+   for(const [value,expected] of [[-180,min],[180,max],[0,0]]){
+    await page.evaluate(args=>window.testPose.editAngle(...args),[label,'XYZ'[i]+' rotation',value]);
+    assert.equal((await state()).values[label][i],expected);
+   }
+  }
  }
+ console.log((await state()).kind,'lower-leg limits verified');
 }
+await checkLowerLegs();
 await page.locator('#ik').check();await page.locator('#drag-axis').selectOption('auto');await page.locator('#markers').check();
 initial=await state();p=await point('Left wrist');r=await dragTo(p,80,-110);
 assert(r.down.drag.parents.includes('Left elbow'));assert(r.active.drag.error<144);assert.notDeepStrictEqual(r.after.values['Left elbow'],initial.values['Left elbow']);console.log('weighted IK angles',r.after.values['Left elbow'],r.after.values['Left shoulder']);
 await page.locator('#markers').uncheck();p=await page.evaluate(()=>window.testPose.surface('Right elbow'));r=await dragTo(p,-55,-55);assert.equal(r.down.drag.label,'Right elbow');assert.notDeepStrictEqual(r.after.values['Right shoulder'],r.down.values['Right shoulder']);
 await page.screenshot({path:output('poser-drag-human.png')});
 await page.locator('#repair').uncheck();download=page.waitForEvent('download');await page.locator('#export').click();file=await download;await file.saveAs(output('poser-drag.stl'));assert(fs.statSync(output('poser-drag.stl')).size>1000);
-console.log('export',file.suggestedFilename(),fs.statSync(output('poser-drag.stl')).size);assert.equal(errors.length,0);await browser.close();
+console.log('export',file.suggestedFilename(),fs.statSync(output('poser-drag.stl')).size);await page.locator('[data-model="cesium"]').click();
+await page.waitForFunction(()=>window.testPose.inspect().kind==='cesium');
+await checkLowerLegs();
+assert.equal(errors.length,0);await browser.close();
 })().catch(e=>{console.error(e);process.exit(1)});

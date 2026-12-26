@@ -1,4 +1,4 @@
-import { catalog, itemsFor, restFrames, buildItem } from './equipment.js?v=20261226-assets';
+import { catalog, itemsFor, restFrames, buildItem, oppositeBone, mirrorFrame, reflectGeometry, mirrorAttachment, mirrorGrip } from './equipment.js?v=20261226-mirror';
 import { loadDetails, detailOffsets } from './detail-shapes.js';
 import { garment } from './clothing.js?v=20261226-assets';
 import { smoothBody, detailedGarment, foldSettings, hasFolds } from './surface-detail.js';
@@ -675,7 +675,7 @@ const validDimensions=value=>Array.isArray(value)&&value.length===3&&value.every
 function addAccessory(data,name,j,transform=null){
  if(!j)throw Error('Select a joint first.');
  const geometry=new STLLoader().parse(data);geometry.computeBoundingBox();const box=geometry.boundingBox,sz=box.getSize(new T.Vector3());const largest=Math.max(sz.x,sz.y,sz.z);if(!Number.isFinite(largest)||largest<=0)throw Error('Invalid STL dimensions.');
- geometry.center();const mesh=new T.Mesh(geometry,clay);j.target.add(mesh);
+ geometry.center();if(transform?.mirrored===true)reflectGeometry(geometry,new T.Matrix4().makeScale(-1,1,1));const mesh=new T.Mesh(geometry,clay);j.target.add(mesh);
  const worldScale=j.target.getWorldScale(new T.Vector3()).x;
  const a={name,data,slot,joint:j.id,mesh,scale:.3/largeOrOne(largest)/worldScale,position:[0,0,0],rotation:[0,0,0],factor:1};
  if(transform){
@@ -792,7 +792,12 @@ function updateAccessory(a){
 }
 const catalogMaterials=new Map();
 function refitItem(a){
- const fitted=buildItem(bodyRig,a.catalog,a.joint,a.slot,a.dimensions);
+ const from=a.mirrored?oppositeBone(a.joint):a.joint;
+ const fitted=buildItem(bodyRig,a.catalog,from,a.slot,a.dimensions);
+ if(a.mirrored){
+  const c=mirrorFrame(bodyRig,from,a.joint);
+  reflectGeometry(fitted.geometry,c);fitted.position.applyMatrix4(c);fitted.basis.premultiply(c);
+ }
  a.mesh.geometry.dispose();a.mesh.geometry=fitted.geometry;a.mesh.userData.fitPosition=fitted.position;a.mesh.userData.fitBasis=fitted.basis;
  updateAccessory(a);
 }
@@ -990,6 +995,12 @@ function renderAccessory(){
   const grip=document.createElement('button');grip.className='wide';grip.textContent='Grip item';
   grip.onclick=()=>{if(a.savedGrip)applySavedGrip(a.savedGrip);else{gripHand(a);refreshSliders();align();}};box.append(grip);
  }
+ const destination=mirrorDestination(a);
+ if(destination){
+  const move=document.createElement('button'),copy=document.createElement('button');
+  move.className=copy.className='wide';move.textContent='Mirror to '+partName(destination.joint);copy.textContent='Mirror copy to '+partName(destination.joint);
+  move.onclick=()=>mirrorActiveEquipment(a,false);copy.onclick=()=>mirrorActiveEquipment(a,true);box.append(move,copy);
+ }
  const save=document.createElement('button');save.className='wide';save.textContent='Save to equipment library';save.onclick=()=>openEquipmentSave(a);box.append(save);
  const remove=document.createElement('button');remove.className='wide danger';remove.textContent='Remove item';remove.onclick=()=>{a.mesh.removeFromParent();a.mesh.geometry.dispose();accessories=accessories.filter(x=>x!==a);activeAccessory=null;align();renderAccessories();renderAccessory();};box.append(remove);
 }
@@ -1005,14 +1016,29 @@ function rigKey(){
  for(let i=0;i<signature.length;i++)hash=Math.imul(hash^signature.charCodeAt(i),16777619);
  return 'glb:'+ (hash>>>0).toString(16);
 }
+function mirrorDestination(item){
+ if(!bodyRig||item.source||item.fitted)return null;
+ const id=oppositeBone(item.joint),j=joints.find(j=>j.id===id);
+ if(!j||!bodyRig.frames.has(item.joint)||!bodyRig.frames.has(id))return null;
+ const location=item.slot==='Left hand'?'Right hand':item.slot==='Right hand'?'Left hand':item.slot;
+ return {joint:j,slot:location};
+}
 function renderLibrary(){
- const menu=$('library-items'),prior=menu.value;
- const compatible=libraryItems.filter(e=>e.slot===slot&&e.rig===rigKey()&&(e.fitted?!!bodyRig:joints.some(j=>j.id===e.joint)));
- menu.replaceChildren(...compatible.map(e=>new Option(e.name,e.id)));
- if(!compatible.length)menu.append(new Option('No saved items',''));
- if(compatible.some(e=>e.id===prior))menu.value=prior;
- menu.disabled=!compatible.length;
- for(const id of ['equip-library','export-library','delete-library'])$(id).disabled=!compatible.length;
+ const menu=$('library-items'),prior=menu.value,rig=rigKey(),choices=[];
+ for(const e of libraryItems.filter(e=>e.rig===rig)){
+  if(e.slot===slot&&(e.fitted?!!bodyRig:joints.some(j=>j.id===e.joint)))choices.push([e.name,e.id]);
+  const dest=mirrorDestination(e);
+  if(dest?.slot===slot)choices.push([e.name+' (mirrored to '+partName(dest.joint)+')',e.id+':mirror']);
+ }
+ menu.replaceChildren(...choices.map(([name,id])=>new Option(name,id)));
+ if(!choices.length)menu.append(new Option('No saved items',''));
+ if(choices.some(([,id])=>id===prior))menu.value=prior;
+ menu.disabled=!choices.length;
+ for(const id of ['equip-library','export-library','delete-library'])$(id).disabled=!choices.length;
+}
+function librarySelection(){
+ const [id,mode]=$('library-items').value.split(':');
+ return {id,mirror:mode==='mirror'};
 }
 async function libraryAPI(path='',options={}){
  const r=await fetch('/api/equipment'+path,options);
@@ -1058,7 +1084,7 @@ function equipmentRecord(a,name,withGrip){
  else{
   const j=joints.find(j=>j.id===a.joint);
   if(!j)throw Error('Attachment joint no longer exists.');
-  Object.assign(item,{joint:a.joint,scale:a.scale,factor:a.factor,position:a.position.slice(),rotation:a.rotation.slice(),rotationQuat:a.rotationQuat.slice(),dimensions:a.dimensions.slice(),figureStretch:a.figureStretch.slice(),boneScale:j.target.getWorldScale(new T.Vector3()).x});
+  Object.assign(item,{joint:a.joint,scale:a.scale,factor:a.factor,position:a.position.slice(),rotation:a.rotation.slice(),rotationQuat:a.rotationQuat.slice(),dimensions:a.dimensions.slice(),figureStretch:a.figureStretch.slice(),boneScale:j.target.getWorldScale(new T.Vector3()).x,mirrored:a.mirrored===true});
   if(a.catalog)item.catalog=a.catalog;else item.data=b64(a.data);
  }
  return {version:1,rig:rigKey(),item,grip:withGrip?captureGrip(a):null};
@@ -1083,41 +1109,67 @@ $('save-equipment-form').onsubmit=async e=>{
 };
 $('save-equipment-dialog').onclose=()=>{saveCandidate=null;};
 $('refresh-library').onclick=()=>refreshLibrary(true);
+function mirroredRecord(record){
+ const destination=mirrorDestination(record.item);
+ if(!destination)throw Error('This item has no compatible opposite-side joint.');
+ return {...record,item:mirrorAttachment(bodyRig,record.item),grip:mirrorGrip(bodyRig,record.grip)};
+}
+function equipEquipmentRecord(record){
+ if(record.rig!==rigKey())throw Error('Item is not compatible with this rig.');
+ const a=record.item;
+ if(a.source)addClothing(a);
+ else{
+  const j=joints.find(j=>j.id===a.joint);if(!j)throw Error('Attachment joint is unavailable.');
+  // Imported items have a fixed physical size at the normalized figure scale.
+  const transform=Object.fromEntries(['name','slot','joint','scale','factor','position','rotation','rotationQuat','dimensions','figureStretch','mirrored'].filter(k=>Object.hasOwn(a,k)).map(k=>[k,a[k]]));
+  if(a.catalog)addCatalog(a.catalog,a.slot,transform);
+  else{
+   transform.scale=a.scale*a.boneScale/j.target.getWorldScale(new T.Vector3()).x;
+   addAccessory(unb64(a.data),a.name,j,transform);
+  }
+  if(record.grip){
+   activeAccessory.savedGrip=record.grip;applySavedGrip(record.grip);renderAccessory();
+  }
+ }
+ return activeAccessory;
+}
+function mirrorActiveEquipment(a,copy){
+ if(!accessories.includes(a))return;
+ try{
+  // When mirroring an equipped wrist item, use the live finger pose. The
+  // opposite hand changes only; the user's arm and original grip stay put.
+  const record=mirroredRecord(equipmentRecord(a,a.name,true));
+  const next=equipEquipmentRecord(record);
+  if(!copy){
+   a.mesh.removeFromParent();a.mesh.geometry.dispose();accessories=accessories.filter(item=>item!==a);
+   activeAccessory=next;renderAccessories();renderAccessory();align();
+  }
+  msg((copy?'Copied ':'Mirrored ')+a.name+' to '+partName(joints.find(j=>j.id===next.joint)));
+ }catch(e){msg(e.message);}
+}
 $('equip-library').onclick=async()=>{
- const id=$('library-items').value,current=model,location=slot;if(!id)return;
+ const {id,mirror}=librarySelection(),current=model,location=slot;if(!id)return;
  const button=$('equip-library');button.disabled=true;
  try{
-  const record=await libraryAPI('/'+id);
+  let record=await libraryAPI('/'+id);
   if(model!==current||slot!==location)return;
-  if(record.rig!==rigKey()||record.item.slot!==location)throw Error('Item is not compatible with this rig or slot.');
-  const a=record.item;
-  if(a.source)addClothing(a);
-  else{
-   const j=joints.find(j=>j.id===a.joint);if(!j)throw Error('Attachment joint is unavailable.');
-   // Imported items have a fixed physical size at the normalized figure scale.
-   // Compensate for different uniform root scales on compatible imported rigs.
-   const transform=Object.fromEntries(['name','slot','joint','scale','factor','position','rotation','rotationQuat','dimensions','figureStretch'].filter(k=>Object.hasOwn(a,k)).map(k=>[k,a[k]]));
-   if(a.catalog)addCatalog(a.catalog,a.slot,transform);
-   else{
-    transform.scale=a.scale*a.boneScale/j.target.getWorldScale(new T.Vector3()).x;
-    addAccessory(unb64(a.data),a.name,j,transform);
-   }
-   if(record.grip){
-    activeAccessory.savedGrip=record.grip;applySavedGrip(record.grip);renderAccessory();
-   }
-  }
-  msg('Equipped '+a.name);
+  if(record.rig!==rigKey())throw Error('Item is not compatible with this rig.');
+  if(mirror)record=mirroredRecord(record);
+  if(record.item.slot!==location)throw Error('Item is not compatible with this slot.');
+  equipEquipmentRecord(record);
+  msg('Equipped '+record.item.name+(mirror?' (mirrored)':''));
  }catch(e){msg(e.message);}finally{renderLibrary();}
 };
 $('export-library').onclick=async()=>{
- const id=$('library-items').value;if(!id)return;
+ const {id,mirror}=librarySelection();if(!id)return;
  try{
-  const record=await libraryAPI('/'+id),name=record.item.name.replace(/[^a-z0-9_-]+/gi,'-').replace(/^-+|-+$/g,'')||'equipment';
+  let record=await libraryAPI('/'+id);if(mirror)record=mirroredRecord(record);
+  const name=record.item.name.replace(/[^a-z0-9_-]+/gi,'-').replace(/^-+|-+$/g,'')||'equipment';
   download(JSON.stringify(record),name+'.poser-equipment.json','application/json');
  }catch(e){msg(e.message);}
 };
 $('delete-library').onclick=async()=>{
- const id=$('library-items').value,entry=libraryItems.find(e=>e.id===id);
+ const {id}=librarySelection(),entry=libraryItems.find(e=>e.id===id);
  if(!entry||!confirm('Delete saved equipment "'+entry.name+'"? Existing projects keep their copies.'))return;
  try{await libraryAPI('/'+id,{method:'DELETE'});await refreshLibrary();msg('Removed '+entry.name+' from equipment library');}
  catch(e){msg(e.message);}

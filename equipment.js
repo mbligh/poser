@@ -197,3 +197,63 @@ export function buildItem(rig,id,joint,slot,dimensions=[1,1,1]){
  geometry.scale(...dimensions);geometry.applyMatrix4(local);geometry.computeBoundingBox();geometry.computeBoundingSphere();
  return {geometry,position:origin.applyMatrix4(frame),basis:local};
 }
+
+// A sagittal reflection in the unposed figure, expressed between two
+// anatomical bone-local coordinate frames. Strip scale and translation;
+// each attachment retains its own size and offset relative to its anchor.
+export const oppositeBone=id=>typeof id==='string'&&/\.[LR]$/.test(id)?id.slice(0,-1)+(id.endsWith('.L')?'R':'L'):null;
+export function mirrorFrame(rig,from,to=oppositeBone(from)){
+ const a=rig.frames.get(from),b=rig.frames.get(to);
+ if(!a||!b)throw Error('No corresponding opposite-side attachment joint.');
+ return new T.Matrix4().extractRotation(b).invert()
+  .multiply(new T.Matrix4().makeScale(-1,1,1))
+  .multiply(new T.Matrix4().extractRotation(a));
+}
+
+// A reflection reverses handedness: reverse triangle winding as well as
+// transforming vertices and normals, so printed surfaces still face out.
+export function reflectGeometry(g,m){
+ g.applyMatrix4(m);
+ if(g.index){
+  for(let i=0;i<g.index.count;i+=3){
+   const a=g.index.getX(i+1);g.index.setX(i+1,g.index.getX(i+2));g.index.setX(i+2,a);
+  }
+  g.index.needsUpdate=true;
+ }else for(const attr of Object.values(g.attributes)){
+  for(let i=0;i<attr.count;i+=3)for(let k=0;k<attr.itemSize;k++){
+   const a=attr.getComponent(i+1,k);attr.setComponent(i+1,k,attr.getComponent(i+2,k));attr.setComponent(i+2,k,a);
+  }
+  attr.needsUpdate=true;
+ }
+ g.computeBoundingBox();g.computeBoundingSphere();
+ return g;
+}
+
+// Raw props use a fixed X-reflected copy of their original geometry; the
+// remaining transform must stay right-handed. Catalog props instead use a
+// mirrored anatomical fit from the opposite bone, so conjugate both edits.
+export function mirrorAttachment(rig,item){
+ const joint=oppositeBone(item.joint),c=mirrorFrame(rig,item.joint,joint),ci=c.clone().invert();
+ const q=new T.Matrix4().makeRotationFromQuaternion(new T.Quaternion().fromArray(item.rotationQuat));
+ const correction=item.catalog?ci:new T.Matrix4().makeScale(-1,1,1);
+ const rotation=new T.Quaternion().setFromRotationMatrix(c.clone().multiply(q).multiply(correction)).normalize();
+ const euler=new T.Euler().setFromQuaternion(rotation,'XYZ');
+ const stretch=c.clone().multiply(new T.Matrix4().fromArray(item.figureStretch)).multiply(ci);
+ // Keep exactly affine: avoid rounding differences in the persisted matrix.
+ stretch.setPosition(0,0,0);stretch.elements[3]=stretch.elements[7]=stretch.elements[11]=0;stretch.elements[15]=1;
+ const slot=item.slot==='Left hand'?'Right hand':item.slot==='Right hand'?'Left hand':item.slot;
+ return {...item,joint,slot,mirrored:!item.mirrored,rotationQuat:rotation.toArray(),
+  rotation:[euler.x,euler.y,euler.z].map(T.MathUtils.radToDeg),
+  position:new T.Vector3().fromArray(item.position).applyMatrix4(c).toArray(),
+  figureStretch:stretch.toArray()};
+}
+
+export function mirrorGrip(rig,grip){
+ if(!grip)return null;
+ return Object.fromEntries(Object.entries(grip).map(([id,values])=>{
+  const opposite=oppositeBone(id),c=mirrorFrame(rig,id,opposite);
+  const rotation=new T.Matrix4().makeRotationFromEuler(new T.Euler(...values.map(T.MathUtils.degToRad),'XYZ'));
+  const e=new T.Euler().setFromRotationMatrix(c.clone().multiply(rotation).multiply(c.clone().invert()),'XYZ');
+  return [opposite,[e.x,e.y,e.z].map(T.MathUtils.radToDeg)];
+ }));
+}

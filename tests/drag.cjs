@@ -27,6 +27,16 @@ async function dragTo(p,dx,dy,button='left'){
  await page.mouse.move(...p);await page.mouse.down({button});let down=await state();assert(down.drag,'no drag');await page.mouse.move(p[0]+dx,p[1]+dy,{steps:5});await page.waitForTimeout(300);let active=await state();console.log('drag active',active.drag);await page.mouse.up({button});return {down,active,after:await state()};
 }
 
+for(const label of ['Left wrist','Right wrist']){
+ for(const axis of ['tilt','turn','bend']){
+  for(const v of [120,-120,0]){
+   const a=await page.evaluate(args=>window.testPose.editAngle(...args),[label,axis,v]);
+   assert(Math.abs(a-Math.sign(v)*90)<0.001,label+axis+a);
+  }
+ }
+}
+console.log('mannequin hands passed');
+
 // Named anatomical limits are used for the slider, mouse/IK trial setter,
 // and coupled edits to another rotational axis.
 for(const [label,part,axis,limit,other] of [
@@ -163,12 +173,22 @@ for(const value of [-90,90,0]){
  assert.deepStrictEqual((await state()).values.Waist,Array(3).fill(value/2));
 }
 console.log('Waist limits verified on all three axes');
-async function checkLowerLegs(){
+async function checkRigLimits(){
+ const controls=[
+  ['Chest','Chest',Array(3).fill([-45,45])],
+  ['Neck','Neck',[[-70,70],[-90,90],[-90,90]]]
+ ];
  for(const side of ['Left','Right']){
-  const label=side+' knee';
-  await page.getByRole('button',{name:side+' lower leg ('+label+')',exact:true}).click();
+  controls.push(
+   [side+' knee',side+' lower leg ('+side+' knee)',[[-45,45],[-45,45],[-135,0]]],
+   [side+' wrist',side+' hand ('+side+' wrist)',Array(3).fill([-90,90])],
+   [side+' elbow',side+' forearm ('+side+' elbow)',[[-180,180],[-90,90],[-110,45]]]
+  );
+ }
+ for(const [label,name,ranges] of controls){
+  await page.getByRole('button',{name,exact:true}).click();
   const limits=await page.locator('#sliders input').evaluateAll(inputs=>inputs.map(o=>[Number(o.min),Number(o.max)]));
-  assert.deepStrictEqual(limits,[[-45,45],[-45,45],[-135,0]]);
+  assert.deepStrictEqual(limits,ranges,label);
   for(const [i,[min,max]] of limits.entries()){
    for(const [value,expected] of [[-180,min],[180,max],[0,0]]){
     await page.evaluate(args=>window.testPose.editAngle(...args),[label,'XYZ'[i]+' rotation',value]);
@@ -176,9 +196,9 @@ async function checkLowerLegs(){
    }
   }
  }
- console.log((await state()).kind,'lower-leg limits verified');
+ console.log((await state()).kind,'chest, neck, hand, forearm and lower-leg limits verified');
 }
-await checkLowerLegs();
+await checkRigLimits();
 await page.locator('#ik').check();await page.locator('#drag-axis').selectOption('auto');await page.locator('#markers').check();
 initial=await state();p=await point('Left wrist');r=await dragTo(p,80,-110);
 assert(r.down.drag.parents.includes('Left elbow'));assert(r.active.drag.error<144);assert.notDeepStrictEqual(r.after.values['Left elbow'],initial.values['Left elbow']);console.log('weighted IK angles',r.after.values['Left elbow'],r.after.values['Left shoulder']);
@@ -187,6 +207,6 @@ await page.screenshot({path:output('poser-drag-human.png')});
 await page.locator('#repair').uncheck();download=page.waitForEvent('download');await page.locator('#export').click();file=await download;await file.saveAs(output('poser-drag.stl'));assert(fs.statSync(output('poser-drag.stl')).size>1000);
 console.log('export',file.suggestedFilename(),fs.statSync(output('poser-drag.stl')).size);await page.locator('[data-model="cesium"]').click();
 await page.waitForFunction(()=>window.testPose.inspect().kind==='cesium');
-await checkLowerLegs();
+await checkRigLimits();
 assert.equal(errors.length,0);await browser.close();
 })().catch(e=>{console.error(e);process.exit(1)});

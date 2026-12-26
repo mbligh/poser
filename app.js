@@ -40,6 +40,7 @@ for(const [side,label] of [['L','Left'],['R','Right']]){
 const cesiumNames={Skeleton_torso_joint_1:'Hips',Skeleton_torso_joint_2:'Spine',torso_joint_3:'Chest',Skeleton_neck_joint_1:'Neck',Skeleton_neck_joint_2:'Head',
  Skeleton_arm_joint_R:'Right shoulder',Skeleton_arm_joint_R__2_:'Right elbow',Skeleton_arm_joint_R__3_:'Right wrist',Skeleton_arm_joint_L__4_:'Left shoulder',Skeleton_arm_joint_L__3_:'Left elbow',Skeleton_arm_joint_L__2_:'Left wrist',
  leg_joint_R_1:'Right hip',leg_joint_R_2:'Right knee',leg_joint_R_3:'Right ankle',leg_joint_R_5:'Right foot',leg_joint_L_1:'Left hip',leg_joint_L_2:'Left knee',leg_joint_L_3:'Left ankle',leg_joint_L_5:'Left foot'};
+let drag=null;
 let model,kind='male',joints=[],selected=null,accessories=[],activeAccessory=null,glbData=null,busy=false,loading=false;
 const rad=T.MathUtils.degToRad, v=new T.Vector3();
 const msg=x=>$('status').textContent=x;
@@ -55,12 +56,14 @@ function align(){
  updateHandles();
 }
 function frame(){
+ // Clear any residual camera motion before framing a newly selected model.
+ const damping=orbit.enableDamping;orbit.enableDamping=false;orbit.update();orbit.enableDamping=damping;
  const b=bound();if(base.visible)b.expandByObject(base);const center=b.getCenter(new T.Vector3()),size=b.getSize(new T.Vector3());
  orbit.target.copy(center);const d=Math.max(size.y,size.x/Math.max(camera.aspect,.3),size.z,1)*2.5;
  camera.position.copy(center).add(new T.Vector3(d*.45,d*.2,d));orbit.update();
 }
 new ResizeObserver(()=>{const w=vp.clientWidth,h=vp.clientHeight;if(!w||!h)return;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix();}).observe(vp);
-renderer.setAnimationLoop(()=>{orbit.update();renderer.render(scene,camera);});
+renderer.setAnimationLoop(()=>{orbit.update();if(drag?.moved)solveDrag();renderer.render(scene,camera);});
 function select(j){selected=j;activeAccessory=null;renderJoints();renderSliders();renderAccessory();updateHandles();}
 function renderJoints(){
  $('joints').replaceChildren(...joints.map(j=>{const b=document.createElement('button');b.textContent=j.label;b.classList.toggle('active',j===selected);b.onclick=()=>select(j);return b;}));
@@ -70,7 +73,7 @@ const handleMat=new T.MeshBasicMaterial({color:0xe0b67e,depthTest:false,transpar
 const activeMat=new T.MeshBasicMaterial({color:0x79e1ff,depthTest:false});
 function updateHandles(){
  handles.visible=$('markers').checked;
- for(const p of handles.children){p.position.copy(p.userData.joint.target.getWorldPosition(v));p.material=p.userData.joint===selected?activeMat:handleMat;p.visible=kind!=='makehuman'||!p.userData.joint.id.startsWith('finger')||p.userData.joint===selected;}
+ for(const p of handles.children){p.position.copy(p.userData.joint.target.getWorldPosition(v));p.material=p.userData.joint===selected?activeMat:handleMat;p.visible=p.userData.joint===selected||(!p.userData.joint.id.endsWith('fingers')&&(kind!=='makehuman'||!p.userData.joint.id.startsWith('finger')));}
 }
 function slider(container,label,value,min,max,step,fn){
  const row=document.createElement('div');row.className='joint-row';const l=document.createElement('span'),out=document.createElement('output');l.textContent=label;out.textContent=Number(value).toFixed(step<1?2:0);row.append(l,out);
@@ -81,19 +84,36 @@ function renderSliders(){
  const box=$('sliders');box.replaceChildren();$('joint-name').textContent=selected?.label||'';
  if(!selected)return;
  const j=selected;
- j.axes.forEach((axis,i)=>slider(box,axis[0].toUpperCase()+axis.slice(1),j.values[i],-180,180,1,val=>{j.values[i]=val;apply(j);align();}));
+ j.axes.forEach((axis,i)=>slider(box,axis[0].toUpperCase()+axis.slice(1),j.values[i],-180,180,1,val=>{j.values[i]=val;if(j.mannequin){j.object[axis]=val;syncJoint(j);refreshSliders();}else apply(j);align();}));
 }
 function apply(j){
  if(j.mannequin)j.axes.forEach((axis,i)=>{j.object[axis]=j.values[i];});
  else j.object.quaternion.copy(j.rest).multiply(new T.Quaternion().setFromEuler(new T.Euler(...j.values.map(rad),'XYZ')));
 }
-function resetJoint(j){j.values=[...j.initial];apply(j);}
+// The upstream joint setters rotate about anatomical axes, changing Euler order.
+// Keep the actual orientation for drag trials and reset; do not reapply all axes per trial.
+function affected(j){
+ if(!j.mannequin)return [j.object];
+ if(j.id==='head')return [j.object,j.object.parentJoint];
+ if(j.id.endsWith('fingers'))return Array.from({length:5},(_,i)=>j.object['finger_'+i]).flatMap(f=>[f,f.mid,f.tip]);
+ return [j.object];
+}
+function snapshot(j){return affected(j).map(o=>[o,o.quaternion.clone()]);}
+function restore(state){for(const [o,q] of state)o.quaternion.copy(q);}
+function syncJoint(j){if(j.mannequin)j.values=j.axes.map(a=>Number(j.object[a])||0);}
+function refreshSliders(){
+ if(!selected)return;
+ const box=$('sliders'),inputs=box.querySelectorAll('input'),outputs=box.querySelectorAll('output');
+ selected.values.forEach((value,i)=>{if(inputs[i])inputs[i].value=value;if(outputs[i])outputs[i].textContent=Math.round(value);});
+}
+function resetJoint(j){j.values=[...j.initial];if(j.mannequin){restore(j.initialRotation);syncJoint(j);}else apply(j);}
 function setupJoints(){
  if(kind==='male'||kind==='female'||kind==='child'){
   joints=mannequinJoints.map(([id,label,axes])=>{let object=model[id];axes=axes.split(' ');const values=axes.map(a=>Number(object[a])||0);return {id,label,object,target:id.endsWith('fingers')?model[id[0]+'_wrist']:object,axes,values,initial:[...values],mannequin:true};});
  }else{
   joints=[];model.traverse(o=>{if(o.isBone&&(kind!=='makehuman'||Object.hasOwn(humanNames,o.userData.name||o.name))){joints.push({id:(kind==='makehuman'?o.userData.name:o.name)||'bone-'+joints.length,label:(kind==='makehuman'?humanNames[o.userData.name||o.name]:cesiumNames[o.name])||o.name||'Bone '+(joints.length+1),object:o,target:o,axes:['X rotation','Y rotation','Z rotation'],values:[0,0,0],initial:[0,0,0],rest:o.quaternion.clone()});}});
  }
+ for(const j of joints)if(j.mannequin)j.initialRotation=snapshot(j);
  if(kind==='makehuman')joints.sort((a,b)=>Object.values(humanNames).indexOf(a.label)-Object.values(humanNames).indexOf(b.label));
  handles.clear();for(const j of joints){const p=new T.Mesh(handleGeo,handleMat);p.renderOrder=100;p.userData.joint=j;handles.add(p);}
  select(joints.find(j=>j.label==='Hips')||joints[0]||null);
@@ -101,7 +121,7 @@ function setupJoints(){
 function b64(buffer){const bytes=new Uint8Array(buffer);let s='';for(let i=0;i<bytes.length;i+=32768)s+=String.fromCharCode(...bytes.subarray(i,i+32768));return btoa(s);}
 function unb64(str){return Uint8Array.from(atob(str),c=>c.charCodeAt(0)).buffer;}
 async function changeModel(type,data=null){
- if(loading)return;loading=true;msg('Loading character…');
+ if(loading)return;finishDrag();loading=true;msg('Loading character…');
  try{
   let next;
   if(type==='cesium'||type==='makehuman'||type==='glb'){
@@ -130,11 +150,157 @@ function preset(name){
   const poses={ready:{l_arm:{raise:35,straddle:20},r_arm:{raise:25,straddle:15},l_elbow:{bend:65},r_elbow:{bend:75},l_leg:{raise:12},r_leg:{raise:-12},l_knee:{bend:15}},stride:{l_leg:{raise:30},r_leg:{raise:-25},l_knee:{bend:15},r_knee:{bend:32},l_arm:{raise:-25},r_arm:{raise:30},r_elbow:{bend:30}},wave:{r_arm:{raise:95,straddle:45},r_elbow:{bend:75},head:{turn:15}}};
   for(const [id,axes] of Object.entries(poses[name]||{})){const j=joints.find(x=>x.id===id);for(const [a,val] of Object.entries(axes))j.values[j.axes.indexOf(a)]=val;apply(j);}
  }else if(name!=='neutral'){msg('Presets are currently for mannequins. Use the joint rotation controls for this rig.');}
- align();renderSliders();
+ joints.forEach(syncJoint);align();renderSliders();
 }
-let down;
-renderer.domElement.addEventListener('pointerdown',e=>{down=[e.clientX,e.clientY];});
-renderer.domElement.addEventListener('pointerup',e=>{if(!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>6||!handles.visible)return;const rect=renderer.domElement.getBoundingClientRect(),ray=new T.Raycaster();ray.setFromCamera(new T.Vector2((e.clientX-rect.left)/rect.width*2-1,-(e.clientY-rect.top)/rect.height*2+1),camera);const hit=ray.intersectObjects(handles.children.filter(p=>p.visible))[0];if(hit)select(hit.object.userData.joint);});
+// Screen-space inverse kinematics. Follow the actual point the pointer grabbed,
+// using the weighted/barycentric surface point on a skinned mesh.
+const ray=new T.Raycaster(), canvas=renderer.domElement;
+const dragBusy=new Set(['Body','Torso','Hips','Waist','Chest','Spine']);
+function pointerPixel(e){const r=canvas.getBoundingClientRect();return new T.Vector2(e.clientX-r.left,e.clientY-r.top);}
+function projectPoint(p){const r=canvas.getBoundingClientRect();p.project(camera);return new T.Vector2((p.x+1)*r.width/2,(1-p.y)*r.height/2);}
+function jointAncestor(node){
+ for(let o=node;o&&o!==root;o=o.parent){
+  const j=joints.find(j=>j.object===o);
+  if(j)return j;
+  // Mannequin fingers have a proxy for the grouped curl control.
+  if(joints[0]?.mannequin)for(const side of ['l','r'])for(let i=0;i<5;i++){
+   if(o===model[side+'_finger_'+i])return joints.find(j=>j.id===side+'_fingers');
+  }
+ }
+ return null;
+}
+function skinGrab(hit){
+ const mesh=hit.object,idx=[hit.face.a,hit.face.b,hit.face.c];
+ const vertex=i=>mesh.getVertexPosition(i,new T.Vector3()).applyMatrix4(mesh.matrixWorld);
+ const verts=idx.map(vertex),bary=new T.Vector3();
+ new T.Triangle(...verts).getBarycoord(hit.point,bary);
+ if(!Number.isFinite(bary.x))return null;
+ const coeff=bary.toArray(),weights=new Map(),si=mesh.geometry.attributes.skinIndex,sw=mesh.geometry.attributes.skinWeight;
+ if(si&&sw)idx.forEach((i,k)=>{for(let a=0;a<4;a++){
+  const bone=mesh.skeleton.bones[si.getComponent(i,a)],j=jointAncestor(bone);
+  if(j)weights.set(j,(weights.get(j)||0)+sw.getComponent(i,a)*coeff[k]);
+ }});
+ // The triangle follows its three animated vertices, even across a joint.
+ const point=()=>idx.reduce((p,i,k)=>p.addScaledVector(vertex(i),coeff[k]),new T.Vector3());
+ return {joint:[...weights.entries()].sort((a,b)=>b[1]-a[1])[0]?.[0],point};
+}
+function pickGrab(e){
+ root.updateMatrixWorld(true);camera.updateMatrixWorld(true);
+ const rect=canvas.getBoundingClientRect(),p=pointerPixel(e);
+ ray.setFromCamera(new T.Vector2(2*p.x/rect.width-1,1-2*p.y/rect.height),camera);
+ if(handles.visible){
+  const h=ray.intersectObjects(handles.children.filter(p=>p.visible))[0];
+  if(h){const j=h.object.userData.joint;return {joint:j,point:()=>j.target.getWorldPosition(new T.Vector3()),marker:true};}
+ }
+ // Recompute skinned bounds at the current pose, not at the rest pose.
+ const meshes=[];root.traverseVisible(o=>{if(o.isMesh){if(o.isSkinnedMesh){o.boundingSphere=null;o.boundingBox=null;}meshes.push(o);}});
+ for(const h of ray.intersectObjects(meshes,false)){
+  if(h.object.isSkinnedMesh&&h.face){const grab=skinGrab(h);if(grab?.joint)return grab;}
+  else{const j=jointAncestor(h.object);if(j){const local=h.object.worldToLocal(h.point.clone());return {joint:j,point:()=>h.object.localToWorld(local.clone())};}}
+ }
+ return null;
+}
+function chainFor(j){
+ const result=[j];
+ if(!$('ik').checked)return result;
+ for(let o=j.mannequin&&j.id.endsWith('fingers')?j.target:j.target.parent;o&&o!==root;o=o.parent){
+  const p=joints.find(j=>j.object===o);
+  if(!p||result.includes(p))continue;
+  if(dragBusy.has(p.label))break;
+  result.push(p);
+ }
+ return result;
+}
+function axisFor(j,i){
+ if(!j.mannequin)return ['x','y','z'][i];
+ const axis=j.axes[i];
+ if(axis==='turn')return 'y';
+ if(axis==='straddle')return 'x';
+ if(axis==='tilt')return j.id.endsWith('wrist')?'z':'x';
+ if(axis==='bend'&&j.id.endsWith('wrist'))return 'x';
+ return 'z';
+}
+function dragAxes(j,axis){return j.axes.map((_,i)=>i).filter(i=>axis==='auto'||axisFor(j,i)===axis);}
+function angleLimit(j,i,val){
+ if(j.mannequin&&['elbow','knee'].some(s=>j.id.endsWith(s)))return T.MathUtils.clamp(val,0,150);
+ if(j.mannequin&&j.id.endsWith('fingers'))return T.MathUtils.clamp(val,-20,120);
+ return T.MathUtils.clamp(val,-180,180);
+}
+function setDragAngle(j,i,val){
+ val=angleLimit(j,i,val);
+ if(j.mannequin)j.object[j.axes[i]]=val;
+ else{j.values[i]=val;apply(j);}
+}
+function score(d){root.updateMatrixWorld(true);return projectPoint(d.point()).distanceToSquared(d.target);}
+function solveDrag(){
+ const d=drag;if(!d||!d.moved||d.direct||d.stalled)return;
+ let error=score(d);const initialError=error;
+ if(error<2){d.stalled=true;return;}
+ // Coordinate descent, testing both directions and retaining only improvements.
+ // Try broad movements first and finish with fine adjustments. Parent joints are
+ // included only when IK is on, stopping at the torso/hips so the body stays put.
+ for(const step of [9,4,1.5,.5,.2]){
+  for(const j of d.chain){
+   for(const i of dragAxes(j,d.axis)){
+    const prior=snapshot(j),old=j.mannequin?Number(j.object[j.axes[i]]):j.values[i];
+    let best=old,bestError=error,bestState=null;
+    for(const direction of [-1,1]){
+     restore(prior);if(!j.mannequin)j.values[i]=old;
+     const next=angleLimit(j,i,old+direction*step);if(next===old)continue;
+     setDragAngle(j,i,next);const trial=score(d);
+     if(trial<bestError-.001){bestError=trial;best=next;bestState=snapshot(j);}
+    }
+    restore(bestState||prior);if(!j.mannequin)j.values[i]=best;
+    error=bestError;
+   }
+   if(error<2)break;
+  }
+  if(error<2)break;
+ }
+ d.stalled=initialError-error<.001||error<2;
+ root.updateMatrixWorld(true);for(const j of d.chain)syncJoint(j);updateHandles();refreshSliders();
+}
+function finishDrag(e){
+ if(!drag||(e&&e.pointerId!==drag.pointer))return;
+ const d=drag;drag=null;orbit.enabled=true;canvas.style.cursor='';
+ if(canvas.hasPointerCapture(d.pointer))canvas.releasePointerCapture(d.pointer);
+ if(d.moved){align();renderSliders();msg('Pose updated');}
+}
+canvas.addEventListener('pointerdown',e=>{
+ if(loading||!model||drag||![0,1,2].includes(e.button)||e.altKey)return;
+ const grab=pickGrab(e);if(!grab)return;
+ e.preventDefault();e.stopImmediatePropagation();orbit.enabled=false;
+ select(grab.joint);
+ const p=pointerPixel(e),choice=$('drag-axis').value,axis=choice==='auto'&&e.button!==0?(e.button===2?'x':'y'):choice,chain=chainFor(grab.joint);
+ drag={...grab,axis,chain,pointer:e.pointerId,start:p.clone(),last:p.clone(),target:projectPoint(grab.point()),offset:projectPoint(grab.point()).sub(p),moved:false,
+  // With IK off the marker is the joint's pivot, so rotate it directly.
+  direct:grab.marker&&chain.length===1};
+ canvas.setPointerCapture(e.pointerId);canvas.style.cursor='grabbing';
+},true);
+canvas.addEventListener('pointermove',e=>{
+ if(!drag||drag.pointer!==e.pointerId)return;
+ e.preventDefault();e.stopImmediatePropagation();
+ const d=drag,p=pointerPixel(e);
+ if(!d.moved&&p.distanceTo(d.start)<3)return;
+ d.moved=true;if(!p.equals(d.last))d.stalled=false;d.target.copy(p).add(d.offset);
+ if(d.direct){
+  const delta=p.clone().sub(d.last),j=d.joint,indices=dragAxes(j,d.axis);
+  for(const i of indices){
+   const amount=d.axis==='auto'?(axisFor(j,i)==='x'?-delta.y:axisFor(j,i)==='y'?delta.x:indices.length===1?delta.x-delta.y:0):delta.x-delta.y;
+   const old=j.mannequin?Number(j.object[j.axes[i]]):j.values[i];setDragAngle(j,i,old+amount*.6);
+  }
+  root.updateMatrixWorld(true);syncJoint(j);updateHandles();refreshSliders();
+ }else solveDrag();
+ d.last.copy(p);msg('Dragging '+d.joint.label);
+},true);
+canvas.addEventListener('pointerup',e=>{if(drag?.pointer===e.pointerId){e.stopImmediatePropagation();finishDrag(e);}},true);
+canvas.addEventListener('pointercancel',finishDrag,true);
+canvas.addEventListener('lostpointercapture',finishDrag);
+window.addEventListener('blur',()=>finishDrag());
+window.addEventListener('keydown',e=>{
+ if(e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement||e.ctrlKey||e.metaKey||e.altKey)return;
+ const axis=e.key.toLowerCase();if(['x','y','z','a'].includes(axis)){$('drag-axis').value=axis==='a'?'auto':axis;if(drag){drag.axis=$('drag-axis').value;drag.stalled=false;}}
+});
 function addAccessory(data,name,j,transform=null){
  if(!j)throw Error('Select a joint first.');
  const geometry=new STLLoader().parse(data);geometry.computeBoundingBox();const box=geometry.boundingBox,sz=box.getSize(new T.Vector3());const largest=Math.max(sz.x,sz.y,sz.z);if(!Number.isFinite(largest)||largest<=0)throw Error('Invalid STL dimensions.');
@@ -154,13 +320,13 @@ function renderAccessory(){
 }
 function download(data,name,type){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([data],{type}));a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
 function saveProject(){
- if(!model||loading)return;const project={version:1,kind,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>({...a,data:b64(data)}))};
+ if(!model||loading)return;joints.forEach(syncJoint);const project={version:1,kind,mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>({...a,data:b64(data)}))};
  download(JSON.stringify(project),'poser-project.json','application/json');
 }
 async function loadProject(file){
  const p=JSON.parse(await file.text());if(p.version!==1||!Object.hasOwn(names,p.kind))throw Error('Unsupported project.');
  await changeModel(p.kind,p.glb?unb64(p.glb):null);
- for(const j of joints){const values=p.pose?.[j.id];if(Array.isArray(values)&&values.length===j.axes.length&&values.every(Number.isFinite)){j.values=values;apply(j);}}
+ if(p.mannequinPosture&&joints[0]?.mannequin){model.posture=p.mannequinPosture;joints.forEach(syncJoint);}else for(const j of joints){const values=p.pose?.[j.id];if(Array.isArray(values)&&values.length===j.axes.length&&values.every(Number.isFinite)){j.values=values;apply(j);}}
  for(const id of ['height','diameter','thickness','voxel'])if(Number.isFinite(p.print?.[id]))$(id).value=p.print[id];
  for(const id of ['base','repair'])if(typeof p.print?.[id]==='boolean')$(id).checked=p.print[id];
  for(const a of p.accessories||[]){const j=joints.find(j=>j.id===a.joint);if(j){const {data,name,...transform}=a;addAccessory(unb64(data),name,j,transform);}}

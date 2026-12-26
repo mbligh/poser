@@ -124,7 +124,7 @@ function updateHandles(){
 function slider(container,label,value,min,max,step,fn){
  const row=document.createElement('div');row.className='joint-row';const l=document.createElement('span'),out=document.createElement('output');l.textContent=label;out.textContent=Number(value).toFixed(step<1?2:0);row.append(l,out);
  const el=document.createElement('input');el.type='range';el.min=min;el.max=max;el.step=step;el.value=value;el.setAttribute('aria-label',label);
- el.oninput=()=>{out.textContent=el.value;fn(Number(el.value));};container.append(row,el);
+ el.oninput=()=>{out.textContent=el.value;fn(Number(el.value));};container.append(row,el);return {el,out};
 }
 function renderSliders(){
  const box=$('sliders');box.replaceChildren();$('joint-name').textContent=selected?partName(selected):'';
@@ -679,14 +679,50 @@ function addAccessory(data,name,j,transform=null){
   Object.assign(a,transform,{mesh,data,slot:Object.hasOwn(slots,transform.slot)?transform.slot:slotFor(j)});
   slot=a.slot;$('anchor').value=j.id;
  }
- a.dimensions=validDimensions(a.dimensions);accessories.push(a);activeAccessory=a;updateAccessory(a);renderAccessories();renderAccessory();align();
+ a.dimensions=validDimensions(a.dimensions);initAccessoryRotation(a);accessories.push(a);activeAccessory=a;updateAccessory(a);renderAccessories();renderAccessory();align();
 }
 function largeOrOne(x){return x||1;}
+// Quaternions store the accumulated rigid item orientation. Keep an Euler
+// fallback in project JSON so older clients can still load that orientation.
+function setAccessoryRotation(a,q){
+ q.normalize();
+ a.rotationQuat=q.toArray();
+ const e=new T.Euler().setFromQuaternion(q,'XYZ');
+ a.rotation=[e.x,e.y,e.z].map(T.MathUtils.radToDeg);
+}
+function initAccessoryRotation(a){
+ const values=a.rotationQuat,q=new T.Quaternion();
+ if(Array.isArray(values)&&values.length===4&&values.every(Number.isFinite)&&Math.hypot(...values)>1e-8){
+  q.fromArray(values);
+ }else{
+  const angles=Array.isArray(a.rotation)&&a.rotation.length===3&&a.rotation.every(Number.isFinite)?a.rotation:[0,0,0];
+  q.setFromEuler(new T.Euler(...angles.map(rad),'XYZ'));
+ }
+ setAccessoryRotation(a,q);
+}
+function rotateAccessory(a,i,degrees){
+ const axis=new T.Vector3().setComponent(i,1);
+ // Catalog geometry is baked into the joint rest frame. Transform the
+ // intrinsic item axis into that frame before postmultiplying its rotation.
+ if(a.catalog)axis.transformDirection(a.mesh.userData.fitBasis);
+ const q=new T.Quaternion().fromArray(a.rotationQuat);
+ q.multiply(new T.Quaternion().setFromAxisAngle(axis,rad(degrees)));
+ setAccessoryRotation(a,q);updateAccessory(a);align();
+}
+function rotationSlider(box,a,axis,i){
+ let previous=0;
+ const {el,out}=slider(box,axis+' rotation',0,-180,180,1,value=>{
+  rotateAccessory(a,i,value-previous);previous=value;
+ });
+ el.title='Rotate about the item’s current local '+axis+' axis. Returns to zero when released.';
+ const recenter=()=>{previous=0;el.value=0;out.textContent='0';};
+ el.onchange=recenter;el.onblur=recenter;el.onpointercancel=recenter;
+}
 function updateAccessory(a){
  const j=joints.find(j=>j.id===a.joint),f=j.target.getWorldScale(new T.Vector3()).x;
  a.mesh.position.fromArray(a.position.map(x=>x/f));
  if(a.catalog)a.mesh.position.add(a.mesh.userData.fitPosition);
- a.mesh.rotation.set(...a.rotation.map(rad));
+ a.mesh.quaternion.fromArray(a.rotationQuat);
  const size=a.scale*a.factor;
  a.mesh.scale.fromArray((a.catalog?[1,1,1]:a.dimensions).map(n=>n*size));
 }
@@ -737,7 +773,7 @@ function addCatalog(id,location=slot,transform=null){
  const mesh=new T.Mesh(new T.BufferGeometry(),catalogMaterials.get(id));mesh.userData.catalog=id;j.target.add(mesh);
  const a={name:spec.name,catalog:id,slot:location,joint:j.id,mesh,scale:1,position:[0,0,0],rotation:[0,0,0],factor:1};
  if(transform)Object.assign(a,transform,{mesh,catalog:id,joint:j.id,slot:location});
- a.dimensions=validDimensions(a.dimensions);
+ a.dimensions=validDimensions(a.dimensions);initAccessoryRotation(a);
  refitItem(a);
  if(spec.hands&&!transform)gripHand(a);
  accessories.push(a);slot=location;activeAccessory=a;$('anchor').value=j.id;
@@ -853,7 +889,11 @@ function renderAccessory(){
  for(const i of [1,0,2])slider(box,labels[i],a.dimensions[i],.25,3,.05,val=>{
   a.dimensions[i]=val;if(a.catalog)refitItem(a);else updateAccessory(a);align();
  });
- ['X','Y','Z'].forEach((axis,i)=>{slider(box,axis+' offset',a.position[i],-1,1,.01,val=>{a.position[i]=val;updateAccessory(a);align();});slider(box,axis+' rotation',a.rotation[i],-180,180,1,val=>{a.rotation[i]=val;updateAccessory(a);align();});});
+ ['X','Y','Z'].forEach((axis,i)=>slider(box,axis+' offset',a.position[i],-1,1,.01,val=>{a.position[i]=val;updateAccessory(a);align();}));
+ const hint=document.createElement('p');hint.className='muted';hint.textContent='Rotate relative to the item’s current axes. Sliders return to zero after each adjustment.';box.append(hint);
+ ['X','Y','Z'].forEach((axis,i)=>rotationSlider(box,a,axis,i));
+ const reset=document.createElement('button');reset.className='wide';reset.textContent='Reset rotation';
+ reset.onclick=()=>{setAccessoryRotation(a,new T.Quaternion());updateAccessory(a);align();renderAccessory();};box.append(reset);
  }
  if(a.catalog&&catalog[a.catalog].hands){
   const grip=document.createElement('button');grip.className='wide';grip.textContent='Grip item';

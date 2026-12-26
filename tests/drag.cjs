@@ -74,21 +74,24 @@ console.log('Both upper-arm raise limits and concurrent shoulder turn limits ver
 for(const side of ['Left','Right']){
  const label=side+' hip';
  await page.getByRole('button',{name:side+' upper leg ('+label+')',exact:true}).click();
- const raise=page.getByRole('slider',{name:'Raise'});
- assert.equal(await raise.getAttribute('min'),'-90');assert.equal(await raise.getAttribute('max'),'180');
- await raise.fill('180');assert(Math.abs((await state()).values[label][2]-180)<1e-5,label+' reaches +180 without wrapping');
- let actual=await page.evaluate(x=>window.testPose.editAngle(...x),[label,'raise',-180]);
- assert(Math.abs(actual+90)<1e-5,label+' negative raise bound');
- actual=await page.evaluate(x=>window.testPose.editAngle(...x),[label,'raise',220]);
- assert(Math.abs(actual-180)<1e-5,label+' positive raise bound');
- await page.getByRole('button',{name:'Reset part',exact:true}).click();
+ for(const [i,axis] of ['straddle','turn','raise'].entries()){
+  const control=page.locator('#sliders input').nth(i);
+  assert.deepStrictEqual(await control.evaluate(o=>[o.min,o.max]),['-90','90']);
+  for(const sign of [-1,1]){
+   await page.locator('#reset-joint').click();
+   const actual=await page.evaluate(x=>window.testPose.editAngle(...x),[label,axis,sign*160]);
+   assert(Math.abs(actual-sign*90)<1e-5,label+' '+axis+' bound');
+  }
+ }
+ await page.locator('#reset-joint').click();
 }
-console.log('Both upper-leg raise limits verified');
+console.log('Both hip limits verified on all three axes');
 // The positive Euler wrap boundary must survive a saved project.
 for(const label of ['Left shoulder','Right shoulder','Left hip','Right hip'])await page.evaluate(x=>window.testPose.editAngle(...x),[label,'raise',180]);
 let limitDownload=page.waitForEvent('download');await page.locator('#save').click();let limitFile=await limitDownload;
 await limitFile.saveAs(output('poser-limit-project.json'));await page.locator('#project-file').setInputFiles(output('poser-limit-project.json'));await page.waitForFunction(()=>document.querySelector('#status').textContent==='Project loaded');
-for(const label of ['Left shoulder','Right shoulder','Left hip','Right hip'])assert(Math.abs((await state()).values[label][2]-180)<1e-5,label+' +180° survives project reload');
+for(const label of ['Left hip','Right hip'])assert(Math.abs((await state()).values[label][2]-90)<1e-5,label+' survives reload');
+for(const label of ['Left shoulder','Right shoulder'])assert(Math.abs((await state()).values[label][2]-180)<1e-5,label+' +180° survives project reload');
 await page.getByRole('button',{name:'Reset',exact:true}).click();
 console.log('Positive 180-degree raise survives save/reload');
 
@@ -147,6 +150,11 @@ let before=await state();await page.locator('#project-file').setInputFiles(outpu
 for(let key of Object.keys(before.rot)){let a=before.rot[key],b=after.rot[key];let dot=Math.abs(a.reduce((sum,v,i)=>sum+v*b[i],0));assert(dot>.9999,key+' rotation changed: '+dot);}
 console.log('reload exact orientation');
 await page.getByRole('button',{name:'MakeHuman · anatomical'}).click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('49 pose controls'));
+for(const name of ['Hips','Left upper leg (Left hip)','Right upper leg (Right hip)']){
+ await page.getByRole('button',{name,exact:true}).click();
+ const limits=await page.locator('#sliders input').evaluateAll(inputs=>inputs.map(o=>[o.min,o.max]));
+ assert.deepStrictEqual(limits,Array(3).fill(['-90','90']));
+}
 await page.locator('#ik').check();await page.locator('#drag-axis').selectOption('auto');await page.locator('#markers').check();
 initial=await state();p=await point('Left wrist');r=await dragTo(p,80,-110);
 assert(r.down.drag.parents.includes('Left elbow'));assert(r.active.drag.error<144);assert.notDeepStrictEqual(r.after.values['Left elbow'],initial.values['Left elbow']);console.log('weighted IK angles',r.after.values['Left elbow'],r.after.values['Left shoulder']);

@@ -145,7 +145,7 @@ function restore(state){for(const [o,q] of state)o.quaternion.copy(q);}
 function mannequinAngle(j,axis){
  const value=Number(j.object[axis])||0;
  // At the Euler wrap point, +180 and -180 represent the same rotation.
- // Upper-arm and upper-leg raise allow +180, but not -180.
+ // Upper-arm raise allows +180, but not -180.
  return axis==='raise'&&hasRaiseLimit(j)&&Math.abs(value+180)<1e-6?180:value;
 }
 function syncJoint(j){if(j.mannequin)j.values=j.axes.map(a=>mannequinAngle(j,a));}
@@ -281,8 +281,9 @@ function syncAxisOptions(){
   opt.textContent=i===undefined?axis+' (locked)':j.mannequin?axis+' · '+j.axes[i]:axis+' axis';
  }
  if(menu.selectedOptions[0]?.disabled)menu.value=j.axes.length===1?axisFor(j,0):'auto';
+ if(isHip(j)){$('axis-hint').textContent='All three axes ±90°';return;}
  const limits=j.axes.flatMap(axis=>{
-  const range=mannequinNamedRange(j,axis);if(!range)return [];
+  const range=namedRange(j,axis);if(!range)return [];
   const [min,max]=range,name=axis[0].toUpperCase()+axis.slice(1);
   return [name+' '+(min===-max?'±'+max+'°':min+'° to +'+max+'°')];
  });
@@ -291,8 +292,10 @@ function syncAxisOptions(){
 // Mannequin.js ankle rotation limits and Arm.biologicallyImpossibleLevel()
  // both use symmetric local Y limits. The named turn property accounts for
  // the left/right sign, so the same bounds apply to either side.
-function hasRaiseLimit(j){return j.id.endsWith('_arm')||j.id.endsWith('_leg');}
-function mannequinNamedRange(j,axis){
+function hasRaiseLimit(j){return j.id.endsWith('_arm');}
+function isHip(j){return /^(Hips|Left hip|Right hip)$/.test(j.label);}
+function namedRange(j,axis){
+ if(isHip(j))return [-90,90];
  if(!j.mannequin)return null;
  if(axis==='turn'&&j.id.endsWith('_ankle'))return [-30,30];
  if(axis==='turn'&&j.id.endsWith('_arm'))return [-90,90];
@@ -301,7 +304,7 @@ function mannequinNamedRange(j,axis){
  return null;
 }
 function angleRange(j,i){
- const range=mannequinNamedRange(j,j.axes[i]);
+ const range=namedRange(j,j.axes[i]);
  if(range)return range;
  if(j.mannequin&&['elbow','knee'].some(s=>j.id.endsWith(s)))return [0,150];
  if(j.mannequin&&j.id.endsWith('fingers'))return [-20,120];
@@ -312,24 +315,24 @@ function constrainMannequinAngles(j){
  if(!j.mannequin)return true;
  // The upstream setters reorder Euler rotations, so changing one angle can
  // change another reported angle. Recheck both shoulder limits after a correction.
- const limitedAxes=j.axes.filter(axis=>mannequinNamedRange(j,axis));
+ const limitedAxes=j.axes.filter(axis=>namedRange(j,axis));
  for(let pass=0;pass<8;pass++){
   let changed=false;
   for(const axis of limitedAxes){
-   const [min,max]=mannequinNamedRange(j,axis),angle=mannequinAngle(j,axis);
+   const [min,max]=namedRange(j,axis),angle=mannequinAngle(j,axis);
    let limited=T.MathUtils.clamp(angle,min,max);
    // Raising past the positive wrap is nearer +180 than the negative limit.
-   if(axis==='raise'&&angle<min&&angle+360-max<min-angle)limited=max;
+   if(axis==='raise'&&hasRaiseLimit(j)&&angle<min&&angle+360-max<min-angle)limited=max;
    if(Math.abs(angle-limited)>1e-6){j.object[axis]=limited;changed=true;}
   }
   if(!changed)return true;
  }
- return limitedAxes.every(axis=>{const [min,max]=mannequinNamedRange(j,axis),angle=mannequinAngle(j,axis);return angle>=min-1e-6&&angle<=max+1e-6;});
+ return limitedAxes.every(axis=>{const [min,max]=namedRange(j,axis),angle=mannequinAngle(j,axis);return angle>=min-1e-6&&angle<=max+1e-6;});
 }
 function setDragAngle(j,i,val){
  val=angleLimit(j,i,val);
  if(j.mannequin){
-  const limited=j.axes.some(axis=>mannequinNamedRange(j,axis)),prior=limited?snapshot(j):null;
+  const limited=j.axes.some(axis=>namedRange(j,axis)),prior=limited?snapshot(j):null;
   j.object[j.axes[i]]=val;
   if(limited&&!constrainMannequinAngles(j))restore(prior);
  }
@@ -463,7 +466,7 @@ function saveProject(){
 async function loadProject(file){
  const p=JSON.parse(await file.text());if(p.version!==1||!Object.hasOwn(names,p.kind))throw Error('Unsupported project.');
  await changeModel(p.kind,p.glb?unb64(p.glb):null);
- if(p.mannequinPosture&&joints[0]?.mannequin){model.posture=p.mannequinPosture;joints.forEach(j=>{if(!constrainMannequinAngles(j))resetJoint(j);syncJoint(j);});}else for(const j of joints){const values=p.pose?.[j.id];if(Array.isArray(values)&&values.length===j.axes.length&&values.every(Number.isFinite)){j.values=values;apply(j);}}
+ if(p.mannequinPosture&&joints[0]?.mannequin){model.posture=p.mannequinPosture;joints.forEach(j=>{if(!constrainMannequinAngles(j))resetJoint(j);syncJoint(j);});}else for(const j of joints){const values=p.pose?.[j.id];if(Array.isArray(values)&&values.length===j.axes.length&&values.every(Number.isFinite)){j.values=values.map((value,i)=>angleLimit(j,i,value));apply(j);}}
  for(const id of ['height','diameter','thickness','voxel'])if(Number.isFinite(p.print?.[id]))$(id).value=p.print[id];
  for(const id of ['base','repair'])if(typeof p.print?.[id]==='boolean')$(id).checked=p.print[id];
  for(const a of p.accessories||[]){const j=joints.find(j=>j.id===a.joint);if(j){const {data,name,...transform}=a;addAccessory(unb64(data),name,j,transform);}}

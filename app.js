@@ -1,4 +1,4 @@
-import { catalog, itemsFor, restFrames, buildItem } from './equipment.js?v=20261226-slim';
+import { catalog, itemsFor, restFrames, buildItem } from './equipment.js?v=20261226-grip';
 import { loadDetails, detailOffsets } from './detail-shapes.js';
 import { garment } from './clothing.js?v=20261226-slim';
 import * as T from 'three';
@@ -696,13 +696,31 @@ function refitItem(a){
  a.mesh.geometry.dispose();a.mesh.geometry=fitted.geometry;a.mesh.userData.fitPosition=fitted.position;a.mesh.userData.fitBasis=fitted.basis;
  updateAccessory(a);
 }
+const handSide=a=>a.joint.endsWith('.L')?'L':a.joint.endsWith('.R')?'R':a.slot==='Left hand'?'L':'R';
 function gripHand(a){
- const side=a.joint.endsWith('.L')?'L':a.joint.endsWith('.R')?'R':a.slot==='Left hand'?'L':'R';
+ const side=handSide(a);
  for(let f=1;f<=5;f++)for(let n=1;n<=3;n++){
   const j=joints.find(j=>j.id==='finger'+f+'-'+n+'.'+side);if(!j)continue;
-  // Local bone Z bends toward the palm on both mirrored HM08 hands.
-  j.values=[0,0,-(f===1?[20,28,22]:[50,80,60])[n-1]];apply(j);
+  // Oppose the thumb across the hand instead of merely bending it toward
+  // the palm. X/Y rotations mirror; local Z flexion has the same sign.
+  const mirror=side==='L'?1:-1;
+  const curl=f===1?[[5*mirror,30*mirror,-5],[0,0,-35],[0,0,-40]]:
+   [[0,0,-(f===5?50:60)],[0,0,-80],[0,0,-45]];
+  j.values=curl[n-1];apply(j);
  }
+}
+// Upgrade only complete untouched grips from earlier catalog versions.
+// Custom finger poses remain exactly as saved.
+function migrateGrip(a){
+ const side=handSide(a);
+ const records=[];
+ for(let f=1;f<=5;f++)for(let n=1;n<=3;n++){
+  const j=joints.find(j=>j.id==='finger'+f+'-'+n+'.'+side);
+  if(!j)return;
+  records.push({f,n,v:j.values});
+ }
+ const oldPresets=[[[15,22,18],[42,68,48]],[[20,28,22],[50,80,60]]];
+ if(oldPresets.some(p=>records.every(({f,n,v})=>v[0]===0&&v[1]===0&&v[2]===-p[f===1?0:1][n-1])))gripHand(a);
 }
 function addCatalog(id,location=slot,transform=null){
  const spec=catalog[id];
@@ -866,6 +884,7 @@ async function loadProject(file){
  for(const id of ['height','diameter','thickness','voxel'])if(Number.isFinite(p.print?.[id]))$(id).value=p.print[id];
  for(const id of ['base','repair'])if(typeof p.print?.[id]==='boolean')$(id).checked=p.print[id];
  for(const a of p.accessories||[]){if(a.catalog){addCatalog(a.catalog,a.slot,a);continue;}if(a.source){addClothing(a);continue;}const j=joints.find(j=>j.id===a.joint);if(j){const {data,name,...transform}=a;addAccessory(unb64(data),name,j,transform);}}
+ for(const a of accessories)if(a.catalog&&catalog[a.catalog]?.hands)migrateGrip(a);
  align();frame();renderSliders();msg('Project loaded');
 }
 async function exportModel(){

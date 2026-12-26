@@ -113,10 +113,18 @@ export function restFrames(rig){
 const centerOf=(rig,id)=>new T.Vector3().setFromMatrixPosition(rig.frames.get(id));
 function getHand(rig,side){
  const index=centerOf(rig,'finger2-1.'+side),middle=centerOf(rig,'finger3-1.'+side),little=centerOf(rig,'finger5-1.'+side);
- const y=index.clone().sub(little).normalize(),finger=centerOf(rig,'finger3-2.'+side).sub(middle);
+ const y=index.clone().sub(little).normalize(),wrist=centerOf(rig,'wrist.'+side);
  const z=V(1,0,0).transformDirection(rig.frames.get('finger3-1.'+side)).addScaledVector(y,-V(1,0,0).transformDirection(rig.frames.get('finger3-1.'+side)).dot(y)).normalize();
  const x=y.clone().cross(z).normalize();z.copy(x).cross(y).normalize();
- const origin=middle.clone().addScaledVector(z,.016).addScaledVector(finger.normalize(),.009);
+ // Use the wrist-to-knuckle distance projected across the grip axis so
+ // offsets scale with the actual hand, including mirrored and morphed hands.
+ // The shaft crosses the palm behind the base knuckles, not the proximal
+ // finger segments. The flexion normal points toward the palmar surface.
+ const palm=middle.clone().sub(wrist).projectOnVector(x);
+ const length=palm.length();
+ const origin=index.clone().lerp(little,.5)
+  .addScaledVector(palm,-.11)
+  .addScaledVector(z,length*.24);
  return {origin,basis:new T.Matrix4().makeBasis(x,y,z)};
 }
 export function buildItem(rig,id,joint,slot,dimensions=[1,1,1]){

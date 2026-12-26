@@ -11,6 +11,17 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
    window.equipped=()=>accessories.map(a=>({id:a.catalog||a.source?.cut,name:a.name,joint:a.joint,position:a.mesh.position.toArray(),vertices:a.mesh.geometry.attributes.position.count,finite:a.mesh.geometry.attributes.position.array.every(Number.isFinite)}));
    window.dimensions=()=>{const a=activeAccessory,g=a.mesh.geometry.clone();g.applyMatrix4(a.mesh.userData.fitBasis.clone().invert());g.computeBoundingBox();const result=g.boundingBox.getSize(new T.Vector3()).toArray();g.dispose();return result;};
    window.wall=()=>{const a=activeAccessory,p=a.mesh.geometry.attributes.position,n=p.count/2;return new T.Vector3().fromBufferAttribute(p,0).distanceTo(new T.Vector3().fromBufferAttribute(p,n));};
+   window.gripAnchor=()=>accessories.filter(a=>a.catalog&&catalog[a.catalog].hands).map(a=>{
+    const side=a.joint.slice(-1), frame=bodyRig.frames.get(a.joint),origin=a.mesh.userData.fitPosition.clone().applyMatrix4(frame);
+    const point=id=>new T.Vector3().setFromMatrixPosition(bodyRig.frames.get(id+'.'+side));
+    const middle=point('finger3-1'),wrist=point('wrist'),index=point('finger2-1'),little=point('finger5-1');
+    const across=index.clone().sub(little).normalize(),palm=middle.clone().sub(wrist).addScaledVector(across,-middle.clone().sub(wrist).dot(across));
+    const normal=new T.Vector3(0,0,1).transformDirection(a.mesh.userData.fitBasis.clone().premultiply(frame));
+    palm.addScaledVector(normal,-palm.dot(normal));
+    const length=palm.length(),offset=origin.clone().sub(index.clone().lerp(little,.5));
+    return {joint:a.joint,proximal:-offset.dot(palm.normalize())/length,palmar:offset.dot(normal)/length,anchor:a.mesh.userData.fitPosition.toArray()};
+   });
+   window.thumb=side=>joints.find(j=>j.id==='finger1-1.'+side).values.slice();
    window.grip=side=>joints.filter(j=>j.id.startsWith('finger')&&j.id.endsWith('.'+side)).map(j=>j.values[2]);`});
   });
   await page.goto(process.env.POSER_URL||'http://127.0.0.1:9789');
@@ -26,11 +37,20 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
    const result=page.waitForEvent('download');await page.click(selector);
    return fs.readFileSync(await (await result).path());
   }
+  const anchors={};
+  async function checkGrip(){
+   const metrics=await page.evaluate(()=>window.gripAnchor());
+   for(const a of metrics){
+    assert(a.proximal>.09&&a.proximal<.13,'shaft is proximal to knuckle line');
+    assert(a.palmar>.22&&a.palmar<.26,'shaft offset scales with palm length');
+   }
+   return metrics;
+  }
   // Inspect each asset independently, including both hand anchors.
   for(const [s,ids] of Object.entries({
    Head:['helmet','hat','hood'],Torso:['breastplate','leather'],Shoulders:['pauldron'],
    Back:['backpack','quiver','cloak'],'Left hand':['sword','dagger','axe','bow','spear','staff','shield'],
-   'Right hand':['sword','shield']
+   'Right hand':['sword','dagger','axe','bow','spear','staff','shield']
   })){
    for(const id of ids){
     await equip(s,id);
@@ -38,7 +58,12 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
     assert(a.vertices>100&&a.finite,id);
     if(s.endsWith(' hand')){
      assert.equal(a.joint,s==='Left hand'?'wrist.L':'wrist.R');
-     assert((await page.evaluate(side=>window.grip(side),s==='Left hand'?'L':'R')).every(x=>x<0));
+     const side=s==='Left hand'?'L':'R';
+     assert((await page.evaluate(side=>window.grip(side),side)).every(x=>x<0));
+     assert.deepEqual(await page.evaluate(side=>window.thumb(side),side),side==='L'?[5,30,-5]:[-5,-30,-5]);
+     const [grip]=await checkGrip();
+     if(anchors[side])assert.deepEqual(grip.anchor,anchors[side],'all props share the same anchor');
+     else anchors[side]=grip.anchor;
     }
     if(process.env.SCREENSHOT)await page.screenshot({path:process.env.SCREENSHOT+'-'+s.replace(/ /g,'-')+'-'+id+'.png'});
     await remove();
@@ -64,6 +89,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   if(process.env.SCREENSHOT)await page.screenshot({path:process.env.SCREENSHOT+'-full.png'});
   const initial=await download('#export');assert(initial.length>1371084);
   await page.selectOption('#shape-preset','Dwarf');
+  await checkGrip();
   const shaped=await page.evaluate(()=>window.equipped());assert(shaped.every(a=>a.finite));
   assert.notDeepEqual(shaped.map(a=>a.position),items.map(a=>a.position));
   await page.getByRole('button',{name:'Right forearm (Right elbow)',exact:true}).click();
@@ -80,6 +106,8 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   assert(max<.001,'roundtrip vertex delta '+max);
   // Legacy catalog projects get the updated defaults but retain a custom clearance.
   for(const a of saved.accessories){delete a.dimensions;delete a.thickness;}
+  for(const side of ['L','R'])for(let f=1;f<=5;f++)for(let n=1;n<=3;n++)saved.pose['finger'+f+'-'+n+'.'+side]=[0,0,-(f===1?[20,28,22]:[50,80,60])[n-1]];
+  saved.pose['finger3-2.L'][2]=-70; // customized left grip must not migrate
   saved.accessories.find(a=>a.source?.cut==='Breastplate').clearance=.035;
   saved.accessories.find(a=>a.source?.cut==='Cloak').clearance=.014;
   await page.locator('#project-file').setInputFiles({name:'old-catalog.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(saved))});
@@ -89,6 +117,12 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   assert.equal(migrated.find(a=>a.source?.cut==='Breastplate').clearance,.017);
   assert.equal(migrated.find(a=>a.source?.cut==='Cloak').clearance,.014);
   assert.equal(migrated.find(a=>a.source?.cut==='Breastplate').thickness,.011);
+  assert.deepEqual(await page.evaluate(()=>window.thumb('R')),[-5,-30,-5],'old untouched grip upgrades');
+  assert.deepEqual(await page.evaluate(()=>window.thumb('L')),[0,0,-20],'edited grip preserved');
+  await slot('Left hand');await page.getByRole('button',{name:/Shield · /}).click();
+  await page.getByRole('button',{name:'Grip item',exact:true}).click();
+  assert.deepEqual(await page.evaluate(()=>window.thumb('L')),[5,30,-5]);
+  await checkGrip();
   assert.deepEqual(errors,[]);
   console.log('All catalog items, grips, anchors, shape changes and STL/project roundtrip passed');
  }finally{await browser.close();}

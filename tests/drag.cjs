@@ -165,7 +165,7 @@ await page.getByRole('button',{name:'MakeHuman · anatomical'}).click();await pa
 for(const name of ['Hips','Left upper leg (Left hip)','Right upper leg (Right hip)']){
  await page.getByRole('button',{name,exact:true}).click();
  const limits=await page.locator('#sliders input').evaluateAll(inputs=>inputs.map(o=>[o.min,o.max]));
- assert.deepStrictEqual(limits,Array(3).fill(['-90','90']));
+ assert.deepStrictEqual(limits,Array(3).fill(name==='Hips'?['-45','45']:['-90','90']));
 }
 await page.getByRole('button',{name:'Waist',exact:true}).click();
 const waistLimits=await page.locator('#sliders input').evaluateAll(inputs=>inputs.map(o=>[Number(o.min),Number(o.max)]));
@@ -177,6 +177,9 @@ for(const value of [-90,90,0]){
 console.log('Waist limits verified on all three axes');
 async function checkRigLimits(){
  const controls=[
+  ['Hips','Hips',Array(3).fill([-45,45])],
+  ['Left hip','Left upper leg (Left hip)',Array(3).fill([-90,90])],
+  ['Right hip','Right upper leg (Right hip)',Array(3).fill([-90,90])],
   ['Chest','Chest',Array(3).fill([-45,45])],
   ['Head','Head',Array(3).fill([-45,45])],
   ['Neck','Neck',[[-70,70],[-90,90],[-90,90]]]
@@ -192,6 +195,7 @@ async function checkRigLimits(){
   await page.getByRole('button',{name,exact:true}).click();
   const limits=await page.locator('#sliders input').evaluateAll(inputs=>inputs.map(o=>[Number(o.min),Number(o.max)]));
   assert.deepStrictEqual(limits,ranges,label);
+  if(label==='Hips')assert.equal(await page.textContent('#axis-hint'),'All three axes ±45°');
   for(const [i,[min,max]] of limits.entries()){
    for(const [value,expected] of [[-180,min],[180,max],[0,0]]){
     await page.evaluate(args=>window.testPose.editAngle(...args),[label,'XYZ'[i]+' rotation',value]);
@@ -199,7 +203,7 @@ async function checkRigLimits(){
    }
   }
  }
- console.log((await state()).kind,'chest, head, neck, hand, forearm and lower-leg limits verified');
+ console.log((await state()).kind,'hips, chest, head, neck, hand, forearm and lower-leg limits verified');
 }
 await checkRigLimits();
 await page.locator('#ik').check();await page.locator('#drag-axis').selectOption('auto');await page.locator('#markers').check();

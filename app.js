@@ -456,7 +456,7 @@ function syncAxisOptions(){
   opt.textContent=i===undefined?axis+' (locked)':j.mannequin?axis+' · '+j.axes[i]:axis+' axis';
  }
  if(menu.selectedOptions[0]?.disabled)menu.value=j.axes.length===1?axisFor(j,0):'auto';
- if(isHip(j)){$('axis-hint').textContent='All three axes ±90°';return;}
+ if(isHip(j)){$('axis-hint').textContent='All three axes ±'+angleRange(j,0)[1]+'°';return;}
  const limits=j.axes.flatMap(axis=>{
   const range=namedRange(j,axis);if(!range)return [];
   const [min,max]=range,name=axis[0].toUpperCase()+axis.slice(1);
@@ -470,6 +470,7 @@ function syncAxisOptions(){
 function hasRaiseLimit(j){return j.id.endsWith('_arm');}
 function isHip(j){return /^(Hips|Left hip|Right hip)$/.test(j.label);}
 function namedRange(j,axis){
+ if(j.label==='Hips')return [-45,45];
  if(isHip(j))return [-90,90];
  if(j.label==='Waist'||j.label==='Chest'||j.label==='Head')return [-45,45];
  if(j.label==='Neck')return axis==='X rotation'?[-70,70]:[-90,90];

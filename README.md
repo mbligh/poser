@@ -12,7 +12,7 @@ cd poser
 ./serve --host 0.0.0.0
 ```
 
-Open http://slagg:9789 on your LAN. Git includes the rigged MakeHuman body. Existing installations can run `git pull` and reload the page. Blender is optional for posing and raw STL export. Install it for voxel repair or to regenerate the bundled model from the CC0 sources with `./setup --rebuild-makehuman`. Setup downloads pinned and checksummed Three.js, Mannequin.js and CesiumMan assets. No Node.js or database required. The browser uses only local assets after setup. The HTTP server has no authentication and is intended for a trusted LAN only. Do not expose it directly to the internet.
+Open http://slagg:9789 on your LAN. Git includes the rigged MakeHuman body. Existing installations can run `git pull` and reload the page. Restart the server when updating serve itself. Application HTML, CSS and JavaScript are served without browser storage so the next reload gets the current files. Blender is optional for posing and raw STL export. Install it for voxel repair or to regenerate the bundled model from the CC0 sources with `./setup --rebuild-makehuman`. Setup downloads pinned and checksummed Three.js, Mannequin.js and CesiumMan assets. No Node.js or database required. The browser uses only local assets after setup. The HTTP server has no authentication and is intended for a trusted LAN only. Do not expose it directly to the internet.
 
 ## Use
 

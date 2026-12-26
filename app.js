@@ -1,5 +1,5 @@
 import { loadDetails, detailOffsets } from './detail-shapes.js';
-import { garment } from './clothing.js';
+import { garment } from './clothing.js?v=20261226-waist';
 import * as T from 'three';
 import { Male, Female, Child, getStage } from 'mannequin';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';

@@ -7,7 +7,7 @@ process.on('exit',()=>fs.rmSync(temp,{recursive:true,force:true}));
 const browser=await chromium.launch({executablePath:process.env.CHROME_BIN || undefined,headless:true,args:['--no-sandbox','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
 const page=await browser.newPage({viewport:{width:1280,height:850}});
 let errors=[];page.on('pageerror',e=>{errors.push(e.message);console.error(e)});
-await page.route('**/app.js',async r=>{
+await page.route(/\/app\.js(?:\?.*)?$/,async r=>{
  const res=await r.fetch();
  const body=await res.text();
  await r.fulfill({response:res,body:body+`

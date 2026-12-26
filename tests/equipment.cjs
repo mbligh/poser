@@ -6,7 +6,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   const page=await browser.newPage({viewport:{width:1280,height:850}});
   const errors=[];
   page.on('pageerror',e=>{errors.push(e.message);console.error(e);});
-  await page.route('**/app.js',async route=>{
+  await page.route(/\/app\.js(?:\?.*)?$/,async route=>{
    const response=await route.fetch();
    await route.fulfill({response,body:await response.text()+`
     window.rims=()=>accessories.filter(a=>a.source?.cut).map(a=>{

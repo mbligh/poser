@@ -30,6 +30,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return str(ROOT / "__not_found__")
         return super().translate_path(rel)
 
+    def end_headers(self):
+        # Small application files must be fetched fresh after a git pull.
+        # Bundled character assets are larger; allow conditional revalidation.
+        path = urllib.parse.urlsplit(self.path).path
+        if path in ("/", "/index.html", "/style.css", "/app.js", "/clothing.js", "/detail-shapes.js"):
+            self.send_header("Cache-Control", "no-store")
+        elif path.startswith("/vendor/bundled/"):
+            self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
     def list_directory(self, path):
         self.send_error(404)
 

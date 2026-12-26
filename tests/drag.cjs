@@ -155,6 +155,14 @@ for(const name of ['Hips','Left upper leg (Left hip)','Right upper leg (Right hi
  const limits=await page.locator('#sliders input').evaluateAll(inputs=>inputs.map(o=>[o.min,o.max]));
  assert.deepStrictEqual(limits,Array(3).fill(['-90','90']));
 }
+await page.getByRole('button',{name:'Waist',exact:true}).click();
+const waistLimits=await page.locator('#sliders input').evaluateAll(inputs=>inputs.map(o=>[Number(o.min),Number(o.max)]));
+assert.deepStrictEqual(waistLimits,Array(3).fill([-45,45]));
+for(const value of [-90,90,0]){
+ for(const axis of 'XYZ')await page.evaluate(args=>window.testPose.editAngle(...args),['Waist',axis+' rotation',value]);
+ assert.deepStrictEqual((await state()).values.Waist,Array(3).fill(value/2));
+}
+console.log('Waist limits verified on all three axes');
 async function checkLowerLegs(){
  for(const side of ['Left','Right']){
   const label=side+' knee';

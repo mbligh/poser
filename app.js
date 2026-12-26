@@ -296,6 +296,7 @@ function hasRaiseLimit(j){return j.id.endsWith('_arm');}
 function isHip(j){return /^(Hips|Left hip|Right hip)$/.test(j.label);}
 function namedRange(j,axis){
  if(isHip(j))return [-90,90];
+ if(j.label==='Waist')return [-45,45];
  if(!j.mannequin&&/^(Left|Right) knee$/.test(j.label))return axis==='Z rotation'?[-135,0]:[-45,45];
  if(!j.mannequin)return null;
  if(axis==='turn'&&j.id.endsWith('_ankle'))return [-30,30];

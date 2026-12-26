@@ -16,7 +16,7 @@ Open http://slagg:9789 on your LAN. Git includes the rigged MakeHuman body. Exis
 
 ## Use
 
-- Choose a mannequin, the rigged anatomical MakeHuman base body (unclothed), or the skinned CesiumMan demonstration model.
+- The rigged anatomical MakeHuman base body is the default and only built-in character choice. Existing mannequin and CesiumMan project files still open, and rigged GLB import remains available.
 - Click and drag a body part directly, or grab its bone handle. The handle is located along the part, so dragging the lower leg rotates it about the knee. The body-parts list names the associated joint as well.
 - Choose Automatic, or an explicit local X, Y or Z rotation (keyboard shortcuts A, X, Y, Z). In Automatic mode right-drag locks X and middle-drag locks Y. A mannequin knee or elbow is a hinge and only exposes its Z bend axis; unavailable axes are locked. Mannequin ankle turn (Y) is limited to ±30°, matching the upstream Mannequin.js limits. Head rotation is limited to ±45° on each axis. Mannequin.js shares each rotation between the head and neck. Both upper arms are limited to ±45° on X and ±90° on Y and Z. Both upper legs are limited to ±90° and the central Hips control to ±45° on all three axes. The MakeHuman Waist control allows ±45° on all three axes. MakeHuman and CesiumMan lower legs allow ±45° on X and Y and −135° to 0° on Z.
 - Both hands allow ±90° on all axes. On MakeHuman and CesiumMan, the chest allows ±45° on all axes. The neck allows ±70° on X and ±90° on Y and Z. Forearms allow ±180° on X, ±90° on Y and −110° to +45° on Z.

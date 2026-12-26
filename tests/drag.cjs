@@ -22,6 +22,13 @@ await page.route(/\/app\.js(?:\?.*)?$/,async r=>{
 await page.goto(process.env.POSER_URL || 'http://127.0.0.1:9789');
 await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('pose controls'));
 const state=()=>page.evaluate(()=>window.testPose.inspect());
+assert.equal((await state()).kind,'makehuman');
+assert.equal(await page.locator('[data-model]').count(),1);
+async function openLegacy(kind){
+ await page.locator('#project-file').setInputFiles({name:'legacy.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({version:1,kind}))});
+ await page.waitForFunction(k=>window.testPose.inspect().kind===k&&document.querySelector('#status').textContent==='Project loaded',kind);
+}
+for(const kind of ['female','child','male'])await openLegacy(kind);
 const point=label=>page.evaluate(label=>window.testPose.point(label),label);
 async function dragTo(p,dx,dy,button='left'){
  await page.mouse.move(...p);await page.mouse.down({button});let down=await state();assert(down.drag,'no drag');await page.mouse.move(p[0]+dx,p[1]+dy,{steps:5});await page.waitForTimeout(300);let active=await state();console.log('drag active',active.drag);await page.mouse.up({button});return {down,active,after:await state()};
@@ -219,8 +226,7 @@ assert(r.down.drag.parents.includes('Left elbow'));assert(r.active.drag.error<14
 await page.locator('#markers').uncheck();p=await page.evaluate(()=>window.testPose.surface('Right elbow'));r=await dragTo(p,-55,-55);assert.equal(r.down.drag.label,'Right elbow');assert.notDeepStrictEqual(r.after.values['Right shoulder'],r.down.values['Right shoulder']);
 await page.screenshot({path:output('poser-drag-human.png')});
 await page.locator('#repair').uncheck();download=page.waitForEvent('download');await page.locator('#export').click();file=await download;await file.saveAs(output('poser-drag.stl'));assert(fs.statSync(output('poser-drag.stl')).size>1000);
-console.log('export',file.suggestedFilename(),fs.statSync(output('poser-drag.stl')).size);await page.locator('[data-model="cesium"]').click();
-await page.waitForFunction(()=>window.testPose.inspect().kind==='cesium');
+console.log('export',file.suggestedFilename(),fs.statSync(output('poser-drag.stl')).size);await openLegacy('cesium');
 await checkRigLimits();
 assert.equal(errors.length,0);await browser.close();
 })().catch(e=>{console.error(e);process.exit(1)});

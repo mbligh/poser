@@ -44,7 +44,7 @@ const cesiumNames={Skeleton_torso_joint_1:'Hips',Skeleton_torso_joint_2:'Spine',
  Skeleton_arm_joint_R:'Right shoulder',Skeleton_arm_joint_R__2_:'Right elbow',Skeleton_arm_joint_R__3_:'Right wrist',Skeleton_arm_joint_L__4_:'Left shoulder',Skeleton_arm_joint_L__3_:'Left elbow',Skeleton_arm_joint_L__2_:'Left wrist',
  leg_joint_R_1:'Right hip',leg_joint_R_2:'Right knee',leg_joint_R_3:'Right ankle',leg_joint_R_5:'Right foot',leg_joint_L_1:'Left hip',leg_joint_L_2:'Left knee',leg_joint_L_3:'Left ankle',leg_joint_L_5:'Left foot'};
 let drag=null;
-let model,kind='male',joints=[],selected=null,accessories=[],activeAccessory=null,glbData=null,busy=false,loading=false;
+let model,kind='makehuman',joints=[],selected=null,accessories=[],activeAccessory=null,glbData=null,busy=false,loading=false;
 const rad=T.MathUtils.degToRad, v=new T.Vector3();
 const msg=x=>$('status').textContent=x;
 function disposable(o){o.traverse(n=>{if(n.isMesh)n.geometry.dispose()});}
@@ -342,6 +342,8 @@ function renderShape(){
 
 async function changeModel(type,data=null){
  if(loading)return;finishDrag();loading=true;msg('Loading character…');
+ const controls=[$('load'),$('import-glb'),$('frame'),...document.querySelectorAll('[data-model]')];
+ controls.forEach(b=>b.disabled=true);
  try{
   let next;
   if(type==='cesium'||type==='makehuman'||type==='glb'){
@@ -362,7 +364,7 @@ async function changeModel(type,data=null){
   $('figure-name').textContent=names[kind];document.querySelectorAll('[data-model]').forEach(b=>b.classList.toggle('active',b.dataset.model===kind));
   document.querySelectorAll('[data-pose]').forEach(b=>{b.disabled=kind!=='male'&&kind!=='female'&&kind!=='child'&&b.dataset.pose!=='neutral';});
   renderAccessories();msg(joints.length+' pose controls');
- }catch(e){console.error(e);msg(e.message);throw e;}finally{loading=false;}
+ }catch(e){console.error(e);msg(e.message);throw e;}finally{loading=false;controls.forEach(b=>b.disabled=false);}
 }
 function preset(name){
  if(loading||!model)return;
@@ -770,4 +772,4 @@ function fileInput(id,fn){$(id).onchange=async e=>{const f=e.target.files[0];e.t
 fileInput('glb-file',async f=>changeModel('glb',await f.arrayBuffer()));
 fileInput('stl-file',async f=>addAccessory(await f.arrayBuffer(),f.name,joints.find(j=>j.id===$('anchor').value)));
 fileInput('project-file',loadProject);
-changeModel('male').catch(()=>{});
+changeModel('makehuman').catch(()=>{});

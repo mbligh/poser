@@ -8,9 +8,11 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   page.on('pageerror',e=>{errors.push(e.message);console.error(e);});
   await page.goto(process.env.POSER_URL||'http://127.0.0.1:9789');
   const preset=page.locator('#shape-preset');
-  assert(!await preset.isVisible());
-  await page.click('[data-model=makehuman]');
-  await preset.waitFor({timeout:10000});
+  await preset.waitFor({timeout:20000});
+  assert.equal(await page.locator('[data-model]').count(),1);
+  assert.equal(await page.locator('[data-model]').getAttribute('data-model'),'makehuman');
+  assert.equal(await page.textContent('#figure-name'),'MakeHuman · anatomical');
+  assert.equal(await preset.inputValue(),'Human');
   await page.uncheck('#repair');await page.uncheck('#base');
   async function download(selector){
    const result=page.waitForEvent('download');

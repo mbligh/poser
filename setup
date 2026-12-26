@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Install pinned browser dependencies locally, using only the standard library."""
+import argparse
 import hashlib
 import pathlib
 import shutil
@@ -31,12 +32,15 @@ def package(name, version, folder, digest):
             shutil.rmtree(target)
         (tmp / "package").rename(target)
 
-package("three", "0.170.0", "three", "4a608a355dcaba72e0e5383cdc814303f5b6060b43c238cdf6932dceb699238d")
-package("mannequin-js", "5.2.3", "mannequin", "f4314dca75bcd42bf48d9ef24923372a933aa73f4ec3186f6312911c18084311")
-download("https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/CesiumMan/glTF-Binary/CesiumMan.glb", "b7001eaeea8254bd44773bcd247e78696d94169388fbb2a1800fc69434e777d9", VENDOR / "CesiumMan.glb")
-download("https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/CesiumMan/README.md", "1bf7fa794013d2e0de8c244518936b04d95cba780f4510c8cceee4c23dbc04a8", VENDOR / "CesiumMan.md")
-if shutil.which("blender"):
-    with tempfile.TemporaryDirectory() as temp:
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--rebuild-makehuman", action="store_true",
+                    help="Regenerate only the bundled MakeHuman GLB with Blender")
+model = VENDOR / "bundled" / "MakeHuman.glb"
+if parser.parse_args().rebuild_makehuman:
+    if not shutil.which("blender"):
+        parser.error("Rebuilding MakeHuman requires Blender")
+    model.parent.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=model.parent) as temp:
         source = pathlib.Path(temp)
         base = "https://raw.githubusercontent.com/makehumancommunity/makehuman/master/makehuman/data/"
         for path, digest in [
@@ -46,7 +50,15 @@ if shutil.which("blender"):
         ]:
             download(base + path, digest, source / pathlib.Path(path).name)
         subprocess.run(["blender", "-b", "--factory-startup", "-t", "2", "--python-exit-code", "1",
-                        "--python", str(ROOT / "makehuman-model"), "--", str(source), str(VENDOR / "MakeHuman.glb")], check=True)
-else:
-    print("Blender unavailable: skipping MakeHuman model generation.")
+                        "--python", str(ROOT / "makehuman-model"), "--", str(source), str(source / model.name)], check=True)
+        (source / model.name).replace(model)
+    print(f"Rebuilt {model}")
+    raise SystemExit
+
+if not model.is_file():
+    parser.error("Bundled MakeHuman model missing. Restore vendor/bundled/MakeHuman.glb from Git or run ./setup --rebuild-makehuman.")
+package("three", "0.170.0", "three", "4a608a355dcaba72e0e5383cdc814303f5b6060b43c238cdf6932dceb699238d")
+package("mannequin-js", "5.2.3", "mannequin", "f4314dca75bcd42bf48d9ef24923372a933aa73f4ec3186f6312911c18084311")
+download("https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/CesiumMan/glTF-Binary/CesiumMan.glb", "b7001eaeea8254bd44773bcd247e78696d94169388fbb2a1800fc69434e777d9", VENDOR / "CesiumMan.glb")
+download("https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/CesiumMan/README.md", "1bf7fa794013d2e0de8c244518936b04d95cba780f4510c8cceee4c23dbc04a8", VENDOR / "CesiumMan.md")
 print("Ready. Run ./serve")

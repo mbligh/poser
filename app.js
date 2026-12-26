@@ -175,7 +175,7 @@ async function changeModel(type,data=null){
   let next;
   if(type==='cesium'||type==='makehuman'||type==='glb'){
    const loader=new GLTFLoader();
-   const gltf=type==='glb'?await loader.parseAsync(data,''):await loader.loadAsync(type==='makehuman'?'vendor/MakeHuman.glb':'vendor/CesiumMan.glb');
+   const gltf=type==='glb'?await loader.parseAsync(data,''):await loader.loadAsync(type==='makehuman'?'vendor/bundled/MakeHuman.glb':'vendor/CesiumMan.glb');
    next=gltf.scene;let count=0;next.traverse(o=>{if(o.isBone)count++;});
    if(!count)throw Error('This GLB has no skeleton. Import a rigged GLB or attach an STL component.');
   }else next=new ({male:Male,female:Female,child:Child}[type])();

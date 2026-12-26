@@ -76,7 +76,7 @@ function pattern(rig,source){
    const fields=line.split('#')[0].trim().split(/\s+/),key=fields[0];
    if(key==='basemesh'&&fields[1].toLowerCase()!=='hm08')throw Error('Only MakeHuman HM08 clothing is supported.');
    if(key==='verts'){reading=true;continue;}
-   if(key==='delete'||key==='weights')reading=false;
+   if(key==='delete'||key==='delete_verts'||key==='weights')reading=false;
    if(/^[xyz]_scale$/.test(key)){
     const [a,b,d]=fields.slice(1).map(Number);
     if(!valid(a)||!valid(b)||!Number.isFinite(d)||d<=0)throw Error('Invalid clothing scale.');
@@ -167,15 +167,16 @@ export function garment(rig,source){
  g.setIndex(all);
  const complete=g.index;
  const material=source.cut==='Breastplate'?metal:source.cut==='Leather armour'?leather:source.cut==='Cloak'?cloak:fabric;
- const mesh=new T.SkinnedMesh(g,material);
+ const mesh=new T.SkinnedMesh(g,Number.isInteger(source.color)&&source.color>=0&&source.color<=0xffffff?new T.MeshStandardMaterial({color:source.color,roughness:.9,side:T.DoubleSide}):material);
  mesh.normalizeSkinWeights();mesh.bind(body.skeleton,body.bindMatrix);mesh.frustumCulled=false;
  // Keep the outside topology and neutral anatomical sample coordinates for
  // the high-detail bake. Subdividing the matching liner with the same
  // stencils preserves its thickness and lets folds displace both surfaces.
- const reference=new Float32Array(n*3);
+ const reference=new Float32Array(n*3),restScale=[.1,.1,.1];
+ scales.forEach(([a,b,d],axis)=>restScale[axis]=Math.abs(rig.base[3*a+axis]-rig.base[3*b+axis])/d);
  maps.forEach((m,i)=>{for(let axis=0;axis<3;axis++){
   let value=rig.base[m[0]*3+axis];
-  if(m.length===9)value=value*m[3]+rig.base[m[1]*3+axis]*m[4]+rig.base[m[2]*3+axis]*m[5]+.1*m[6+axis];
+  if(m.length===9)value=value*m[3]+rig.base[m[1]*3+axis]*m[4]+rig.base[m[2]*3+axis]*m[5]+restScale[axis]*m[6+axis];
   reference[i*3+axis]=value;
  }});
  mesh.userData.detailSurface={n,triangles,shell,reference};

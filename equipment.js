@@ -19,7 +19,15 @@ export const catalog={
  bow:{name:'Bow',hands:true,color:0xa48762},
  spear:{name:'Spear',hands:true,color:0xa5adae},
  staff:{name:'Staff',hands:true,color:0x91765a},
- shield:{name:'Shield',hands:true,color:0x9d8565}
+ shield:{name:'Shield',hands:true,color:0x9d8565},
+ // Original MakeHuman community clothing (CC0 asset packs).
+ 'viking-tunic':{name:'Viking tunic',slots:['Torso'],asset:true,color:0x8d7658,clearance:0,thickness:.012},
+ 'viking-pants':{name:'Viking trousers',slots:['Legs'],asset:true,color:0x777467,clearance:0,thickness:.012},
+ 'viking-boots':{name:'Viking boots',slots:['Feet'],asset:true,color:0x695342,clearance:0,thickness:.012},
+ 'monk-robe':{name:'Monk robe',slots:['Torso'],asset:true,color:0x7b6352,clearance:0,thickness:.012},
+ 'monk-hood':{name:'Monk hood (up)',slots:['Head'],asset:true,color:0x7b6352,clearance:0,thickness:.012},
+ 'monk-hood-off':{name:'Monk hood (lowered)',slots:['Back'],asset:true,color:0x7b6352,clearance:0,thickness:.012},
+ 'warrior-helmet':{name:'Warrior helmet (sculpted)',slots:['Head'],asset:true,color:0x8e9cae,clearance:0,thickness:.012}
 };
 export function itemsFor(slot){return Object.entries(catalog).filter(([,d])=>d.slots?.includes(slot)||(d.hands&&slot.endsWith(' hand')));}
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z),Y=V(0,1,0);
@@ -128,7 +136,7 @@ function getHand(rig,side){
  return {origin,basis:new T.Matrix4().makeBasis(x,y,z)};
 }
 export function buildItem(rig,id,joint,slot,dimensions=[1,1,1]){
- const spec=catalog[id];if(!spec||spec.cut||!rig.frames.has(joint))throw Error('Choose a compatible equipment joint.');
+ const spec=catalog[id];if(!spec||(spec.cut||spec.asset)||!rig.frames.has(joint))throw Error('Choose a compatible equipment joint.');
  const frame=rig.frames.get(joint).clone().invert(),p=parts();
  let origin,basis=new T.Matrix4(),geometry;
  if(spec.hands){

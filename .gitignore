@@ -1,3 +1,5 @@
 /vendor/
 __pycache__/
 *.stl
+
+/node_modules/

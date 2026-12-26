@@ -1,11 +1,12 @@
-import { catalog, itemsFor, restFrames, buildItem } from './equipment.js?v=20261226-grip';
+import { catalog, itemsFor, restFrames, buildItem } from './equipment.js?v=20261226-assets';
 import { loadDetails, detailOffsets } from './detail-shapes.js';
-import { garment } from './clothing.js?v=20261226-detail';
+import { garment } from './clothing.js?v=20261226-assets';
 import { smoothBody, detailedGarment, foldSettings, hasFolds } from './surface-detail.js';
 import * as T from 'three';
 import { Male, Female, Child, getStage } from 'mannequin';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 
@@ -824,6 +825,7 @@ function migrateGrip(a){
 function addCatalog(id,location=slot,transform=null){
  const spec=catalog[id];
  if(!bodyRig||!spec||!itemsFor(location).some(([key])=>key===id))throw Error('This item requires a compatible MakeHuman equipment slot.');
+ if(spec.asset)throw Error('Use Equip selected item to load this fitted asset.');
  if(spec.cut){
   addClothing({name:spec.name,slot:location,source:{cut:spec.cut},clearance:spec.clearance,thickness:spec.thickness});return;
  }
@@ -902,10 +904,10 @@ function renderAccessories(){
 function addClothing({name,slot:location,source,clearance=.012,thickness,folds}){
  if(!bodyRig||!Object.hasOwn(slots,location))throw Error('Fitted clothing requires MakeHuman and a valid slot.');
  const mesh=garment(bodyRig,source);
- const spec=Object.values(catalog).find(d=>d.cut&&d.cut===source.cut);
+ const spec=source.asset?catalog[source.asset]:Object.values(catalog).find(d=>d.cut&&d.cut===source.cut);
  // Older projects only stored clearance. Migrate untouched catalog defaults
  // while preserving explicit custom clearances and ordinary imported clothing.
- if(thickness===undefined&&spec&&clearance===spec.oldClearance)clearance=spec.clearance;
+ if(thickness===undefined&&spec?.oldClearance!==undefined&&clearance===spec.oldClearance)clearance=spec.clearance;
  thickness=Number.isFinite(thickness)?T.MathUtils.clamp(thickness,.002,.06):spec?.thickness??.022;
  clearance=Number.isFinite(clearance)?T.MathUtils.clamp(clearance,0,.06):.012;
  mesh.userData.fit(clearance,thickness);
@@ -929,8 +931,23 @@ $('clothes-file').onchange=async e=>{
  }catch(err){msg(err.message);}
 };
 $('import-clothes').onclick=()=>$('clothes-file').click();
-$('equip-catalog').onclick=()=>{
- try{addCatalog($('catalog-items').value);}catch(err){msg(err.message);}
+const fittedAssetCache=new Map();
+$('equip-catalog').onclick=async()=>{
+ const id=$('catalog-items').value,spec=catalog[id],location=slot,rig=bodyRig;
+ if(!spec?.asset){try{addCatalog(id);}catch(err){msg(err.message);}return;}
+ const button=$('equip-catalog');button.disabled=true;
+ try{
+  msg('Loading '+spec.name+'…');
+  if(!fittedAssetCache.has(id)){
+   const response=await fetch('./vendor/bundled/equipment/'+id+'.json.gz');
+   if(!response.ok)throw Error('Missing bundled equipment: '+spec.name);
+   const stream=response.body.pipeThrough(new DecompressionStream('gzip'));
+   fittedAssetCache.set(id,await new Response(stream).json());
+  }
+  if(rig!==bodyRig)return;
+  addClothing({name:spec.name,slot:location,source:{...fittedAssetCache.get(id),asset:id,color:spec.color},clearance:spec.clearance,thickness:spec.thickness});
+  msg('Equipped '+spec.name);
+ }catch(err){msg(err.message);console.error(err);}finally{button.disabled=false;}
 };
 $('anchor').onchange=()=>{
  const a=activeAccessory;
@@ -1069,6 +1086,36 @@ $('import-glb').onclick=()=>$('glb-file').click();$('import-stl').onclick=()=>{i
 $('load').onclick=()=>$('project-file').click();$('save').onclick=saveProject;$('export').onclick=exportModel;
 function fileInput(id,fn){$(id).onchange=async e=>{const f=e.target.files[0];e.target.value='';if(f)try{await fn(f);}catch(err){msg(err.message);console.error(err);}};}
 fileInput('glb-file',async f=>changeModel('glb',await f.arrayBuffer()));
-fileInput('stl-file',async f=>addAccessory(await f.arrayBuffer(),f.name,joints.find(j=>j.id===$('anchor').value)));
+// Bake rigid equipment formats to the existing STL representation. This
+// preserves geometry and saved project compatibility without attaching
+// a second, incompatible skeleton to the character.
+fileInput('stl-file',async f=>{
+ const j=joints.find(j=>j.id===$('anchor').value),current=model;
+ if(!j)throw Error('Select a joint first.');
+ const ext=f.name.split('.').at(-1).toLowerCase();
+ let data;
+ if(ext==='stl')data=await f.arrayBuffer();
+ else if(ext==='obj'||ext==='glb'){
+  const imported=ext==='obj'?new OBJLoader().parse(await f.text()):(await new GLTFLoader().parseAsync(await f.arrayBuffer(),'')).scene;
+  const group=new T.Group();
+  try{
+   imported.updateMatrixWorld(true);
+   imported.traverse(o=>{
+    if(!o.isMesh||!o.geometry?.attributes.position)return;
+    if(o.isSkinnedMesh)o.skeleton.update();
+    const pos=o.geometry.attributes.position,points=new Float32Array(pos.count*3),p=new T.Vector3();
+    for(let i=0;i<pos.count;i++)o.getVertexPosition(i,p).applyMatrix4(o.matrixWorld).toArray(points,i*3);
+    if(!points.every(Number.isFinite))throw Error('Invalid equipment vertices.');
+    const g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(points,3));
+    if(o.geometry.index)g.setIndex(o.geometry.index.clone());
+    group.add(new T.Mesh(g,clay));
+   });
+   if(!group.children.length)throw Error('No mesh geometry in equipment file.');
+   const raw=new STLExporter().parse(group,{binary:true});data=raw.buffer.slice(raw.byteOffset,raw.byteOffset+raw.byteLength);
+  }finally{for(const o of group.children)o.geometry.dispose();disposable(imported);}
+ }else throw Error('Choose an STL, OBJ or GLB equipment file.');
+ if(current!==model||!joints.includes(j))return;
+ addAccessory(data,f.name,j);
+});
 fileInput('project-file',loadProject);
 changeModel('makehuman').catch(()=>{});

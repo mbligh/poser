@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Pack selected CC0 MakeHuman community garments from their official ZIPs."""
+import argparse
+import gzip
+import json
+import pathlib
+import zipfile
+import re
+
+ROOT = pathlib.Path(__file__).resolve().parent
+OUT = ROOT / 'vendor/bundled/equipment'
+ASSETS = {
+    'viking-tunic': ('suits', 'rehmanpolanski_viking_tunic'),
+    'viking-pants': ('suits', 'rehmanpolanski_viking_pants'),
+    'viking-boots': ('suits', 'rehmanpolanski_viking_boots'),
+    'monk-robe': ('suits', 'donitz_monk_robe'),
+    'monk-hood': ('suits', 'donitz_monk_robe_hood'),
+    'monk-hood-off': ('suits', 'donitz_monk_robe_hood_off'),
+    'warrior-helmet': ('hats', 'culturalibre_warrior_helmet'),
+}
+
+def pack(z, folder):
+    prefix = f'clothes/{folder}/'
+    mapping = z.read(prefix + folder + '.mhclo').decode()
+    match = re.search(r'^obj_file\s+([^\r\n]+)', mapping, re.M)
+    if not match or not re.search(r'^basemesh\s+hm08\s*$', mapping, re.M):
+        raise ValueError(f'Not an HM08 garment: {folder}')
+    # Keep geometry and original attribution; UVs, normals and material
+    # references are not used for printable meshes.
+    obj = z.read(prefix + match.group(1).strip()).decode()
+    lines = []
+    for line in obj.splitlines():
+        fields = line.split()
+        if not fields:
+            continue
+        if line.startswith('#') or fields[0] == 'v':
+            lines.append(line)
+        elif fields[0] == 'f':
+            lines.append('f ' + ' '.join(v.split('/')[0] for v in fields[1:]))
+    return json.dumps({'mapping': mapping, 'obj': '\n'.join(lines)+'\n'}, separators=(',', ':')).encode()
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('suits', type=pathlib.Path, help='Official suits02_cc0.zip')
+    p.add_argument('hats', type=pathlib.Path, help='Official hats02_cc0.zip')
+    args = p.parse_args()
+    OUT.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(args.suits) as suits, zipfile.ZipFile(args.hats) as hats:
+        for key, (archive, folder) in ASSETS.items():
+            data = pack({'suits': suits, 'hats': hats}[archive], folder)
+            target = OUT / (key + '.json.gz')
+            target.write_bytes(gzip.compress(data, mtime=0))
+            print(target.name, target.stat().st_size)
+
+if __name__ == '__main__':
+    main()

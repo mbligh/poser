@@ -5,7 +5,8 @@ const fabric=new T.MeshStandardMaterial({color:0x7396a8,roughness:.9,side:T.Doub
 // sleeve needs an angled cut, while the shirt body keeps a horizontal hem.
 const cuts={
  Shirt:(x,y)=>Math.min(y-.058,.595-y,x>.2 ? y-x-.025 : Infinity),
- Trousers:(x,y)=>Math.min(.092-y,y+.67),
+ // Raise the waist by 83 mm on the 1.67 m reference body (about 3.6 in at 6 ft).
+ Trousers:(x,y)=>Math.min(.175-y,y+.67),
  Boots:(x,y)=>-.54-y
 };
 

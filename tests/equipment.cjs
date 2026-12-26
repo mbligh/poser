@@ -40,13 +40,17 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
    assert.equal(await page.locator('#cuts button:visible').count(),3);
    await page.click('[data-cut="'+cut+'"]');
    assert.equal(await page.getAttribute('#slots .active','data-slot'),name);
+   if(cut==='Trousers'&&process.env.SCREENSHOT){
+    await page.uncheck('#markers');
+    await page.screenshot({path:process.env.SCREENSHOT+'.trousers.png'});
+   }
   }
   const rims=await page.evaluate(()=>window.rims());
   assert.equal(rims.length,3);
   for(const [cut,points] of rims){
    const seen=new Set();
    for(const [x,y] of points){
-    const plane=cut==='Boots' ? -.54 : cut==='Trousers' ? (y<0 ? -.67 : .092) :
+    const plane=cut==='Boots' ? -.54 : cut==='Trousers' ? (y<0 ? -.67 : .175) :
      y<.15 ? .058 : y>.5 ? .595 : Math.abs(x)+.025;
     assert(Math.abs(y-plane)<1e-6,cut+' rim at '+[x,y]);
     seen.add(y<-.6?Math.sign(x)+' cuff':cut==='Shirt'&&y>.15&&y<.5?Math.sign(x)+' sleeve':String(plane));

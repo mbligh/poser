@@ -52,6 +52,7 @@ function printSettings(){return {height:num('height'),diameter:num('diameter'),t
 function align(){
  if(!model)return;
  const s=printSettings(),k=1.7/s.height;
+ if(bodyRig)$('standing-height').textContent='Standing height without base: '+(s.height*bodyRig.heightRatio).toFixed(1)+' mm';
  base.visible=s.base;base.scale.set(s.diameter*k/2,s.thickness*k,s.diameter*k/2);base.position.y=s.thickness*k/2;
  root.position.y=0;const b=bound();root.position.y=(s.base?s.thickness*k-.015:0)-b.min.y;root.updateMatrixWorld(true);
  updateHandles();
@@ -169,6 +170,141 @@ function setupJoints(){
 }
 function b64(buffer){const bytes=new Uint8Array(buffer);let s='';for(let i=0;i<bytes.length;i+=32768)s+=String.fromCharCode(...bytes.subarray(i,i+32768));return btoa(s);}
 function unb64(str){return Uint8Array.from(atob(str),c=>c.charCodeAt(0)).buffer;}
+// MakeHuman offsets are in bind space. Keep immutable source data so edits
+// are independent of slider order and of the character's current pose.
+const shapeFields = [
+ ['gender','Gender','Feminine','Masculine'],
+ ['build','Build','Thin','Heavy'],
+ ['muscle','Muscularity','Slender','Muscular'],
+ ['stature','Height','Short','Tall'],
+ ['age','Age','Young adult','Elderly'],
+ ['hero','Proportions','Realistic','Heroic'],
+ ['ears','Ear shape','Round','Pointed']
+];
+const bodyPresets = {
+ Human:    [50,50,50,50, 0, 0,  0],
+ Elf:      [40,29,43,77, 0,25,100],
+ Dwarf:    [70,78,78, 9,40,60,  0],
+ Halfling: [45,62,32, 0, 5, 0, 38],
+ Orc:      [82,70,98,69,15,96, 70]
+};
+let bodyRig=null,shapePack;
+async function loadShapeRig(scene){
+ if(!shapePack){
+  const response=await fetch('vendor/bundled/shapes-v1.bin');
+  if(!response.ok)throw Error('MakeHuman shapes missing. Update the bundled files with git pull.');
+  shapePack=await response.arrayBuffer();
+ }
+ let mesh;
+ scene.traverse(o=>{if(o.isSkinnedMesh)mesh=o;});
+ scene.updateMatrixWorld(true);
+ const offset=new DataView(shapePack).getUint32(0,true);
+ const {count,bones,targets}=JSON.parse(new TextDecoder().decode(new Uint8Array(shapePack,4,offset)));
+ const keys=new Int32Array(shapePack,4+offset,count*3),lookup=new Map();
+ for(let i=0;i<count;i++)lookup.set(keys.subarray(i*3,i*3+3).join(','),i);
+ const pos=mesh.geometry.attributes.position,original=pos.array.slice();
+ const key=p=>p.toArray().map(x=>Math.round(x*100000)).join(',');
+ const indices=Array.from({length:pos.count},(_,i)=>lookup.get(key(new T.Vector3().fromBufferAttribute(pos,i))));
+ const pivots=mesh.skeleton.bones.map(bone=>({
+  bone,index:bones.indexOf(bone.userData.name||bone.name),
+  position:bone.position.clone(),rotation:bone.quaternion.clone(),
+  world:bone.getWorldPosition(new T.Vector3()),
+  inverseParent:new T.Matrix3().setFromMatrix4(bone.parent.matrixWorld.clone().invert())
+ }));
+ if(indices.includes(undefined)||pivots.some(p=>p.index<0))throw Error('Shape pack does not match MakeHuman rig.');
+ const length=(count+bones.length)*3;
+ const deltas=Object.fromEntries(targets.map((name,i)=>[name,
+  new Int16Array(shapePack,4+offset+keys.byteLength+i*length*2,length)]));
+ mesh.geometry.computeBoundingBox();
+ const baseHeight=mesh.geometry.boundingBox.getSize(new T.Vector3()).y;
+ return {mesh,original,indices,pivots,deltas,count,baseHeight,heightRatio:1,values:[...bodyPresets.Human]};
+}
+
+function shapeBody(values){
+ const {mesh,original,indices,pivots,deltas,count}=bodyRig;
+ bodyRig.values=values.slice();
+ const [gender,build,muscle,stature,age,hero,ears]=values.map(x=>x/100);
+ const layers=[];
+ function add(name,weight){if(weight)layers.push([deltas[name],weight/100000]);}
+ // At the middle of the gender slider preserve the original neutral mesh.
+ for(const sex of ['male','female']){
+  const fraction=sex==='male'?gender:1-gender;
+  add(sex+'young',Math.max(0,2*fraction-1)*(1-age));
+  add(sex+'old',fraction*age);
+  add(sex+(build<.5?'min':'max')+'weight',fraction*Math.abs(2*build-1));
+  add(sex+(muscle<.5?'min':'max')+'muscle',fraction*Math.abs(2*muscle-1));
+  add(sex+'ideal',fraction*hero);
+ }
+ add('ears',ears);
+ const height=2*stature-1;
+ function deform(point,index){
+  const i=index*3;
+  for(const [delta,w] of layers){
+   point.x+=delta[i]*w;point.y+=delta[i+1]*w;point.z+=delta[i+2]*w;
+  }
+  // Shorten the legs more than the trunk. Leave head and foot height alone.
+  const y=point.y,legs=T.MathUtils.clamp(y,-.73,0),torso=T.MathUtils.clamp(y,0,.58);
+  point.y+=height*(legs*.40+torso*.18);
+  const shoulders=T.MathUtils.smoothstep(y,0,.42)*(1-T.MathUtils.smoothstep(y,.51,.68));
+  point.x*=1+hero*.19*shoulders;
+  point.z*=1+hero*.10*shoulders;
+  return point;
+ }
+ const point=new T.Vector3(),g=mesh.geometry,pos=g.attributes.position;
+ for(let i=0;i<indices.length;i++){
+  deform(point.fromArray(original,i*3),indices[i]);
+  pos.setXYZ(i,point.x,point.y,point.z);
+ }
+ pos.needsUpdate=true;g.computeVertexNormals();g.computeBoundingBox();g.computeBoundingSphere();
+ bodyRig.heightRatio=g.boundingBox.getSize(point).y/bodyRig.baseHeight;
+ // Move each pivot by its displacement relative to its parent's, then
+ // rebind in the neutral pose before restoring the user's joint rotations.
+ const shifts=new Map();
+ for(const p of pivots)shifts.set(p.bone,deform(p.world.clone(),count+p.index).sub(p.world));
+ const rotations=pivots.map(p=>p.bone.quaternion.clone());
+ for(const p of pivots){
+  const delta=shifts.get(p.bone).clone(),parent=shifts.get(p.bone.parent);
+  if(parent)delta.sub(parent);
+  p.bone.position.copy(p.position).add(delta.applyMatrix3(p.inverseParent));
+  p.bone.quaternion.copy(p.rotation);
+ }
+ root.updateMatrixWorld(true);
+ const bind=mesh.matrixWorld.clone().multiply(mesh.bindMatrix.clone().invert());
+ mesh.skeleton.calculateInverses();
+ for(const m of mesh.skeleton.boneInverses)m.multiply(bind);
+ for(const j of joints)setupSegment(j);
+ pivots.forEach((p,i)=>p.bone.quaternion.copy(rotations[i]));
+ align();
+}
+function renderShape(){
+ $('shape').hidden=$('standing-height').hidden=!bodyRig;
+ $('height-label').textContent=bodyRig?'Human scale (mm)':'Figure height (mm)';
+ if(!bodyRig)return;
+ const box=$('shape-controls'),menu=$('shape-preset');
+ box.replaceChildren();
+ function syncPreset(){
+  menu.value=Object.keys(bodyPresets).find(name=>bodyPresets[name].every((v,i)=>v===bodyRig.values[i]))||'Custom';
+ }
+ menu.replaceChildren(...[...Object.keys(bodyPresets),'Custom'].map(name=>new Option(name,name)));
+ menu.lastChild.disabled=true;
+ syncPreset();
+ menu.onchange=()=>{shapeBody(bodyPresets[menu.value]);renderShape();};
+ shapeFields.forEach(([key,label,low,high],i)=>{
+  const field=document.createElement('div');
+  slider(field,label,bodyRig.values[i],0,100,1,value=>{
+   const values=bodyRig.values.slice();values[i]=value;
+   shapeBody(values);syncPreset();
+  });
+  const input=field.querySelector('input');
+  input.id='shape-'+key;input.setAttribute('aria-description',low+' to '+high);
+  const ends=document.createElement('div');ends.className='shape-ends';
+  for(const caption of [low,high]){
+   const span=document.createElement('span');span.textContent=caption;ends.append(span);
+  }
+  field.append(ends);box.append(field);
+ });
+}
+
 async function changeModel(type,data=null){
  if(loading)return;finishDrag();loading=true;msg('Loading character…');
  try{
@@ -179,6 +315,7 @@ async function changeModel(type,data=null){
    next=gltf.scene;let count=0;next.traverse(o=>{if(o.isBone)count++;});
    if(!count)throw Error('This GLB has no skeleton. Import a rigged GLB or attach an STL component.');
   }else next=new ({male:Male,female:Female,child:Child}[type])();
+  const rig=type==='makehuman'?await loadShapeRig(next):null;
   if(model){root.remove(model);disposable(model);}
   root.clear();model=next;kind=type;glbData=data;accessories=[];selected=null;
   root.add(model);model.traverse(o=>{if(o.isMesh){o.material=clay;o.frustumCulled=false;}});
@@ -186,7 +323,7 @@ async function changeModel(type,data=null){
   const bounds=new T.Box3().setFromObject(model,true),sz=bounds.getSize(new T.Vector3()),center=bounds.getCenter(new T.Vector3());
   if(!Number.isFinite(sz.y)||sz.y<=0)throw Error('Invalid character dimensions.');
   const scale=1.7/sz.y;model.scale.multiplyScalar(scale);model.position.sub(center.multiplyScalar(scale));
-  setupJoints();align();frame();
+  bodyRig=rig;setupJoints();renderShape();align();frame();
   $('figure-name').textContent=names[kind];document.querySelectorAll('[data-model]').forEach(b=>b.classList.toggle('active',b.dataset.model===kind));
   document.querySelectorAll('[data-pose]').forEach(b=>{b.disabled=kind!=='male'&&kind!=='female'&&kind!=='child'&&b.dataset.pose!=='neutral';});
   renderAccessories();msg(joints.length+' pose controls');
@@ -467,12 +604,16 @@ function renderAccessory(){
 }
 function download(data,name,type){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([data],{type}));a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
 function saveProject(){
- if(!model||loading)return;joints.forEach(syncJoint);const project={version:1,kind,mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>({...a,data:b64(data)}))};
+ if(!model||loading)return;joints.forEach(syncJoint);const project={version:1,kind,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>({...a,data:b64(data)}))};
  download(JSON.stringify(project),'poser-project.json','application/json');
 }
 async function loadProject(file){
  const p=JSON.parse(await file.text());if(p.version!==1||!Object.hasOwn(names,p.kind))throw Error('Unsupported project.');
  await changeModel(p.kind,p.glb?unb64(p.glb):null);
+ if(bodyRig&&p.shape){
+  shapeBody(shapeFields.map(([key],i)=>Number.isFinite(p.shape[key])?T.MathUtils.clamp(Math.round(p.shape[key]),0,100):bodyPresets.Human[i]));
+  renderShape();
+ }
  if(p.mannequinPosture&&joints[0]?.mannequin){model.posture=p.mannequinPosture;joints.forEach(j=>{if(!constrainMannequinAngles(j))resetJoint(j);syncJoint(j);});}else for(const j of joints){const values=p.pose?.[j.id];if(Array.isArray(values)&&values.length===j.axes.length&&values.every(Number.isFinite)){j.values=values.map((value,i)=>angleLimit(j,i,value));apply(j);}}
  for(const id of ['height','diameter','thickness','voxel'])if(Number.isFinite(p.print?.[id]))$(id).value=p.print[id];
  for(const id of ['base','repair'])if(typeof p.print?.[id]==='boolean')$(id).checked=p.print[id];

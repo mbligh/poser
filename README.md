@@ -30,14 +30,24 @@ Open http://slagg:9789 on your LAN. Git includes the rigged MakeHuman body. Exis
 
 The prototype does not yet automatically separate or re-rig full STL sculptures, does not provide full-body IK or collision constraints, and does not contain detailed fantasy assets. The CesiumMan sample is low-poly geometry with a rig, useful as a deformation test.
 
+## Shaping a miniature
+
+Select **MakeHuman · anatomical**, then open **Body shape** in the left sidebar. Choose Human, Elf, Dwarf, Halfling or Orc. Adjust gender, build, muscularity, height, age, proportions and ear shape independently. Human resets the shape without clearing the pose. The pose Reset button keeps the shape. Save project stores the slider values, pose, accessories and print settings.
+
+**Human scale** sets the height of the original standing body. At 32 mm, the presets range from about 24 mm to 36 mm. Check the standing height shown under Print settings before exporting. Posing changes the final bounding box. A base and accessories can also change the overall height.
+
+These presets use blended human anatomy and pointed ears. They do not include equipment or separate creature sculpts. Check extreme combinations for intersections, especially around bent joints, and inspect thin ears in your slicer.
+
+The CC0 shape pack ships with Git. Only maintainers rebuilding it need Python with NumPy and internet access. Run `./build-shapes` from the project root to regenerate `vendor/bundled/shapes-v1.bin`. Source targets are cached under vendor/shape-source by upstream revision.
+
 ## Dependencies and credits
 
 - [Mannequin.js](https://github.com/boytchev/mannequin.js), Pavel Boytchev, GPL-3.0 (5.2.3).
 - [Three.js](https://github.com/mrdoob/three.js), MIT (r170).
 - [CesiumMan](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CesiumMan), © 2017 Cesium, CC BY 4.0. The Cesium logo is a Cesium mark. The studio displays neutral material, without the texture. Original model attribution is downloaded alongside the model in vendor/CesiumMan.md.
-- [MakeHuman](https://github.com/makehumancommunity/makehuman), base mesh, skeleton and weights, CC0 (Data Collection AB, Joel Palmius and Jonas Hauquier). The bundled weighted GLB is built from the original body and eye geometry without construction helper meshes.
+- [MakeHuman](https://github.com/makehumancommunity/makehuman), base mesh, skeleton, weights and [morph targets](https://github.com/makehumancommunity/makehuman/tree/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/targets), CC0 (Data Collection AB, Joel Palmius and Jonas Hauquier). The bundled weighted GLB is built from the original body and eye geometry without construction helper meshes.
 - Blender, GPL.
 
 ## Browser regression test
 
-With the app running locally, run `node tests/drag.cjs` in an environment with Playwright and Chromium installed. This optional developer test exercises mannequin and MakeHuman dragging, axis locks, camera orbit, pose save/reload and STL export. It is independent of the Debian runtime dependencies. Set `PLAYWRIGHT_MODULE`, `CHROME_BIN` and `POSER_URL` if using a non-default test environment.
+With the app running locally, run `node tests/drag.cjs` and `node tests/shapes.cjs` in an environment with Playwright and Chromium installed. This optional developer test exercises mannequin and MakeHuman dragging, axis locks, camera orbit, pose save/reload and STL export. It is independent of the Debian runtime dependencies. Set `PLAYWRIGHT_MODULE`, `CHROME_BIN` and `POSER_URL` if using a non-default test environment.

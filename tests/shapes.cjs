@@ -1,0 +1,74 @@
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const assert=require('node:assert/strict'),fs=require('node:fs');
+(async()=>{
+ const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||undefined,args:['--no-sandbox','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+ try{
+  const page=await browser.newPage({viewport:{width:1280,height:850}});
+  const errors=[];
+  page.on('pageerror',e=>{errors.push(e.message);console.error(e);});
+  await page.goto(process.env.POSER_URL||'http://127.0.0.1:9789');
+  const preset=page.locator('#shape-preset');
+  assert(!await preset.isVisible());
+  await page.click('[data-model=makehuman]');
+  await preset.waitFor({timeout:10000});
+  await page.uncheck('#repair');await page.uncheck('#base');
+  async function download(selector){
+   const result=page.waitForEvent('download');
+   await page.click(selector);
+   return fs.readFileSync(await (await result).path());
+  }
+  async function geometry(){
+   const file=await download('#export'),n=file.readUInt32LE(80);
+   assert(n>10000);assert.equal(file.length,84+50*n);
+   const vertices=new Float32Array(n*9);
+   let low=Infinity,high=-Infinity;
+   for(let i=0;i<n;i++)for(let k=0;k<9;k++){
+    const x=file.readFloatLE(96+i*50+k*4);
+    assert(Number.isFinite(x));vertices[i*9+k]=x;
+    if(k%3===2){low=Math.min(low,x);high=Math.max(high,x);}
+   }
+   assert(Math.abs(low)<.001);
+   return {vertices,height:high-low};
+  }
+  const delta=(a,b)=>a.vertices.reduce((d,v,i)=>Math.max(d,Math.abs(v-b.vertices[i])),0);
+  const human=await geometry();
+  assert(Math.abs(human.height-32)<.01);
+  for(const name of ['Elf','Dwarf','Orc','Halfling','Human']){
+   await preset.selectOption(name);
+   const shape=await geometry();
+   console.log(name,shape.height,'mm');
+   assert((await page.textContent('#standing-height')).includes(shape.height.toFixed(1)+' mm'));
+   if(name==='Human')assert(delta(shape,human)<.001);
+   else if(['Dwarf','Halfling'].includes(name))assert(shape.height<30);
+   else assert(shape.height>33);
+  }
+  await page.getByRole('button',{name:'Left forearm (Left elbow)',exact:true}).click();
+  await page.locator('#sliders input').nth(2).fill('-75');
+  const posed=await geometry();
+  assert(delta(posed,human)>1);
+  await preset.selectOption('Dwarf');
+  assert.equal(await page.locator('#sliders input').nth(2).inputValue(),'-75');
+  for(const id of ['gender','build','muscle','age','hero','ears','stature']){
+   const before=await geometry();
+   await page.locator('#shape-'+id).fill('57');
+   assert(delta(before,await geometry())>.001,id);
+  }
+  assert.equal(await preset.inputValue(),'Custom');
+  const saved=JSON.parse(await download('#save')),expected=await geometry();
+  assert.equal(saved.pose['lowerarm01.L'][2],-75);
+  assert.equal(saved.shape.ears,57);
+  async function open(project){
+   await page.locator('#project-file').setInputFiles({name:'test.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(project))});
+   await page.waitForFunction(()=>document.querySelector('#status').textContent==='Project loaded');
+  }
+  await open(saved);
+  assert.equal(await preset.inputValue(),'Custom');
+  assert(delta(expected,await geometry())<.001);
+  delete saved.shape;
+  await open(saved);
+  assert.equal(await preset.inputValue(),'Human');
+  assert(delta(posed,await geometry())<.001);
+  assert.deepEqual(errors,[]);
+  console.log('Shape edits, pose retention, STL and old/new project round trips passed');
+ }finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1});

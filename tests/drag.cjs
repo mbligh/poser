@@ -19,7 +19,7 @@ await page.route('**/app.js',async r=>{
   surface(label){const j=joints.find(j=>j.label===label),p=projectPoint(j.target.getWorldPosition(new T.Vector3())),r=canvas.getBoundingClientRect();for(let radius=15;radius<100;radius+=5){for(let a=0;a<Math.PI*2;a+=Math.PI/12){const x=p.x+r.left+radius*Math.cos(a),y=p.y+r.top+radius*Math.sin(a);if(pickGrab({clientX:x,clientY:y})?.joint===j)return [x,y];}}throw Error('surface not located '+label);}
  };`});
 });
-await page.goto(process.env.POSER_URL || 'http://127.0.0.1:8789');
+await page.goto(process.env.POSER_URL || 'http://127.0.0.1:9789');
 await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('pose controls'));
 const state=()=>page.evaluate(()=>window.testPose.inspect());
 const point=label=>page.evaluate(label=>window.testPose.point(label),label);

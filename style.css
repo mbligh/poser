@@ -11,3 +11,9 @@ label{display:flex;justify-content:space-between;align-items:center;gap:10px;mar
 select{font:inherit;color:var(--text);background:#28313d;border:1px solid #3b4858;border-radius:5px;padding:6px;max-width:140px}
 
 #joints button small{float:right;color:var(--muted);font-size:10px;margin:3px 0 0 5px}#axis-hint:empty{display:none}
+#shape{margin-top:14px;border-block:1px solid var(--line);padding-block:10px}
+#shape summary{cursor:pointer;font-weight:600;color:var(--accent)}
+#shape select{flex:1}
+#shape input{display:block;margin:3px 0}
+.shape-ends{display:flex;justify-content:space-between;font-size:11px;color:var(--muted)}
+#shape .muted{margin-bottom:0}

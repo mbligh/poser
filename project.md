@@ -8,6 +8,12 @@ Static Three.js frontend, using locally installed Mannequin.js procedural figure
 
 Sliders, drag and IK updates, and project loading share rotation limits. Hands allow ±90° on every axis. MakeHuman and CesiumMan also constrain chest rotation to ±45°, neck rotation to ±70° on X and ±90° on Y and Z, and forearm rotation to ±90° on Y and −110° to +45° on Z. Forearm X retains its full range.
 
+## Character shapes
+
+MakeHuman has editable Human, Elf, Dwarf, Halfling and Orc presets. Gender, build, muscularity, height, adult age, heroic proportions and pointed ears must remain adjustable without losing pose or attachments. Projects store named slider values and default to the original body when absent.
+
+The offline build-shapes tool packs selected CC0 MakeHuman vertex offsets and skeleton helper averages. The browser blends those targets from the original mesh, with additional procedural stature and shoulder adjustments. It updates local bone translations, rebuilds inverse bind matrices and handles in the rest pose, then restores joint rotations. STL export uses the same modified geometry. The original human defines the print scale, and the UI reports each character’s standing height.
+
 ## Next iterations
 
 - STL inspection, connected-component selection and separation.

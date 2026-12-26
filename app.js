@@ -58,7 +58,7 @@ function align(){
  if(bodyRig)$('standing-height').textContent='Standing height without base: '+(s.height*bodyRig.heightRatio).toFixed(1)+' mm';
  base.visible=s.base;base.scale.set(s.diameter*k/2,s.thickness*k,s.diameter*k/2);base.position.y=s.thickness*k/2;
  root.position.y=0;const b=bound();root.position.y=(s.base?s.thickness*k-.015:0)-b.min.y;root.updateMatrixWorld(true);
- updateHandles();
+ updateHandles();refreshAccessoryOffsets();
 }
 function frame(){
  // Clear any residual camera motion before framing a newly selected model.
@@ -699,24 +699,79 @@ function initAccessoryRotation(a){
   q.setFromEuler(new T.Euler(...angles.map(rad),'XYZ'));
  }
  setAccessoryRotation(a,q);
+ const saved=a.figureStretch;
+ const m=Array.isArray(saved)&&saved.length===16&&saved.every(Number.isFinite)?new T.Matrix4().fromArray(saved):new T.Matrix4();
+ // Stretch is a linear transform only. Reject invalid or degenerate saved matrices.
+ if(!Number.isFinite(m.determinant())||m.determinant()<=1e-12||[3,7,11,12,13,14].some(i=>m.elements[i]!==0)||m.elements[15]!==1)m.identity();
+ a.figureStretch=m.toArray();
+}
+// The figure frame is the root's coordinate system, independent of both
+// camera and attachment bone orientation. Matrices below have no translation.
+function figureFrame(a){
+ const parent=a.mesh.parent;parent.updateWorldMatrix(true,false);root.updateWorldMatrix(true,false);
+ return root.matrixWorld.clone().invert().multiply(parent.matrixWorld).setPosition(0,0,0);
+}
+function figureOperation(a,operation,frame=figureFrame(a)){
+ return frame.clone().invert().multiply(operation).multiply(frame);
+}
+const stretchOf=a=>new T.Matrix4().fromArray(a.figureStretch);
+function storeStretch(a,m){
+ m.setPosition(0,0,0);
+ const e=m.elements;e[3]=e[7]=e[11]=0;e[15]=1;
+ a.figureStretch=m.toArray();
 }
 function rotateAccessory(a,i,degrees){
- const axis=new T.Vector3().setComponent(i,1);
- // Catalog geometry is baked into the joint rest frame. Transform the
- // intrinsic item axis into that frame before postmultiplying its rotation.
- if(a.catalog)axis.transformDirection(a.mesh.userData.fitBasis);
- const q=new T.Quaternion().fromArray(a.rotationQuat);
- q.multiply(new T.Quaternion().setFromAxisAngle(axis,rad(degrees)));
- setAccessoryRotation(a,q);updateAccessory(a);align();
+ const axis=new T.Vector3().setComponent(i,1),frame=figureFrame(a);
+ const turn=new T.Quaternion().setFromAxisAngle(axis,rad(degrees));
+ const parentQ=new T.Quaternion();frame.decompose(new T.Vector3(),parentQ,new T.Vector3());parentQ.normalize();
+ const old=new T.Quaternion().fromArray(a.rotationQuat);
+ const next=parentQ.clone().invert().multiply(turn).multiply(parentQ).multiply(old).normalize();
+ // Pre-rotate the complete linear transform in figure space. Conjugating
+ // the stretch preserves prior nonuniform dimension edits when rotating.
+ const correction=new T.Matrix4().makeRotationFromQuaternion(old).multiply(new T.Matrix4().makeRotationFromQuaternion(next.clone().invert()));
+ storeStretch(a,figureOperation(a,new T.Matrix4().makeRotationFromQuaternion(turn),frame).multiply(stretchOf(a)).multiply(correction));
+ setAccessoryRotation(a,next);updateAccessory(a);align();
 }
-function rotationSlider(box,a,axis,i){
- let previous=0;
- const {el,out}=slider(box,axis+' rotation',0,-180,180,1,value=>{
-  rotateAccessory(a,i,value-previous);previous=value;
+function scaleAccessory(a,i,factor){
+ const scale=new T.Vector3(1,1,1).setComponent(i,factor);
+ storeStretch(a,figureOperation(a,new T.Matrix4().makeScale(...scale.toArray())).multiply(stretchOf(a)));
+ updateAccessory(a);align();
+}
+function resetAccessoryRotation(a){
+ const old=new T.Quaternion().fromArray(a.rotationQuat),r=new T.Matrix4().makeRotationFromQuaternion(old);
+ storeStretch(a,r.clone().invert().multiply(stretchOf(a)).multiply(r));
+ setAccessoryRotation(a,new T.Quaternion());updateAccessory(a);align();
+}
+function relativeSlider(box,label,neutral,min,max,step,applyDelta){
+ let previous=neutral;
+ const {el,out}=slider(box,label,neutral,min,max,step,value=>{
+  applyDelta(value,previous);previous=value;
  });
- el.title='Rotate about the item’s current local '+axis+' axis. Returns to zero when released.';
- const recenter=()=>{previous=0;el.value=0;out.textContent='0';};
+ el.title='Relative adjustment along the figure’s axis; returns to '+neutral+' when released.';
+ const recenter=()=>{previous=neutral;el.value=neutral;out.textContent=neutral.toFixed(step<1?2:0);};
  el.onchange=recenter;el.onblur=recenter;el.onpointercancel=recenter;
+}
+function figureOffset(a){
+ const frame=figureFrame(a),f=a.mesh.parent.getWorldScale(new T.Vector3()).x;
+ return new T.Vector3().fromArray(a.position).multiplyScalar(1/f).applyMatrix4(frame);
+}
+function setFigureOffset(a,i,value){
+ const offset=figureOffset(a).setComponent(i,value);
+ const f=a.mesh.parent.getWorldScale(new T.Vector3()).x;
+ a.position=offset.applyMatrix4(figureFrame(a).invert()).multiplyScalar(f).toArray();
+ updateAccessory(a);align();
+}
+function refreshAccessoryOffsets(){
+ const a=activeAccessory;
+ if(!a||a.source)return;
+ const controls=$('accessory-edit').querySelectorAll('[data-figure-offset]');
+ if(!controls.length)return;
+ const values=figureOffset(a).toArray(),range=Math.max(1,Math.ceil(Math.max(...values.map(Math.abs))));
+ for(const el of controls){
+  const n=values[Number(el.dataset.figureOffset)];
+  el.min=-range;el.max=range;el.value=n;
+  el.previousElementSibling.querySelector('output').textContent=Number(n).toFixed(2);
+ }
 }
 function updateAccessory(a){
  const j=joints.find(j=>j.id===a.joint),f=j.target.getWorldScale(new T.Vector3()).x;
@@ -725,6 +780,12 @@ function updateAccessory(a){
  a.mesh.quaternion.fromArray(a.rotationQuat);
  const size=a.scale*a.factor;
  a.mesh.scale.fromArray((a.catalog?[1,1,1]:a.dimensions).map(n=>n*size));
+ // A figure-axis stretch on an already rotated object need not be a
+ // diagonal scale in bone space. Preserve the exact affine transform,
+ // including its pivot position, and let the bone carry it with the pose.
+ a.mesh.matrixAutoUpdate=false;
+ a.mesh.matrix.compose(a.mesh.position,a.mesh.quaternion,a.mesh.scale).premultiply(stretchOf(a)).setPosition(a.mesh.position);
+ a.mesh.matrixWorldNeedsUpdate=true;
 }
 const catalogMaterials=new Map();
 function refitItem(a){
@@ -883,17 +944,18 @@ function renderAccessory(){
   slider(box,'Thickness (model mm)',a.thickness*1000,2,60,1,val=>{a.thickness=val/1000;a.mesh.userData.fit(a.clearance,a.thickness);align();});
  }else{
  slider(box,'Size',a.factor,.1,5,.05,val=>{a.factor=val;updateAccessory(a);align();});
- // Catalog axes are intrinsic to the model before its rotation into the
- // anchor's rest frame; imported STL dimensions follow the imported axes.
- const labels=a.catalog?['Width','Length','Depth']:['Width (X)','Length (Y)','Depth (Z)'];
- for(const i of [1,0,2])slider(box,labels[i],a.dimensions[i],.25,3,.05,val=>{
-  a.dimensions[i]=val;if(a.catalog)refitItem(a);else updateAccessory(a);align();
+ const hint=document.createElement('p');hint.className='muted';hint.textContent='Figure axes: X left/right, Y up/down, Z forward/back. Dimension and rotation adjustments return to 1 or 0 on release.';box.append(hint);
+ ['X width','Y height','Z depth'].forEach((label,i)=>relativeSlider(box,label,1,.25,3,.05,(value,previous)=>scaleAccessory(a,i,value/previous)));
+ const resetSize=document.createElement('button');resetSize.className='wide';resetSize.textContent='Reset dimensions';
+ resetSize.onclick=()=>{a.dimensions=[1,1,1];storeStretch(a,new T.Matrix4());if(a.catalog)refitItem(a);else updateAccessory(a);align();renderAccessory();};box.append(resetSize);
+ const offsets=figureOffset(a).toArray(),range=Math.max(1,Math.ceil(Math.max(...offsets.map(Math.abs))));
+ ['X','Y','Z'].forEach((axis,i)=>{
+  const {el}=slider(box,axis+' offset',offsets[i],-range,range,.01,value=>setFigureOffset(a,i,value));
+  el.dataset.figureOffset=i;
  });
- ['X','Y','Z'].forEach((axis,i)=>slider(box,axis+' offset',a.position[i],-1,1,.01,val=>{a.position[i]=val;updateAccessory(a);align();}));
- const hint=document.createElement('p');hint.className='muted';hint.textContent='Rotate relative to the item’s current axes. Sliders return to zero after each adjustment.';box.append(hint);
- ['X','Y','Z'].forEach((axis,i)=>rotationSlider(box,a,axis,i));
+ ['X','Y','Z'].forEach((axis,i)=>relativeSlider(box,axis+' rotation',0,-180,180,1,(value,previous)=>rotateAccessory(a,i,value-previous)));
  const reset=document.createElement('button');reset.className='wide';reset.textContent='Reset rotation';
- reset.onclick=()=>{setAccessoryRotation(a,new T.Quaternion());updateAccessory(a);align();renderAccessory();};box.append(reset);
+ reset.onclick=()=>{resetAccessoryRotation(a);renderAccessory();};box.append(reset);
  }
  if(a.catalog&&catalog[a.catalog].hands){
   const grip=document.createElement('button');grip.className='wide';grip.textContent='Grip item';

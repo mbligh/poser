@@ -9,7 +9,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
    const response=await route.fetch();
    await route.fulfill({response,body:await response.text()+`
    window.equipped=()=>accessories.map(a=>({id:a.catalog||a.source?.cut,name:a.name,joint:a.joint,position:a.mesh.position.toArray(),vertices:a.mesh.geometry.attributes.position.count,finite:a.mesh.geometry.attributes.position.array.every(Number.isFinite)}));
-   window.dimensions=()=>{const a=activeAccessory,g=a.mesh.geometry.clone();g.applyMatrix4(a.mesh.userData.fitBasis.clone().invert());g.computeBoundingBox();const result=g.boundingBox.getSize(new T.Vector3()).toArray();g.dispose();return result;};
+   window.dimensions=()=>new T.Box3().setFromObject(activeAccessory.mesh,true).getSize(new T.Vector3()).toArray();
    window.wall=()=>{const a=activeAccessory,p=a.mesh.geometry.attributes.position,n=p.count/2;return new T.Vector3().fromBufferAttribute(p,0).distanceTo(new T.Vector3().fromBufferAttribute(p,n));};
    window.gripAnchor=()=>accessories.filter(a=>a.catalog&&catalog[a.catalog].hands).map(a=>{
     const side=a.joint.slice(-1), frame=bodyRig.frames.get(a.joint),origin=a.mesh.userData.fitPosition.clone().applyMatrix4(frame);
@@ -74,11 +74,11 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await slot('Shoulders');await page.selectOption('#anchor','upperarm01.L');await page.selectOption('#catalog-items','pauldron');await page.click('#equip-catalog');
   await equip('Left hand','shield');await equip('Right hand','sword');
   const original=await page.evaluate(()=>window.dimensions());
-  for(const [label,index,value] of [['Length',1,1.25],['Width',0,.75],['Depth',2,1.5]]){
+  for(const [label,index,value] of [['Y height',1,1.25],['X width',0,.75],['Z depth',2,1.5]]){
    await page.getByRole('slider',{name:label,exact:true}).fill(String(value));
    const scaled=await page.evaluate(()=>window.dimensions());
    assert(Math.abs(scaled[index]/original[index]-value)<1e-5,label+' relative scaling');
-   for(const k of [0,1,2])if(k!==index)assert(Math.abs(scaled[k]/original[k]-(k===1&&label!=='Length'?1.25:k===0&&label==='Depth'?.75:1))<1e-5,label+' independent axis '+k);
+   for(const k of [0,1,2])if(k!==index)assert(Math.abs(scaled[k]/original[k]-(k===1&&label!=='Y height'?1.25:k===0&&label==='Z depth'?.75:1))<1e-5,label+' independent axis '+k);
   }
   await slot('Torso');await page.getByRole('button',{name:'Breastplate · Fitted',exact:true}).click();
   assert(Math.abs(await page.evaluate(()=>window.wall())-.011)<1e-5,'thin armor wall');
@@ -96,7 +96,8 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await page.locator('#sliders input').nth(2).fill('-60');
   const saved=JSON.parse(await download('#save')),expected=await download('#export');
   assert.equal(saved.accessories.length,7);
-  assert.deepEqual(saved.accessories.find(a=>a.catalog==='sword').dimensions,[.75,1.25,1.5]);
+  assert.deepEqual(saved.accessories.find(a=>a.catalog==='sword').dimensions,[1,1,1]);
+  assert.notDeepEqual(saved.accessories.find(a=>a.catalog==='sword').figureStretch,[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
   assert.equal(saved.accessories.find(a=>a.source?.cut==='Breastplate').thickness,.018);assert.equal(saved.pose['lowerarm01.R'][2],-60);
   await page.locator('#project-file').setInputFiles({name:'catalog.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(saved))});
   await page.waitForFunction(()=>document.querySelector('#status').textContent==='Project loaded');
@@ -105,7 +106,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   for(let i=96;i<actual.length;i+=50)for(let k=i;k<i+36;k+=4)max=Math.max(max,Math.abs(actual.readFloatLE(k)-expected.readFloatLE(k)));
   assert(max<.001,'roundtrip vertex delta '+max);
   // Legacy catalog projects get the updated defaults but retain a custom clearance.
-  for(const a of saved.accessories){delete a.dimensions;delete a.thickness;}
+  for(const a of saved.accessories){delete a.dimensions;delete a.thickness;delete a.figureStretch;}
   for(const side of ['L','R'])for(let f=1;f<=5;f++)for(let n=1;n<=3;n++)saved.pose['finger'+f+'-'+n+'.'+side]=[0,0,-(f===1?[20,28,22]:[50,80,60])[n-1]];
   saved.pose['finger3-2.L'][2]=-70; // customized left grip must not migrate
   saved.accessories.find(a=>a.source?.cut==='Breastplate').clearance=.035;

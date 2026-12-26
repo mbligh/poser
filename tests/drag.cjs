@@ -68,21 +68,24 @@ console.log('Ankle and shoulder turn and head limits verified');
 for(const side of ['Left','Right']){
  const label=side+' shoulder';
  await page.getByRole('button',{name:side+' upper arm ('+label+')',exact:true}).click();
- const raise=page.getByRole('slider',{name:'Raise'});
- assert.equal(await raise.getAttribute('min'),'-90');assert.equal(await raise.getAttribute('max'),'180');
- await raise.fill('180');assert(Math.abs((await state()).values[label][2]-180)<1e-5,label+' reaches +180 without wrapping');
- let actual=await page.evaluate(x=>window.testPose.editAngle(...x),[label,'raise',-180]);
- assert(Math.abs(actual+90)<1e-5,label+' negative raise bound');
- actual=await page.evaluate(x=>window.testPose.editAngle(...x),[label,'raise',220]);
- assert(Math.abs(actual-180)<1e-5,label+' positive raise bound');
+ for(const [i,axis] of ['straddle','turn','raise'].entries()){
+  const limit=i===0?45:90,control=page.locator('#sliders input').nth(i);
+  assert.deepStrictEqual(await control.evaluate(o=>[o.min,o.max]),[String(-limit),String(limit)]);
+  for(const sign of [-1,1]){
+   await page.locator('#reset-joint').click();
+   for(const a of ['straddle','turn','raise'])await page.evaluate(x=>window.testPose.editAngle(...x),[label,a,0]);
+   const actual=await page.evaluate(x=>window.testPose.editAngle(...x),[label,axis,sign*180]);
+   assert(Math.abs(actual-sign*limit)<1e-5,label+' '+axis+' bound: '+actual);
+  }
+ }
  for(const [axis,angle] of [['turn',90],['straddle',150],['turn',-90],['straddle',-150],['raise',-90],['turn',180]]){
   await page.evaluate(x=>window.testPose.editAngle(...x),[label,axis,angle]);
   const [straddle,turn,raise]=(await state()).values[label];
-  assert(turn>=-90-1e-5&&turn<=90+1e-5&&raise>=-90-1e-5&&raise<=180+1e-5,label+' coupled limits: '+[turn,raise]);
+  assert(Math.abs(straddle)<=45+1e-5&&Math.abs(turn)<=90+1e-5&&Math.abs(raise)<=90+1e-5,label+' coupled limits: '+[straddle,turn,raise]);
  }
  await page.getByRole('button',{name:'Reset part',exact:true}).click();
 }
-console.log('Both upper-arm raise limits and concurrent shoulder turn limits verified');
+console.log('Both upper-arm limits verified on all three axes');
 for(const side of ['Left','Right']){
  const label=side+' hip';
  await page.getByRole('button',{name:side+' upper leg ('+label+')',exact:true}).click();
@@ -98,14 +101,17 @@ for(const side of ['Left','Right']){
  await page.locator('#reset-joint').click();
 }
 console.log('Both hip limits verified on all three axes');
-// The positive Euler wrap boundary must survive a saved project.
-for(const label of ['Left shoulder','Right shoulder','Left hip','Right hip'])await page.evaluate(x=>window.testPose.editAngle(...x),[label,'raise',180]);
+// Positive raise limits must survive a saved project.
+for(const label of ['Left shoulder','Right shoulder','Left hip','Right hip']){
+ for(const axis of ['straddle','turn','raise'])await page.evaluate(x=>window.testPose.editAngle(...x),[label,axis,0]);
+ await page.evaluate(x=>window.testPose.editAngle(...x),[label,'raise',180]);
+}
 let limitDownload=page.waitForEvent('download');await page.locator('#save').click();let limitFile=await limitDownload;
 await limitFile.saveAs(output('poser-limit-project.json'));await page.locator('#project-file').setInputFiles(output('poser-limit-project.json'));await page.waitForFunction(()=>document.querySelector('#status').textContent==='Project loaded');
 for(const label of ['Left hip','Right hip'])assert(Math.abs((await state()).values[label][2]-90)<1e-5,label+' survives reload');
-for(const label of ['Left shoulder','Right shoulder'])assert(Math.abs((await state()).values[label][2]-180)<1e-5,label+' +180° survives project reload');
+for(const label of ['Left shoulder','Right shoulder'])assert(Math.abs((await state()).values[label][2]-90)<1e-5,label+' +90° survives project reload');
 await page.getByRole('button',{name:'Reset',exact:true}).click();
-console.log('Positive 180-degree raise survives save/reload');
+console.log('Positive 90-degree raise survives save/reload');
 
 
 
@@ -186,6 +192,7 @@ async function checkRigLimits(){
  ];
  for(const side of ['Left','Right']){
   controls.push(
+   [side+' shoulder',side+' upper arm ('+side+' shoulder)',[[-45,45],[-90,90],[-90,90]]],
    [side+' knee',side+' lower leg ('+side+' knee)',[[-45,45],[-45,45],[-135,0]]],
    [side+' wrist',side+' hand ('+side+' wrist)',Array(3).fill([-90,90])],
    [side+' elbow',side+' forearm ('+side+' elbow)',[[-180,180],[-90,90],[-110,45]]]
@@ -203,7 +210,7 @@ async function checkRigLimits(){
    }
   }
  }
- console.log((await state()).kind,'hips, chest, head, neck, hand, forearm and lower-leg limits verified');
+ console.log((await state()).kind,'hips, chest, head, neck, upper-arm, hand, forearm and lower-leg limits verified');
 }
 await checkRigLimits();
 await page.locator('#ik').check();await page.locator('#drag-axis').selectOption('auto');await page.locator('#markers').check();

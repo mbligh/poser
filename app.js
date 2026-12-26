@@ -146,10 +146,7 @@ function affected(j){
 function snapshot(j){return affected(j).map(o=>[o,o.quaternion.clone()]);}
 function restore(state){for(const [o,q] of state)o.quaternion.copy(q);}
 function mannequinAngle(j,axis){
- const value=Number(j.object[axis])||0;
- // At the Euler wrap point, +180 and -180 represent the same rotation.
- // Upper-arm raise allows +180, but not -180.
- return axis==='raise'&&hasRaiseLimit(j)&&Math.abs(value+180)<1e-6?180:value;
+ return Number(j.object[axis])||0;
 }
 function syncJoint(j){if(j.mannequin)j.values=j.axes.map(a=>mannequinAngle(j,a));}
 function refreshSliders(){
@@ -371,7 +368,7 @@ function preset(name){
  if(loading||!model)return;
  joints.forEach(resetJoint);
  if(name!=='neutral'&&joints.every(j=>j.mannequin)){
-  const poses={ready:{l_arm:{raise:35,straddle:20},r_arm:{raise:25,straddle:15},l_elbow:{bend:65},r_elbow:{bend:75},l_leg:{raise:12},r_leg:{raise:-12},l_knee:{bend:15}},stride:{l_leg:{raise:30},r_leg:{raise:-25},l_knee:{bend:15},r_knee:{bend:32},l_arm:{raise:-25},r_arm:{raise:30},r_elbow:{bend:30}},wave:{r_arm:{raise:95,straddle:45},r_elbow:{bend:75},head:{turn:15}}};
+  const poses={ready:{l_arm:{raise:35,straddle:20},r_arm:{raise:25,straddle:15},l_elbow:{bend:65},r_elbow:{bend:75},l_leg:{raise:12},r_leg:{raise:-12},l_knee:{bend:15}},stride:{l_leg:{raise:30},r_leg:{raise:-25},l_knee:{bend:15},r_knee:{bend:32},l_arm:{raise:-25},r_arm:{raise:30},r_elbow:{bend:30}},wave:{r_arm:{raise:90,straddle:45},r_elbow:{bend:75},head:{turn:15}}};
   for(const [id,axes] of Object.entries(poses[name]||{})){const j=joints.find(x=>x.id===id);for(const [a,val] of Object.entries(axes))j.values[j.axes.indexOf(a)]=val;apply(j);}
  }else if(name!=='neutral'){msg('Presets are currently for mannequins. Use the joint rotation controls for this rig.');}
  joints.forEach(syncJoint);align();renderSliders();
@@ -467,11 +464,11 @@ function syncAxisOptions(){
 // Mannequin.js ankle rotation limits and Arm.biologicallyImpossibleLevel()
  // both use symmetric local Y limits. The named turn property accounts for
  // the left/right sign, so the same bounds apply to either side.
-function hasRaiseLimit(j){return j.id.endsWith('_arm');}
 function isHip(j){return /^(Hips|Left hip|Right hip)$/.test(j.label);}
 function namedRange(j,axis){
  if(j.label==='Hips')return [-45,45];
  if(isHip(j))return [-90,90];
+ if(/^(Left|Right) shoulder$/.test(j.label))return axisFor(j,j.axes.indexOf(axis))==='x'?[-45,45]:[-90,90];
  if(j.label==='Waist'||j.label==='Chest'||j.label==='Head')return [-45,45];
  if(j.label==='Neck')return axis==='X rotation'?[-70,70]:[-90,90];
  if(/^(Left|Right) wrist$/.test(j.label))return [-90,90];
@@ -482,8 +479,6 @@ function namedRange(j,axis){
  if(!j.mannequin&&/^(Left|Right) knee$/.test(j.label))return axis==='Z rotation'?[-135,0]:[-45,45];
  if(!j.mannequin)return null;
  if(axis==='turn'&&j.id.endsWith('_ankle'))return [-30,30];
- if(axis==='turn'&&j.id.endsWith('_arm'))return [-90,90];
- if(axis==='raise'&&hasRaiseLimit(j))return [-90,180];
  return null;
 }
 function angleRange(j,i){
@@ -497,15 +492,13 @@ function angleLimit(j,i,val){return T.MathUtils.clamp(val,...angleRange(j,i));}
 function constrainMannequinAngles(j){
  if(!j.mannequin)return true;
  // The upstream setters reorder Euler rotations, so changing one angle can
- // change another reported angle. Recheck both shoulder limits after a correction.
+ // change another reported angle. Recheck all limited axes after a correction.
  const limitedAxes=j.axes.filter(axis=>namedRange(j,axis));
  for(let pass=0;pass<8;pass++){
   let changed=false;
   for(const axis of limitedAxes){
    const [min,max]=namedRange(j,axis),angle=mannequinAngle(j,axis);
-   let limited=T.MathUtils.clamp(angle,min,max);
-   // Raising past the positive wrap is nearer +180 than the negative limit.
-   if(axis==='raise'&&hasRaiseLimit(j)&&angle<min&&angle+360-max<min-angle)limited=max;
+   const limited=T.MathUtils.clamp(angle,min,max);
    if(Math.abs(angle-limited)>1e-6){j.object[axis]=limited;changed=true;}
   }
   if(!changed)return true;

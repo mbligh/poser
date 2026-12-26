@@ -36,7 +36,9 @@ Choose a slot in the right sidebar. **Rigid STL** attaches a file to the suggest
 
 On MakeHuman, Shirt, Trousers and Boots stay visible together in Equipment. Click to equip an item in its slot. Click a checked item to edit or remove it. For your own HM08 garment, click **Fitted clothing** and select its .mhclo and matching .obj together. Adjust clearance in life-size model millimetres before scaling to print size. Garments follow the body and pose. Project files embed imported assets. Reopen older projects to assign existing rigid items to slots automatically.
 
-Fitting uses the vertex mappings and scale references. Materials, body deletion masks and cloth physics are unsupported. Open garments receive a lining and closed hems. Check for clipping, thin walls and unattached parts in your slicer. Restart the server after updating so it serves clothing.js.
+The MakeHuman equipment catalog offers helmets, wide-brim hats, hoods, breastplates, leather armour, pauldrons, backpacks, quivers, cloaks, swords, daggers, axes, bows, spears, staffs and shields. Choose a slot, select the item and click **Equip selected item**. Choose either shoulder or hand as appropriate. Equipping a held prop sets the fingers of that hand to a grip; use **Grip item** to restore the grip after editing the finger pose. The editable scale and local transform remain available for rigid items. Breastplates, leather armour and cloaks follow the skinned character, while rigid items refit to the changed rest skeleton. Existing clothing remains available alongside these items.
+
+Fitting uses the vertex mappings and scale references. Materials, body deletion masks and cloth physics are unsupported. Open garments receive a lining and closed hems. Check for clipping, thin walls and unattached parts in your slicer. Restart the server after updating so it serves the current equipment and clothing modules.
 
 ## Shaping a miniature
 
@@ -58,4 +60,4 @@ The CC0 shape pack ships with Git. Only maintainers rebuilding it need Python wi
 
 ## Browser regression test
 
-With the app running locally, run `node tests/drag.cjs`, `node tests/shapes.cjs` and `node tests/equipment.cjs` in an environment with Playwright and Chromium installed. Run `node tests/detail-shapes.cjs` to verify target coverage and unique sliders without a browser. This optional developer test suite exercises mannequin and MakeHuman dragging, axis locks, camera orbit, pose save/reload and STL export. It is independent of the Debian runtime dependencies. Set `PLAYWRIGHT_MODULE`, `CHROME_BIN` and `POSER_URL` if using a non-default test environment.
+With the app running locally, run `node tests/drag.cjs`, `node tests/shapes.cjs` and `node tests/equipment.cjs` in an environment with Playwright and Chromium installed. Run `node tests/detail-shapes.cjs` to verify target coverage and unique sliders without a browser. This optional developer test suite exercises mannequin and MakeHuman dragging, axis locks, camera orbit, pose save/reload and STL export. It is independent of the Debian runtime dependencies. Run `node tests/catalog.cjs` to exercise every built-in equipment item, both hands, shape changes and project/STL roundtrips. Set `PLAYWRIGHT_MODULE`, `CHROME_BIN` and `POSER_URL` if using a non-default test environment.

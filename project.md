@@ -22,6 +22,8 @@ Head, torso, legs, feet, shoulders, back and both hands each accept multiple ite
 
 The v2 shape pack keeps HM08 helper positions, morphs, nearest skin vertices and tights faces. Shirt, trousers and boots remain visible together for MakeHuman regardless of the active slot. Selecting an equipped garment opens its controls. The trousers waistband sits 83 mm higher on the reference body (about 3.6 inches at six feet). The browser clips helper faces at each garment boundary, shares interpolated vertices across faces and smooths rim normals in the cutting plane. Imported MHCLO and OBJ pairs retain their own edges. It blends skin weights from mapped vertices, offsets the surface and closes open hems with a lining. Body deletion masks, collision handling and garment simulation remain out of scope for this version.
 
+The built-in MakeHuman equipment catalog contains 16 procedural miniature assets. Rigid headwear, shoulder armour, back accessories and held props use rest-space anatomical fitting and editable local transforms. Hand props align to a palm grip frame, with a preset finger curl for each hand; equipping a prop applies this curl and **Grip item** reapplies it on demand. Fitted armour uses the garment helper mesh; the cloak is a procedural skinned drape. Catalog IDs and local transforms roundtrip in project files, without embedding the generated geometry. All items are included in posed STL export. Equipment is decorative geometry with approximate fitting, not collision-aware cloth or physical interaction.
+
 ## Next iterations
 
 - STL inspection, connected-component selection and separation.

@@ -1,5 +1,6 @@
+import { catalog, itemsFor, restFrames, buildItem } from './equipment.js';
 import { loadDetails, detailOffsets } from './detail-shapes.js';
-import { garment } from './clothing.js?v=20261226-waist';
+import { garment } from './clothing.js?v=20261226-equipment';
 import * as T from 'three';
 import { Male, Female, Child, getStage } from 'mannequin';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -77,7 +78,7 @@ function partName(j){
 }
 function select(j){
  selected=j;if(j)chooseSlot(slotFor(j),j);renderJoints();renderSliders();syncAxisOptions();
- if(model)model.traverseVisible(o=>{if(o.isMesh&&!o.isSkinnedMesh)o.material=jointAncestor(o)===j?selectedClay:clay;});
+ if(model)model.traverseVisible(o=>{if(o.isMesh&&!o.isSkinnedMesh&&!o.userData.catalog)o.material=jointAncestor(o)===j?selectedClay:clay;});
  updateHandles();
 }
 function renderJoints(){
@@ -219,7 +220,8 @@ async function loadShapeRig(scene){
  detailPack ||= await loadDetails(count,bones.length);
  const base=Float32Array.from(keys,x=>x/100000),skinIndex=[];
  indices.forEach((id,i)=>skinIndex[id]=i);
- return {mesh,details:detailPack,detailValues:{},base,points:base.slice(),skinIndex,nearest,tights,original,indices,pivots,deltas,count,baseHeight,heightRatio:1,values:[...bodyPresets.Human]};
+ const rig={mesh,details:detailPack,detailValues:{},base,points:base.slice(),skinIndex,nearest,tights,original,indices,pivots,deltas,count,baseHeight,heightRatio:1,values:[...bodyPresets.Human]};
+ restFrames(rig);return rig;
 }
 
 function shapeBody(values){
@@ -278,6 +280,8 @@ function shapeBody(values){
  const bind=mesh.matrixWorld.clone().multiply(mesh.bindMatrix.clone().invert());
  mesh.skeleton.calculateInverses();
  for(const m of mesh.skeleton.boneInverses)m.multiply(bind);
+ restFrames(bodyRig);
+ for(const a of accessories)if(a.catalog)refitItem(a);
  for(const j of joints)setupSegment(j);
  pivots.forEach((p,i)=>p.bone.quaternion.copy(rotations[i]));
  align();
@@ -632,7 +636,46 @@ function addAccessory(data,name,j,transform=null){
  accessories.push(a);activeAccessory=a;updateAccessory(a);renderAccessories();renderAccessory();align();
 }
 function largeOrOne(x){return x||1;}
-function updateAccessory(a){const j=joints.find(j=>j.id===a.joint);const f=j.target.getWorldScale(new T.Vector3()).x;a.mesh.position.fromArray(a.position.map(x=>x/f));a.mesh.rotation.set(...a.rotation.map(rad));a.mesh.scale.setScalar(a.scale*a.factor);}
+function updateAccessory(a){
+ const j=joints.find(j=>j.id===a.joint),f=j.target.getWorldScale(new T.Vector3()).x;
+ a.mesh.position.fromArray(a.position.map(x=>x/f));
+ if(a.catalog)a.mesh.position.add(a.mesh.userData.fitPosition);
+ a.mesh.rotation.set(...a.rotation.map(rad));a.mesh.scale.setScalar(a.scale*a.factor);
+}
+const catalogMaterials=new Map();
+function refitItem(a){
+ const fitted=buildItem(bodyRig,a.catalog,a.joint,a.slot);
+ a.mesh.geometry.dispose();a.mesh.geometry=fitted.geometry;a.mesh.userData.fitPosition=fitted.position;
+ updateAccessory(a);
+}
+function gripHand(a){
+ const side=a.joint.endsWith('.L')?'L':a.joint.endsWith('.R')?'R':a.slot==='Left hand'?'L':'R';
+ for(let f=1;f<=5;f++)for(let n=1;n<=3;n++){
+  const j=joints.find(j=>j.id==='finger'+f+'-'+n+'.'+side);if(!j)continue;
+  // Local bone Z bends toward the palm on both mirrored HM08 hands.
+  j.values=[0,0,-(f===1?[15,22,18]:[42,68,48])[n-1]];apply(j);
+ }
+}
+function addCatalog(id,location=slot,transform=null){
+ const spec=catalog[id];
+ if(!bodyRig||!spec||!itemsFor(location).some(([key])=>key===id))throw Error('This item requires a compatible MakeHuman equipment slot.');
+ if(spec.cut){
+  addClothing({name:spec.name,slot:location,source:{cut:spec.cut},clearance:spec.clearance});return;
+ }
+ const anchor=joints.find(j=>j.id===(transform?.joint||$('anchor').value));
+ // Catalog parts use named anatomical anchors; the ordinary STL importer
+ // still accepts arbitrary joints.
+ const allowed=slots[location],j=anchor&&allowed.includes(anchor.label)?anchor:joints.find(j=>j.label===allowed[0]);
+ if(!j)throw Error('This item requires '+allowed[0]+'.');
+ if(!catalogMaterials.has(id))catalogMaterials.set(id,new T.MeshStandardMaterial({color:spec.color,roughness:.7}));
+ const mesh=new T.Mesh(new T.BufferGeometry(),catalogMaterials.get(id));mesh.userData.catalog=id;j.target.add(mesh);
+ const a={name:spec.name,catalog:id,slot:location,joint:j.id,mesh,scale:1,position:[0,0,0],rotation:[0,0,0],factor:1};
+ if(transform)Object.assign(a,transform,{mesh,catalog:id,joint:j.id,slot:location});
+ refitItem(a);
+ if(spec.hands&&!transform)gripHand(a);
+ accessories.push(a);slot=location;activeAccessory=a;$('anchor').value=j.id;
+ renderAccessories();renderAccessory();refreshSliders();align();
+}
 const slots={
  Head:['Head'],Torso:['Chest','Torso','Spine'],Legs:['Left hip','Right hip','Hips'],
  Feet:['Left ankle','Right ankle'],Shoulders:['Left shoulder','Right shoulder'],
@@ -661,6 +704,10 @@ function renderAccessories(){
   button.title=items.map(a=>a.name).join(', ')||s;
   button.onclick=()=>chooseSlot(s);return button;
  }));
+ const choices=bodyRig?itemsFor(slot):[],menu=$('catalog-items'),prior=menu.value;
+ $('catalog-controls').hidden=!choices.length;
+ menu.replaceChildren(...choices.map(([id,spec])=>new Option(spec.name,id)));
+ if(choices.some(([id])=>id===prior))menu.value=prior;
  $('clothing').hidden=!bodyRig;$('clothing-hint').hidden=!!bodyRig;
  $('cuts').replaceChildren();
  if(bodyRig)for(const [location,cut] of Object.entries({Torso:'Shirt',Legs:'Trousers',Feet:'Boots'})){
@@ -710,12 +757,16 @@ $('clothes-file').onchange=async e=>{
  }catch(err){msg(err.message);}
 };
 $('import-clothes').onclick=()=>$('clothes-file').click();
+$('equip-catalog').onclick=()=>{
+ try{addCatalog($('catalog-items').value);}catch(err){msg(err.message);}
+};
 $('anchor').onchange=()=>{
  const a=activeAccessory;
  if(!a||a.source)return;
- a.joint=$('anchor').value;
- joints.find(j=>j.id===a.joint).target.add(a.mesh);
- updateAccessory(a);renderAccessories();align();
+ const j=joints.find(j=>j.id===$('anchor').value);
+ if(a.catalog&&!slots[a.slot].includes(j.label)){$('anchor').value=a.joint;msg('Choose a joint in this equipment slot');return;}
+ a.joint=j.id;j.target.add(a.mesh);
+ if(a.catalog)refitItem(a);else updateAccessory(a);renderAccessories();align();
 };
 function renderAccessory(){
  const box=$('accessory-edit');box.replaceChildren();const a=activeAccessory;if(!a)return;
@@ -724,6 +775,10 @@ function renderAccessory(){
  }else{
  slider(box,'Size',a.factor,.1,5,.05,val=>{a.factor=val;updateAccessory(a);align();});
  ['X','Y','Z'].forEach((axis,i)=>{slider(box,axis+' offset',a.position[i],-1,1,.01,val=>{a.position[i]=val;updateAccessory(a);align();});slider(box,axis+' rotation',a.rotation[i],-180,180,1,val=>{a.rotation[i]=val;updateAccessory(a);align();});});
+ }
+ if(a.catalog&&catalog[a.catalog].hands){
+  const grip=document.createElement('button');grip.className='wide';grip.textContent='Grip item';
+  grip.onclick=()=>{gripHand(a);refreshSliders();align();};box.append(grip);
  }
  const remove=document.createElement('button');remove.className='wide danger';remove.textContent='Remove item';remove.onclick=()=>{a.mesh.removeFromParent();a.mesh.geometry.dispose();accessories=accessories.filter(x=>x!==a);activeAccessory=null;align();renderAccessories();renderAccessory();};box.append(remove);
 }
@@ -749,7 +804,7 @@ async function loadProject(file){
  if(p.mannequinPosture&&joints[0]?.mannequin){model.posture=p.mannequinPosture;joints.forEach(j=>{if(!constrainMannequinAngles(j))resetJoint(j);syncJoint(j);});}else for(const j of joints){const values=p.pose?.[j.id];if(Array.isArray(values)&&values.length===j.axes.length&&values.every(Number.isFinite)){j.values=values.map((value,i)=>angleLimit(j,i,value));apply(j);}}
  for(const id of ['height','diameter','thickness','voxel'])if(Number.isFinite(p.print?.[id]))$(id).value=p.print[id];
  for(const id of ['base','repair'])if(typeof p.print?.[id]==='boolean')$(id).checked=p.print[id];
- for(const a of p.accessories||[]){if(a.source){addClothing(a);continue;}const j=joints.find(j=>j.id===a.joint);if(j){const {data,name,...transform}=a;addAccessory(unb64(data),name,j,transform);}}
+ for(const a of p.accessories||[]){if(a.catalog){addCatalog(a.catalog,a.slot,a);continue;}if(a.source){addClothing(a);continue;}const j=joints.find(j=>j.id===a.joint);if(j){const {data,name,...transform}=a;addAccessory(unb64(data),name,j,transform);}}
  align();frame();renderSliders();msg('Project loaded');
 }
 async function exportModel(){

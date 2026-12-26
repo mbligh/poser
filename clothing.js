@@ -1,13 +1,18 @@
 import * as T from 'three';
 
 const fabric=new T.MeshStandardMaterial({color:0x7396a8,roughness:.9,side:T.DoubleSide});
+const metal=new T.MeshStandardMaterial({color:0x8e9cae,roughness:.52,side:T.DoubleSide});
+const leather=new T.MeshStandardMaterial({color:0x917259,roughness:.95,side:T.DoubleSide});
+const cloak=new T.MeshStandardMaterial({color:0x806780,roughness:1,side:T.DoubleSide});
 // Signed distances in the original HM08 rest pose. Below the armpit the
 // sleeve needs an angled cut, while the shirt body keeps a horizontal hem.
 const cuts={
  Shirt:(x,y)=>Math.min(y-.058,.595-y,x>.2 ? y-x-.025 : Infinity),
  // Raise the waist by 83 mm on the 1.67 m reference body (about 3.6 in at 6 ft).
  Trousers:(x,y)=>Math.min(.175-y,y+.67),
- Boots:(x,y)=>-.54-y
+ Boots:(x,y)=>-.54-y,
+ Breastplate:(x,y)=>Math.min(y-.15,.57-y,.168-x),
+ 'Leather armour':(x,y)=>Math.min(y-.09,.56-y,.173-x)
 };
 
 function cutPattern(rig,cut,maps,faces){
@@ -38,7 +43,31 @@ function cutPattern(rig,cut,maps,faces){
 
 function pattern(rig,source){
  const maps=[],faces=[],scales=[];
- if(Object.hasOwn(cuts,source.cut)){
+ if(source.cut==='Cloak'){
+  // A draped cape anchored across the upper back and hips. Use the nearest
+  // back-surface reference for shape and skinning, with an offset for folds.
+  const base=rig.base,ref=Object.keys(rig.skinIndex).map(Number).filter(i=>{
+   const [x,y,z]=base.subarray(i*3,i*3+3);
+   return Math.abs(x)<.19&&y>-.055&&y<.58&&z<.015;
+  });
+  const rows=24,cols=24;
+  for(let row=0;row<=rows;row++){
+   const t=row/rows,y=.535-1.10*t,width=.16+.15*t;
+   for(let col=0;col<=cols;col++){
+    const u=2*col/cols-1,x=u*width,ay=Math.max(-.035,y),ax=T.MathUtils.clamp(x,-.15,.15);
+    let anchor=ref[0],best=Infinity;
+    for(const i of ref){
+     const dx=base[3*i]-ax,dy=base[3*i+1]-ay,dz=base[3*i+2]+.11;
+     const score=dx*dx+dy*dy+dz*dz*.12;
+     if(score<best){best=score;anchor=i;}
+    }
+    const back=base[anchor*3+2];
+    const z=back-.012-.13*t-.025*t*Math.cos(u*Math.PI*5);
+    maps.push([anchor,anchor,anchor,1,0,0,(x-base[3*anchor])*10,(y-base[3*anchor+1])*10,(z-back)*10]);
+    if(row<rows&&col<cols){const i=row*(cols+1)+col;faces.push([i,i+cols+1,i+cols+2,i+1].reverse());}
+   }
+  }
+ }else if(Object.hasOwn(cuts,source.cut)){
   cutPattern(rig,cuts[source.cut],maps,faces);
  }else{
   let reading=false,count=0;
@@ -87,7 +116,12 @@ function smoothRims(g,edges,cut,maps,base){
   for(const j of others)v.add(neighbor.fromBufferAttribute(raw,j));
   const x=base[3*maps[i][0]];
   const sleeve=cut==='Shirt'&&Math.abs(x)>.2;
-  axis.set(sleeve ? -Math.sign(x) : 0,1,0).normalize();
+  if(cut==='Breastplate'||cut==='Leather armour'){
+   const m=maps[i],x=m.length===1?base[3*m[0]]:m[3]*base[3*m[0]]+m[4]*base[3*m[1]],y=m.length===1?base[3*m[0]+1]:m[3]*base[3*m[0]+1]+m[4]*base[3*m[1]+1];
+   const d=cut==='Breastplate'?[.15,.57,.168]:[.09,.56,.173];
+   axis.set(Math.abs(Math.abs(x)-d[2])<Math.min(Math.abs(y-d[0]),Math.abs(y-d[1]))?1:0,0,0);
+   if(!axis.x)axis.y=1;
+  }else axis.set(sleeve ? -Math.sign(x) : 0,1,0).normalize();
   v.projectOnPlane(axis).normalize();
   normal.setXYZ(i,v.x,v.y,v.z);
  }
@@ -132,7 +166,8 @@ export function garment(rig,source){
  const outside=g.index;
  g.setIndex(all);
  const complete=g.index;
- const mesh=new T.SkinnedMesh(g,fabric);
+ const material=source.cut==='Breastplate'?metal:source.cut==='Leather armour'?leather:source.cut==='Cloak'?cloak:fabric;
+ const mesh=new T.SkinnedMesh(g,material);
  mesh.normalizeSkinWeights();mesh.bind(body.skeleton,body.bindMatrix);mesh.frustumCulled=false;
  mesh.userData.fit=clearance=>{
   const xyz=rig.points,scale=[.1,.1,.1];

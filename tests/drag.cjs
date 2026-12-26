@@ -14,6 +14,7 @@ await page.route('**/app.js',async r=>{
  window.testPose = {
   point(label){const j=joints.find(j=>j.label===label),p=projectPoint(segmentPoint(j)),r=canvas.getBoundingClientRect();return [p.x+r.left,p.y+r.top];},
   bendDirection(label,p){const j=joints.find(j=>j.label===label),point=p?pickGrab({clientX:p[0],clientY:p[1]}).point:()=>segmentPoint(j),t=rotationTangent({joint:j,point},0);return t.length()>.2?t.normalize().multiplyScalar(55).toArray():[30,-40];},
+  editAngle(label,axis,value){const j=joints.find(j=>j.label===label),i=j.axes.indexOf(axis);setDragAngle(j,i,value);syncJoint(j);align();refreshSliders();return j.object[axis];},
   inspect(){return {kind,selected:selected?.label,values:Object.fromEntries(joints.map(j=>[j.label,j.values.slice()])),rot:Object.fromEntries(joints.map(j=>[j.label,j.object.quaternion.toArray()])),camera:camera.position.toArray(),drag:drag&&{label:drag.joint.label,axis:drag.axis,parents:drag.chain.map(j=>j.label),error:score(drag)}};},
   surface(label){const j=joints.find(j=>j.label===label),p=projectPoint(j.target.getWorldPosition(new T.Vector3())),r=canvas.getBoundingClientRect();for(let radius=15;radius<100;radius+=5){for(let a=0;a<Math.PI*2;a+=Math.PI/12){const x=p.x+r.left+radius*Math.cos(a),y=p.y+r.top+radius*Math.sin(a);if(pickGrab({clientX:x,clientY:y})?.joint===j)return [x,y];}}throw Error('surface not located '+label);}
  };`});
@@ -25,6 +26,34 @@ const point=label=>page.evaluate(label=>window.testPose.point(label),label);
 async function dragTo(p,dx,dy,button='left'){
  await page.mouse.move(...p);await page.mouse.down({button});let down=await state();assert(down.drag,'no drag');await page.mouse.move(p[0]+dx,p[1]+dy,{steps:5});await page.waitForTimeout(300);let active=await state();console.log('drag active',active.drag);await page.mouse.up({button});return {down,active,after:await state()};
 }
+
+// Named anatomical limits are used for the slider, mouse/IK trial setter,
+// and coupled edits to another rotational axis.
+for(const [label,part,axis,limit,other] of [
+ ['Left ankle','Left foot (Left ankle)','turn',30,'tilt'],
+ ['Right ankle','Right foot (Right ankle)','turn',30,'tilt'],
+ ['Left shoulder','Left upper arm (Left shoulder)','turn',90,'raise'],
+ ['Right shoulder','Right upper arm (Right shoulder)','turn',90,'raise'],
+ ['Head','Head','tilt',90,'turn']
+]){
+ await page.getByRole('button',{name:part,exact:true}).click();
+ const control=page.locator('#sliders input[aria-label="'+axis[0].toUpperCase()+axis.slice(1)+'"]');
+ assert.equal(await control.getAttribute('min'),String(-limit));assert.equal(await control.getAttribute('max'),String(limit));
+ await control.fill(String(limit));
+ const index=await page.evaluate(({label,axis})=>window.testPose.inspect().values[label],{label,axis});
+ assert(index.some(x=>Math.abs(x-limit)<1e-5),label+' slider reaches positive limit');
+ let actual=await page.evaluate(x=>window.testPose.editAngle(...x),[label,axis,180]);
+ assert(Math.abs(actual-limit)<1e-5,label+' positive drag bound: '+actual);
+ actual=await page.evaluate(x=>window.testPose.editAngle(...x),[label,axis,-180]);
+ assert(Math.abs(actual+limit)<1e-5,label+' negative drag bound: '+actual);
+ await page.evaluate(x=>window.testPose.editAngle(...x),[label,other,130]);
+ const values=(await state()).values[label];
+ const axisIndex=label==='Head'?0:1;
+ assert(Math.abs(values[axisIndex])<=limit+1e-5,label+' coupled angle bound');
+ await page.getByRole('button',{name:'Reset part',exact:true}).click();
+}
+console.log('Ankle and shoulder turn and head tilt limits verified');
+
 // Regression: the lower leg must rotate about its own knee, even when
 // a user enables IK and chooses an explicit axis. X/Y are locked hinges.
 assert.equal(await page.locator('#ik').isChecked(),false);

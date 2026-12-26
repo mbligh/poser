@@ -126,10 +126,10 @@ function renderSliders(){
  const box=$('sliders');box.replaceChildren();$('joint-name').textContent=selected?partName(selected):'';
  if(!selected)return;
  const j=selected;
- j.axes.forEach((axis,i)=>{const [min,max]=angleRange(j,i);slider(box,axis[0].toUpperCase()+axis.slice(1),j.values[i],min,max,1,val=>{j.values[i]=val;if(j.mannequin){j.object[axis]=val;syncJoint(j);refreshSliders();}else apply(j);align();});});
+ j.axes.forEach((axis,i)=>{const [min,max]=angleRange(j,i);slider(box,axis[0].toUpperCase()+axis.slice(1),j.values[i],min,max,1,val=>{setDragAngle(j,i,val);syncJoint(j);refreshSliders();align();});});
 }
 function apply(j){
- if(j.mannequin)j.axes.forEach((axis,i)=>{j.object[axis]=j.values[i];});
+ if(j.mannequin){j.axes.forEach((axis,i)=>{j.object[axis]=angleLimit(j,i,j.values[i]);});constrainMannequinAngles(j);syncJoint(j);}
  else j.object.quaternion.copy(j.rest).multiply(new T.Quaternion().setFromEuler(new T.Euler(...j.values.map(rad),'XYZ')));
 }
 // The upstream joint setters rotate about anatomical axes, changing Euler order.
@@ -275,17 +275,40 @@ function syncAxisOptions(){
   opt.textContent=i===undefined?axis+' (locked)':j.mannequin?axis+' · '+j.axes[i]:axis+' axis';
  }
  if(menu.selectedOptions[0]?.disabled)menu.value=j.axes.length===1?axisFor(j,0):'auto';
- $('axis-hint').textContent=j.axes.length===1?'Hinge joint: '+j.axes[0]+' ('+axisFor(j,0).toUpperCase()+').':'';
+ const limitedAxis=j.axes.find(a=>mannequinNamedRange(j,a));
+ $('axis-hint').textContent=j.axes.length===1?'Hinge joint: '+j.axes[0]+' ('+axisFor(j,0).toUpperCase()+').':limitedAxis?limitedAxis[0].toUpperCase()+limitedAxis.slice(1)+' limited to ±'+mannequinNamedRange(j,limitedAxis)[1]+'°':'';
+}
+// Mannequin.js ankle rotation limits and Arm.biologicallyImpossibleLevel()
+ // both use symmetric local Y limits. The named turn property accounts for
+ // the left/right sign, so the same bounds apply to either side.
+function mannequinNamedRange(j,axis){
+ if(!j.mannequin)return null;
+ if(axis==='turn'&&j.id.endsWith('_ankle'))return [-30,30];
+ if(axis==='turn'&&j.id.endsWith('_arm'))return [-90,90];
+ if(axis==='tilt'&&j.id==='head')return [-90,90];
+ return null;
 }
 function angleRange(j,i){
+ const range=mannequinNamedRange(j,j.axes[i]);
+ if(range)return range;
  if(j.mannequin&&['elbow','knee'].some(s=>j.id.endsWith(s)))return [0,150];
  if(j.mannequin&&j.id.endsWith('fingers'))return [-20,120];
  return [-180,180];
 }
 function angleLimit(j,i,val){return T.MathUtils.clamp(val,...angleRange(j,i));}
+function constrainMannequinAngles(j){
+ if(!j.mannequin)return;
+ // The upstream setters reorder Euler rotations, so changing one angle can
+ // change another reported angle. Enforce the named limits after any edit.
+ for(const axis of j.axes){
+  const range=mannequinNamedRange(j,axis);if(!range)continue;
+  const angle=j.object[axis],limited=T.MathUtils.clamp(angle,...range);
+  if(Math.abs(angle-limited)>1e-6)j.object[axis]=limited;
+ }
+}
 function setDragAngle(j,i,val){
  val=angleLimit(j,i,val);
- if(j.mannequin)j.object[j.axes[i]]=val;
+ if(j.mannequin){j.object[j.axes[i]]=val;constrainMannequinAngles(j);}
  else{j.values[i]=val;apply(j);}
 }
 function score(d){root.updateMatrixWorld(true);return projectPoint(d.point()).distanceToSquared(d.target);}
@@ -416,7 +439,7 @@ function saveProject(){
 async function loadProject(file){
  const p=JSON.parse(await file.text());if(p.version!==1||!Object.hasOwn(names,p.kind))throw Error('Unsupported project.');
  await changeModel(p.kind,p.glb?unb64(p.glb):null);
- if(p.mannequinPosture&&joints[0]?.mannequin){model.posture=p.mannequinPosture;joints.forEach(syncJoint);}else for(const j of joints){const values=p.pose?.[j.id];if(Array.isArray(values)&&values.length===j.axes.length&&values.every(Number.isFinite)){j.values=values;apply(j);}}
+ if(p.mannequinPosture&&joints[0]?.mannequin){model.posture=p.mannequinPosture;joints.forEach(j=>{constrainMannequinAngles(j);syncJoint(j);});}else for(const j of joints){const values=p.pose?.[j.id];if(Array.isArray(values)&&values.length===j.axes.length&&values.every(Number.isFinite)){j.values=values;apply(j);}}
  for(const id of ['height','diameter','thickness','voxel'])if(Number.isFinite(p.print?.[id]))$(id).value=p.print[id];
  for(const id of ['base','repair'])if(typeof p.print?.[id]==='boolean')$(id).checked=p.print[id];
  for(const a of p.accessories||[]){const j=joints.find(j=>j.id===a.joint);if(j){const {data,name,...transform}=a;addAccessory(unb64(data),name,j,transform);}}

@@ -12,7 +12,8 @@ await page.route('**/app.js',async r=>{
  const body=await res.text();
  await r.fulfill({response:res,body:body+`
  window.testPose = {
-  point(label){const j=joints.find(j=>j.label===label),p=projectPoint(j.target.getWorldPosition(new T.Vector3())),r=canvas.getBoundingClientRect();return [p.x+r.left,p.y+r.top];},
+  point(label){const j=joints.find(j=>j.label===label),p=projectPoint(segmentPoint(j)),r=canvas.getBoundingClientRect();return [p.x+r.left,p.y+r.top];},
+  bendDirection(label,p){const j=joints.find(j=>j.label===label),point=p?pickGrab({clientX:p[0],clientY:p[1]}).point:()=>segmentPoint(j),t=rotationTangent({joint:j,point},0);return t.length()>.2?t.normalize().multiplyScalar(55).toArray():[30,-40];},
   inspect(){return {kind,selected:selected?.label,values:Object.fromEntries(joints.map(j=>[j.label,j.values.slice()])),rot:Object.fromEntries(joints.map(j=>[j.label,j.object.quaternion.toArray()])),camera:camera.position.toArray(),drag:drag&&{label:drag.joint.label,axis:drag.axis,parents:drag.chain.map(j=>j.label),error:score(drag)}};},
   surface(label){const j=joints.find(j=>j.label===label),p=projectPoint(j.target.getWorldPosition(new T.Vector3())),r=canvas.getBoundingClientRect();for(let radius=15;radius<100;radius+=5){for(let a=0;a<Math.PI*2;a+=Math.PI/12){const x=p.x+r.left+radius*Math.cos(a),y=p.y+r.top+radius*Math.sin(a);if(pickGrab({clientX:x,clientY:y})?.joint===j)return [x,y];}}throw Error('surface not located '+label);}
  };`});
@@ -24,7 +25,39 @@ const point=label=>page.evaluate(label=>window.testPose.point(label),label);
 async function dragTo(p,dx,dy,button='left'){
  await page.mouse.move(...p);await page.mouse.down({button});let down=await state();assert(down.drag,'no drag');await page.mouse.move(p[0]+dx,p[1]+dy,{steps:5});await page.waitForTimeout(300);let active=await state();console.log('drag active',active.drag);await page.mouse.up({button});return {down,active,after:await state()};
 }
-let initial=await state();let p=await point('Left wrist');let r=await dragTo(p,-60,-130);
+// Regression: the lower leg must rotate about its own knee, even when
+// a user enables IK and chooses an explicit axis. X/Y are locked hinges.
+assert.equal(await page.locator('#ik').isChecked(),false);
+await page.getByRole('button',{name:'Left lower leg (Left knee)',exact:true}).click();
+assert.equal(await page.locator('#drag-axis option[value=x]').evaluate(o=>o.disabled),true);
+assert.equal(await page.locator('#drag-axis option[value=y]').evaluate(o=>o.disabled),true);
+assert.equal(await page.locator('#drag-axis option[value=z]').evaluate(o=>o.disabled),false);
+await page.locator('#drag-axis').selectOption('auto');
+let initial=await state(),p=await point('Left knee');
+let direction=await page.evaluate(()=>window.testPose.bendDirection('Left knee'));
+let r=await dragTo(p,...direction);
+assert.equal(r.down.drag.label,'Left knee');assert.deepStrictEqual(r.down.drag.parents,['Left knee']);
+assert(r.after.values['Left knee'][0]>initial.values['Left knee'][0]+1);
+assert.deepStrictEqual(r.after.rot['Left hip'],initial.rot['Left hip']);
+await page.locator('#ik').check();
+await page.locator('#drag-axis').selectOption('z');
+p=await point('Left knee');direction=await page.evaluate(()=>window.testPose.bendDirection('Left knee'));
+r=await dragTo(p,...direction);
+assert.deepStrictEqual(r.down.drag.parents,['Left knee']);
+assert(r.after.values['Left knee'][0]>r.down.values['Left knee'][0]+1);
+assert.deepStrictEqual(r.after.rot['Left hip'],r.down.rot['Left hip']);
+await page.locator('#drag-axis').selectOption('auto');
+p=await point('Left knee');await page.mouse.move(...p);await page.mouse.down({button:'right'});assert.equal((await state()).drag,null);await page.mouse.move(p[0]+30,p[1]-40);await page.mouse.up({button:'right'});assert.deepStrictEqual((await state()).rot['Left hip'],r.after.rot['Left hip']);
+console.log('Knee bends at its own pivot, axis locks and hip isolation verified');
+await page.getByRole('button',{name:'Reset',exact:true}).click();
+await page.locator('#markers').uncheck();await page.locator('#drag-axis').selectOption('z');
+p=await page.evaluate(()=>window.testPose.surface('Left knee'));direction=await page.evaluate(p=>window.testPose.bendDirection('Left knee',p),p);
+r=await dragTo(p,...direction);assert.equal(r.down.drag.label,'Left knee');assert.deepStrictEqual(r.down.drag.parents,['Left knee']);
+assert(r.after.values['Left knee'][0]>r.down.values['Left knee'][0]+1);assert.deepStrictEqual(r.after.rot['Left hip'],r.down.rot['Left hip']);
+await page.locator('#markers').check();
+console.log('Lower-leg mesh itself rotates about the knee');
+await page.getByRole('button',{name:'Reset',exact:true}).click();await page.locator('#drag-axis').selectOption('auto');
+initial=await state();p=await point('Left wrist');r=await dragTo(p,-60,-110);
 assert(r.down.drag.parents.includes('Left elbow'));assert(r.after.values['Left elbow'][0]!==initial.values['Left elbow'][0]);assert.deepStrictEqual(r.after.camera,initial.camera);
 assert(r.active.drag.error<16);console.log('mannequin IK angles',r.after.values['Left elbow'],r.after.values['Left shoulder']);
 await page.screenshot({path:output('poser-drag-mannequin.png')});

@@ -18,18 +18,19 @@
 </div>
 <button id="import-glb" class="wide">+ Import rigged GLB</button>
 <h2>Pose presets</h2><div class="presets"><button data-pose="neutral">Reset</button><button data-pose="ready">Ready</button><button data-pose="stride">Stride</button><button data-pose="wave">Wave</button></div>
-<h2>Joints</h2><div id="joints"></div>
+<h2>Body parts</h2><div id="joints"></div>
 </aside>
 <section id="viewport">
-<div class="viewtop"><span id="figure-name">Male mannequin</span><button id="frame">Frame model</button><label class="toggle"><input type="checkbox" id="markers" checked> Joints</label></div>
-<div class="viewbottom"><span>Drag figure to pose · Drag background to orbit · Alt-drag to orbit anywhere</span><span id="status" role="status">Loading studio…</span></div>
+<div class="viewtop"><span id="figure-name">Male mannequin</span><button id="frame">Frame model</button><label class="toggle"><input type="checkbox" id="markers" checked> Bone handles</label></div>
+<div class="viewbottom"><span>Drag a body part to pose · Drag background to orbit · Alt-drag to orbit anywhere</span><span id="status" role="status">Loading studio…</span></div>
 </section>
 <aside class="right">
 <h2>Pose <span id="joint-name"></span></h2>
 <label>Drag axis <select id="drag-axis" title="A for automatic, X/Y/Z for local axis. In automatic mode, right-drag locks X and middle-drag locks Y."><option value="auto">Automatic (A)</option><option value="x">X axis</option><option value="y">Y axis</option><option value="z">Z axis</option></select></label>
-<label class="toggle"><input type="checkbox" id="ik" checked> Move parent joints (IK)</label>
+<label class="toggle"><input type="checkbox" id="ik"> Inverse kinematics (Automatic only)</label>
+<p id="axis-hint" class="muted"></p>
 <div id="sliders"></div>
-<button id="reset-joint" class="wide">Reset joint</button>
+<button id="reset-joint" class="wide">Reset part</button>
 <h2>Accessories</h2><button id="import-stl" class="wide">+ Attach STL to joint</button><div id="accessories"></div><div id="accessory-edit"></div>
 <h2>Print settings</h2>
 <label>Figure height (mm)<input type="number" id="height" min="10" max="200" value="32"></label>

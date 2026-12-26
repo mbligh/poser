@@ -22,6 +22,7 @@ camera.near=.005;camera.far=100;camera.updateProjectionMatrix();
 const grid=new T.GridHelper(12,60,0x4d5868,0x35404d);scene.add(grid);
 const root=new T.Group(), handles=new T.Group();scene.add(root,handles);
 const clay=new T.MeshStandardMaterial({color:0xc7bba6,roughness:.75});
+const selectedClay=new T.MeshStandardMaterial({color:0x8dcbdc,roughness:.75});
 const baseMat=new T.MeshStandardMaterial({color:0x777e83,roughness:.72});
 const base=new T.Mesh(new T.CylinderGeometry(1,1,1,96),baseMat);scene.add(base);
 const names={male:'Male mannequin',female:'Female mannequin',child:'Child mannequin',cesium:'Human · CesiumMan',makehuman:'MakeHuman · anatomical',glb:'Imported GLB'};
@@ -64,16 +65,57 @@ function frame(){
 }
 new ResizeObserver(()=>{const w=vp.clientWidth,h=vp.clientHeight;if(!w||!h)return;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix();}).observe(vp);
 renderer.setAnimationLoop(()=>{orbit.update();if(drag?.moved)solveDrag();renderer.render(scene,camera);});
-function select(j){selected=j;activeAccessory=null;renderJoints();renderSliders();renderAccessory();updateHandles();}
+// A joint is the pivot at one end of a body part. Select and highlight the
+// part controlled by that pivot, rather than using the pivot itself as a target.
+const limbParts={shoulder:'upper arm',elbow:'forearm',wrist:'hand',hip:'upper leg',knee:'lower leg',ankle:'foot'};
+function partName(j){
+ const m=j.label.match(/^(Left|Right) (.+)$/);
+ return m&&limbParts[m[2]]?m[1]+' '+limbParts[m[2]]:j.label;
+}
+function select(j){
+ selected=j;activeAccessory=null;renderJoints();renderSliders();renderAccessory();syncAxisOptions();
+ if(model)model.traverseVisible(o=>{if(o.isMesh&&!o.isSkinnedMesh)o.material=jointAncestor(o)===j?selectedClay:clay;});
+ updateHandles();
+}
 function renderJoints(){
- $('joints').replaceChildren(...joints.map(j=>{const b=document.createElement('button');b.textContent=j.label;b.classList.toggle('active',j===selected);b.onclick=()=>select(j);return b;}));
+ $('joints').replaceChildren(...joints.map(j=>{const b=document.createElement('button');b.textContent=partName(j);b.title=j.label;b.setAttribute('aria-label',j.label===partName(j)?j.label:partName(j)+' ('+j.label+')');if(partName(j)!==j.label){const detail=document.createElement('small');detail.textContent=j.label.split(' ').slice(1).join(' ');b.append(detail);}b.classList.toggle('active',j===selected);b.onclick=()=>select(j);return b;}));
 }
 const handleGeo=new T.SphereGeometry(.025,16,12);
 const handleMat=new T.MeshBasicMaterial({color:0xe0b67e,depthTest:false,transparent:true,opacity:.8});
 const activeMat=new T.MeshBasicMaterial({color:0x79e1ff,depthTest:false});
+// Midpoint of the bone/segment, expressed in the controlling joint's local
+// space. This gives a non-zero lever arm when rotating at the knee or elbow.
+function segmentPoint(j){
+ return j.target.localToWorld(j.handleLocal.clone());
+}
+function setupSegment(j){
+ const pivot=j.target.getWorldPosition(new T.Vector3());
+ let end=null;
+ const nextPart={shoulder:'elbow',elbow:'wrist',hip:'knee',knee:'ankle'};
+ const m=j.label.match(/^(Left|Right) (.+)$/);
+ if(m&&nextPart[m[2]]){
+  const child=joints.find(k=>k.label===m[1]+' '+nextPart[m[2]]);
+  if(child)end=child.target.getWorldPosition(new T.Vector3());
+ }
+ if(!end&&m&&m[2]==='wrist'){
+  const finger=j.mannequin?model[j.id[0]+'_finger_2']:joints.find(k=>k.label===m[1]+' middle 1')?.target;
+  if(finger)end=finger.getWorldPosition(new T.Vector3());
+ }
+ if(!end&&!j.mannequin){
+  const child=j.target.children.find(o=>o.isBone&&o.position.lengthSq()>1e-8);
+  if(child)end=child.getWorldPosition(new T.Vector3());
+ }
+ // Terminal mannequin parts can be grabbed by their surface; use the image
+ // centre for the handle if the part has no next joint.
+ if(!end&&j.mannequin&&j.object.image){
+  const b=new T.Box3().setFromObject(j.object.image,true);
+  if(!b.isEmpty())end=b.getCenter(new T.Vector3()).multiplyScalar(2).sub(pivot);
+ }
+ j.handleLocal=j.target.worldToLocal(end?pivot.clone().lerp(end,.5):pivot);
+}
 function updateHandles(){
  handles.visible=$('markers').checked;
- for(const p of handles.children){p.position.copy(p.userData.joint.target.getWorldPosition(v));p.material=p.userData.joint===selected?activeMat:handleMat;p.visible=p.userData.joint===selected||(!p.userData.joint.id.endsWith('fingers')&&(kind!=='makehuman'||!p.userData.joint.id.startsWith('finger')));}
+ for(const p of handles.children){p.position.copy(segmentPoint(p.userData.joint));p.material=p.userData.joint===selected?activeMat:handleMat;p.visible=p.userData.joint===selected||(!p.userData.joint.id.endsWith('fingers')&&(kind!=='makehuman'||!p.userData.joint.id.startsWith('finger')));}
 }
 function slider(container,label,value,min,max,step,fn){
  const row=document.createElement('div');row.className='joint-row';const l=document.createElement('span'),out=document.createElement('output');l.textContent=label;out.textContent=Number(value).toFixed(step<1?2:0);row.append(l,out);
@@ -81,10 +123,10 @@ function slider(container,label,value,min,max,step,fn){
  el.oninput=()=>{out.textContent=el.value;fn(Number(el.value));};container.append(row,el);
 }
 function renderSliders(){
- const box=$('sliders');box.replaceChildren();$('joint-name').textContent=selected?.label||'';
+ const box=$('sliders');box.replaceChildren();$('joint-name').textContent=selected?partName(selected):'';
  if(!selected)return;
  const j=selected;
- j.axes.forEach((axis,i)=>slider(box,axis[0].toUpperCase()+axis.slice(1),j.values[i],-180,180,1,val=>{j.values[i]=val;if(j.mannequin){j.object[axis]=val;syncJoint(j);refreshSliders();}else apply(j);align();}));
+ j.axes.forEach((axis,i)=>{const [min,max]=angleRange(j,i);slider(box,axis[0].toUpperCase()+axis.slice(1),j.values[i],min,max,1,val=>{j.values[i]=val;if(j.mannequin){j.object[axis]=val;syncJoint(j);refreshSliders();}else apply(j);align();});});
 }
 function apply(j){
  if(j.mannequin)j.axes.forEach((axis,i)=>{j.object[axis]=j.values[i];});
@@ -115,7 +157,8 @@ function setupJoints(){
  }
  for(const j of joints)if(j.mannequin)j.initialRotation=snapshot(j);
  if(kind==='makehuman')joints.sort((a,b)=>Object.values(humanNames).indexOf(a.label)-Object.values(humanNames).indexOf(b.label));
- handles.clear();for(const j of joints){const p=new T.Mesh(handleGeo,handleMat);p.renderOrder=100;p.userData.joint=j;handles.add(p);}
+ root.updateMatrixWorld(true);
+ handles.clear();for(const j of joints){setupSegment(j);const p=new T.Mesh(handleGeo,handleMat);p.renderOrder=100;p.userData.joint=j;handles.add(p);}
  select(joints.find(j=>j.label==='Hips')||joints[0]||null);
 }
 function b64(buffer){const bytes=new Uint8Array(buffer);let s='';for(let i=0;i<bytes.length;i+=32768)s+=String.fromCharCode(...bytes.subarray(i,i+32768));return btoa(s);}
@@ -188,9 +231,11 @@ function pickGrab(e){
  root.updateMatrixWorld(true);camera.updateMatrixWorld(true);
  const rect=canvas.getBoundingClientRect(),p=pointerPixel(e);
  ray.setFromCamera(new T.Vector2(2*p.x/rect.width-1,1-2*p.y/rect.height),camera);
+ // A visible segment handle explicitly identifies its part. Else pick the
+ // sculpted surface, as the upstream mannequin posture editor does.
  if(handles.visible){
   const h=ray.intersectObjects(handles.children.filter(p=>p.visible))[0];
-  if(h){const j=h.object.userData.joint;return {joint:j,point:()=>j.target.getWorldPosition(new T.Vector3()),marker:true};}
+  if(h){const j=h.object.userData.joint;return {joint:j,point:()=>segmentPoint(j),marker:true};}
  }
  // Recompute skinned bounds at the current pose, not at the rest pose.
  const meshes=[];root.traverseVisible(o=>{if(o.isMesh){if(o.isSkinnedMesh){o.boundingSphere=null;o.boundingBox=null;}meshes.push(o);}});
@@ -200,9 +245,9 @@ function pickGrab(e){
  }
  return null;
 }
-function chainFor(j){
+function chainFor(j,axis='auto'){
  const result=[j];
- if(!$('ik').checked)return result;
+ if(axis!=='auto'||!$('ik').checked)return result;
  for(let o=j.mannequin&&j.id.endsWith('fingers')?j.target:j.target.parent;o&&o!==root;o=o.parent){
   const p=joints.find(j=>j.object===o);
   if(!p||result.includes(p))continue;
@@ -221,11 +266,23 @@ function axisFor(j,i){
  return 'z';
 }
 function dragAxes(j,axis){return j.axes.map((_,i)=>i).filter(i=>axis==='auto'||axisFor(j,i)===axis);}
-function angleLimit(j,i,val){
- if(j.mannequin&&['elbow','knee'].some(s=>j.id.endsWith(s)))return T.MathUtils.clamp(val,0,150);
- if(j.mannequin&&j.id.endsWith('fingers'))return T.MathUtils.clamp(val,-20,120);
- return T.MathUtils.clamp(val,-180,180);
+function syncAxisOptions(){
+ const menu=$('drag-axis'),j=selected;if(!j)return;
+ for(const opt of menu.options){
+  if(opt.value==='auto')continue;
+  const i=dragAxes(j,opt.value)[0];opt.disabled=i===undefined;
+  const axis=opt.value.toUpperCase();
+  opt.textContent=i===undefined?axis+' (locked)':j.mannequin?axis+' · '+j.axes[i]:axis+' axis';
+ }
+ if(menu.selectedOptions[0]?.disabled)menu.value=j.axes.length===1?axisFor(j,0):'auto';
+ $('axis-hint').textContent=j.axes.length===1?'Hinge joint: '+j.axes[0]+' ('+axisFor(j,0).toUpperCase()+').':'';
 }
+function angleRange(j,i){
+ if(j.mannequin&&['elbow','knee'].some(s=>j.id.endsWith(s)))return [0,150];
+ if(j.mannequin&&j.id.endsWith('fingers'))return [-20,120];
+ return [-180,180];
+}
+function angleLimit(j,i,val){return T.MathUtils.clamp(val,...angleRange(j,i));}
 function setDragAngle(j,i,val){
  val=angleLimit(j,i,val);
  if(j.mannequin)j.object[j.axes[i]]=val;
@@ -260,6 +317,40 @@ function solveDrag(){
  d.stalled=initialError-error<.001||error<2;
  root.updateMatrixWorld(true);for(const j of d.chain)syncJoint(j);updateHandles();refreshSliders();
 }
+// Explicit axes act on the chosen part only. Use the projected tangent of its
+// grabbed point for directional dragging. If a rotation is almost edge-on, a
+// simple mouse gesture still allows it to be adjusted.
+function rotationTangent(d,i){
+ const j=d.joint,prior=snapshot(j),old=j.mannequin?Number(j.object[j.axes[i]]):j.values[i];
+ const origin=projectPoint(d.point()),step=angleLimit(j,i,old+1)===old?-1:1;
+ setDragAngle(j,i,old+step);root.updateMatrixWorld(true);
+ const tangent=projectPoint(d.point()).sub(origin).multiplyScalar(1/step);
+ restore(prior);if(!j.mannequin)j.values[i]=old;root.updateMatrixWorld(true);
+ return tangent;
+}
+function rotatePart(d,delta){
+ const j=d.joint,indices=dragAxes(j,d.axis);
+ for(const i of indices){
+  const old=j.mannequin?Number(j.object[j.axes[i]]):j.values[i],tangent=d.tangent;
+  const length=tangent.length(),axis=axisFor(j,i);
+  const fallback=(axis==='x'?-delta.y:axis==='y'?delta.x:delta.x-delta.y)*.65;
+  const amount=length>.2?delta.dot(tangent)/Math.max(length*length,.3):fallback;
+  setDragAngle(j,i,old+amount);
+ }
+ root.updateMatrixWorld(true);syncJoint(j);updateHandles();refreshSliders();
+}
+function configureDrag(d,axis){
+ if(!dragAxes(d.joint,axis).length)return false;
+ d.axis=axis;d.chain=chainFor(d.joint,axis);
+ const single=d.chain.length===1&&dragAxes(d.joint,axis).length===1;
+ d.tangent=single?rotationTangent(d,dragAxes(d.joint,axis)[0]):null;
+ // Normally follow the point on the limb (including a bone's midpoint).
+ // If the point lies on the rotation axis, or that axis is edge-on, the
+ // projected point barely moves; use a direct rotation gesture instead.
+ d.direct=single&&d.tangent.length()<.2;
+ d.stalled=false;
+ return true;
+}
 function finishDrag(e){
  if(!drag||(e&&e.pointerId!==drag.pointer))return;
  const d=drag;drag=null;orbit.enabled=true;canvas.style.cursor='';
@@ -271,10 +362,12 @@ canvas.addEventListener('pointerdown',e=>{
  const grab=pickGrab(e);if(!grab)return;
  e.preventDefault();e.stopImmediatePropagation();orbit.enabled=false;
  select(grab.joint);
- const p=pointerPixel(e),choice=$('drag-axis').value,axis=choice==='auto'&&e.button!==0?(e.button===2?'x':'y'):choice,chain=chainFor(grab.joint);
- drag={...grab,axis,chain,pointer:e.pointerId,start:p.clone(),last:p.clone(),target:projectPoint(grab.point()),offset:projectPoint(grab.point()).sub(p),moved:false,
-  // With IK off the marker is the joint's pivot, so rotate it directly.
-  direct:grab.marker&&chain.length===1};
+ const p=pointerPixel(e),choice=$('drag-axis').value,axis=choice==='auto'&&e.button!==0?(e.button===2?'x':'y'):choice;
+ drag={...grab,pointer:e.pointerId,start:p.clone(),last:p.clone(),target:projectPoint(grab.point()),offset:projectPoint(grab.point()).sub(p),moved:false};
+ if(!configureDrag(drag,axis)){
+  // A locked axis must never redirect a hinge rotation to its parent.
+  drag=null;orbit.enabled=true;msg(partName(grab.joint)+' cannot rotate around '+axis.toUpperCase());return;
+ }
  canvas.setPointerCapture(e.pointerId);canvas.style.cursor='grabbing';
 },true);
 canvas.addEventListener('pointermove',e=>{
@@ -283,15 +376,8 @@ canvas.addEventListener('pointermove',e=>{
  const d=drag,p=pointerPixel(e);
  if(!d.moved&&p.distanceTo(d.start)<3)return;
  d.moved=true;if(!p.equals(d.last))d.stalled=false;d.target.copy(p).add(d.offset);
- if(d.direct){
-  const delta=p.clone().sub(d.last),j=d.joint,indices=dragAxes(j,d.axis);
-  for(const i of indices){
-   const amount=d.axis==='auto'?(axisFor(j,i)==='x'?-delta.y:axisFor(j,i)==='y'?delta.x:indices.length===1?delta.x-delta.y:0):delta.x-delta.y;
-   const old=j.mannequin?Number(j.object[j.axes[i]]):j.values[i];setDragAngle(j,i,old+amount*.6);
-  }
-  root.updateMatrixWorld(true);syncJoint(j);updateHandles();refreshSliders();
- }else solveDrag();
- d.last.copy(p);msg('Dragging '+d.joint.label);
+ if(d.direct)rotatePart(d,p.clone().sub(d.last));else solveDrag();
+ d.last.copy(p);msg('Dragging '+partName(d.joint));
 },true);
 canvas.addEventListener('pointerup',e=>{if(drag?.pointer===e.pointerId){e.stopImmediatePropagation();finishDrag(e);}},true);
 canvas.addEventListener('pointercancel',finishDrag,true);
@@ -299,7 +385,11 @@ canvas.addEventListener('lostpointercapture',finishDrag);
 window.addEventListener('blur',()=>finishDrag());
 window.addEventListener('keydown',e=>{
  if(e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement||e.ctrlKey||e.metaKey||e.altKey)return;
- const axis=e.key.toLowerCase();if(['x','y','z','a'].includes(axis)){$('drag-axis').value=axis==='a'?'auto':axis;if(drag){drag.axis=$('drag-axis').value;drag.stalled=false;}}
+ const axis=e.key.toLowerCase();if(['x','y','z','a'].includes(axis)){
+  const value=axis==='a'?'auto':axis;
+  if(selected&&!dragAxes(selected,value).length){msg(partName(selected)+' cannot rotate around '+axis.toUpperCase());return;}
+  $('drag-axis').value=value;if(drag)configureDrag(drag,value);
+ }
 });
 function addAccessory(data,name,j,transform=null){
  if(!j)throw Error('Select a joint first.');

@@ -9,3 +9,5 @@ label{display:flex;justify-content:space-between;align-items:center;gap:10px;mar
 @media(max-width:600px){body{overflow:auto;height:auto}main{display:flex;flex-direction:column}#viewport{order:-1;height:55dvh;min-height:320px}aside{overflow:visible}#joints{grid-template-columns:repeat(3,1fr)}header{padding:8px;height:auto;flex-wrap:wrap;gap:6px}.toolbar{flex-wrap:wrap}}
 
 select{font:inherit;color:var(--text);background:#28313d;border:1px solid #3b4858;border-radius:5px;padding:6px;max-width:140px}
+
+#joints button small{float:right;color:var(--muted);font-size:10px;margin:3px 0 0 5px}#axis-hint:empty{display:none}

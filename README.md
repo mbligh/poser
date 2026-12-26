@@ -16,10 +16,11 @@ Open http://slagg:8789 on your LAN. Blender is needed to generate the anatomical
 
 ## Use
 
-- Choose a mannequin the rigged anatomical MakeHuman base body (unclothed), or the skinned CesiumMan demonstration model.
-- Drag the character surface or gold joint markers to pose. In Automatic mode the solver uses several rotation axes to follow the grabbed point. Choose X, Y or Z to constrain dragging to a local axis (keyboard shortcuts A, X, Y, Z). In Automatic mode right-drag locks X, middle-drag locks Y, and left-drag uses all available axes.
-- Enable Move parent joints (IK) to move connected joints, such as shoulder and elbow when dragging a hand. Disable it for individual joint manipulation. Drag the background or Alt-drag anywhere to orbit the camera.
-- Click a joint marker or select a named joint in the list to adjust its sliders. Generic imported rigs use local XYZ rotational offsets.
+- Choose a mannequin, the rigged anatomical MakeHuman base body (unclothed), or the skinned CesiumMan demonstration model.
+- Click and drag a body part directly, or grab its bone handle. The handle is located along the part, so dragging the lower leg rotates it about the knee. The body-parts list names the associated joint as well.
+- Choose Automatic, or an explicit local X, Y or Z rotation (keyboard shortcuts A, X, Y, Z). In Automatic mode right-drag locks X and middle-drag locks Y. A mannequin knee or elbow is a hinge and only exposes its Z bend axis; unavailable axes are locked.
+- By default, dragging acts only on the selected part. Enable inverse kinematics in Automatic mode to move connected parent joints, such as shoulder and elbow when dragging a hand. Explicit axes always rotate the selected part only. Drag the background or Alt-drag anywhere to orbit the camera.
+- Select a part to adjust its joint sliders. Generic imported rigs use local XYZ rotational offsets.
 - Try mannequin pose presets or manually adjust each joint. Generic GLB poses are manual.
 - Import a rigged GLB with embedded geometry. Import STL accessories and attach them to a selected joint. Adjust position, rotation and size.
 - Save or open a JSON project on your computer. Projects include poses, print settings, imported GLB and attached STL data.

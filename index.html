@@ -37,7 +37,18 @@
 <p id="axis-hint" class="muted"></p>
 <div id="sliders"></div>
 <button id="reset-joint" class="wide">Reset part</button>
-<h2>Accessories</h2><button id="import-stl" class="wide">+ Attach STL to joint</button><div id="accessories"></div><div id="accessory-edit"></div>
+<h2>Equipment <span id="item-count"></span></h2>
+<div id="slots"></div>
+<label>Attach to <select id="anchor"></select></label>
+<button id="import-stl" class="wide">+ Rigid STL</button>
+<div id="clothing" hidden>
+<div id="cuts"></div>
+<button id="import-clothes" class="wide">+ Fitted clothing</button>
+<p class="muted">Select a matching .mhclo and .obj together. Clothing follows the whole body.</p>
+</div>
+<p class="muted" id="clothing-hint">Choose MakeHuman for fitted clothing.</p>
+<input hidden type="file" id="clothes-file" multiple accept=".mhclo,.obj">
+<div id="accessories"></div><div id="accessory-edit"></div>
 <h2>Print settings</h2>
 <label><span id="height-label">Figure height (mm)</span><input type="number" id="height" min="10" max="200" value="32"></label>
 <p class="muted" id="standing-height" hidden></p>

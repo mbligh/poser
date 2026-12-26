@@ -26,7 +26,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         parts = pathlib.PurePosixPath(rel).parts
         if ".." in parts or any(p.startswith(".") for p in parts):
             return str(ROOT / "__not_found__")
-        if rel not in ("/index.html", "/style.css", "/app.js") and not rel.startswith("/vendor/"):
+        if rel not in ("/index.html", "/style.css", "/app.js", "/clothing.js") and not rel.startswith("/vendor/"):
             return str(ROOT / "__not_found__")
         return super().translate_path(rel)
 

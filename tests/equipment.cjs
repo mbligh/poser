@@ -1,0 +1,65 @@
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const assert=require('node:assert/strict'),fs=require('node:fs');
+(async()=>{
+ const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||undefined,args:['--no-sandbox','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+ try{
+  const page=await browser.newPage({viewport:{width:1280,height:850}});
+  const errors=[];
+  page.on('pageerror',e=>{errors.push(e.message);console.error(e);});
+  await page.goto(process.env.POSER_URL||'http://127.0.0.1:9789');
+  page.setDefaultTimeout(12000);
+  const slot=name=>page.click('[data-slot="'+name+'"]');
+  async function download(selector){
+   const result=page.waitForEvent('download');
+   await page.click(selector);
+   return fs.readFileSync(await (await result).path());
+  }
+  const file=(name,text)=>({name,mimeType:'application/octet-stream',buffer:Buffer.from(text)});
+  await page.waitForSelector('#slots button');
+  assert.equal(await page.locator('#slots button').count(),8);
+  await slot('Left hand');
+  assert.equal(await page.inputValue('#anchor'),'l_wrist');
+  await page.click('[data-model=makehuman]');
+  await page.waitForSelector('#clothing');
+  await page.uncheck('#repair');await page.uncheck('#base');
+  const bare=await download('#export');
+  for(const name of ['Torso','Legs','Feet']){
+   await slot(name);await page.click('#cuts button');
+  }
+  await page.uncheck('#markers');
+  if(process.env.SCREENSHOT)await page.screenshot({path:process.env.SCREENSHOT});
+  const dressed=await download('#export');
+  assert(dressed.length>bare.length);
+  await page.selectOption('#shape-preset','Dwarf');
+  const dwarf=await download('#export');
+  assert(!dwarf.subarray(bare.length).equals(dressed.subarray(bare.length)));
+  await page.getByRole('button',{name:'Left upper leg (Left hip)',exact:true}).click();
+  await page.locator('#sliders input').first().fill('35');
+  assert(!(await download('#export')).subarray(bare.length).equals(dwarf.subarray(bare.length)));
+  await slot('Back');
+  await page.setInputFiles('#clothes-file',[
+   file('test.mhclo','obj_file test.obj\nverts 0\n15328\n15329\n15330 15329 15328 0.8 0.1 0.1 0 0 0.1'),
+   file('test.obj','v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3')]);
+  await page.waitForSelector('#accessories button');
+  await slot('Right hand');
+  await page.setInputFiles('#stl-file',file('prop.stl','solid prop\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid prop'));
+  await page.waitForSelector('#accessory-edit input');
+  const saved=JSON.parse(await download('#save')),expected=await download('#export');
+  assert.equal(saved.accessories.length,5);
+  assert.equal(saved.accessories[4].joint,'wrist.R');
+  delete saved.accessories[4].slot;
+  await page.setInputFiles('#project-file',file('test.json',JSON.stringify(saved)));
+  await page.waitForFunction(()=>document.querySelector('#status').textContent==='Project loaded');
+  assert.equal(await page.textContent('#item-count'),'5 equipped');
+  const actual=await download('#export');
+  assert.equal(actual.length,expected.length);
+  let max=0;
+  for(let i=96;i<actual.length;i+=50)for(let k=i;k<i+36;k+=4)
+   max=Math.max(max,Math.abs(actual.readFloatLE(k)-expected.readFloatLE(k)));
+  assert(max<.001,'Largest vertex change in mm '+max);
+  await slot('Torso');await page.click('#accessories button');await page.click('#accessory-edit button');
+  assert.equal(await page.textContent('#item-count'),'4 equipped');
+  assert.deepEqual(errors,[]);
+  console.log('Equipment, pose, shape, STL and project round trip passed');
+ }finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1});

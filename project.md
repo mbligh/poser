@@ -14,6 +14,12 @@ MakeHuman has editable Human, Elf, Dwarf, Halfling and Orc presets. Gender, buil
 
 The offline build-shapes tool packs selected CC0 MakeHuman vertex offsets and skeleton helper averages. The browser blends those targets from the original mesh, with additional procedural stature and shoulder adjustments. It updates local bone translations, rebuilds inverse bind matrices and handles in the rest pose, then restores joint rotations. STL export uses the same modified geometry. The original human defines the print scale, and the UI reports each character’s standing height.
 
+## Equipment
+
+Head, torso, legs, feet, shoulders, back and both hands each accept multiple items. Rigid STL items use an editable joint anchor and local transform. Existing project attachments infer their slot from the joint. Fitted MakeHuman clothing uses the shared skeleton and updates with the shape controls. Save all equipment inside the project and bake it into STL.
+
+The v2 shape pack keeps HM08 helper positions, morphs, nearest skin vertices and tights faces. The browser cuts a starter shirt, trousers and boots from that mesh or reads paired MHCLO and OBJ files. It blends skin weights from mapped vertices, offsets the surface and closes open hems with a lining. Body deletion masks, collision handling and garment simulation remain out of scope for this version.
+
 ## Next iterations
 
 - STL inspection, connected-component selection and separation.

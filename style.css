@@ -17,3 +17,10 @@ select{font:inherit;color:var(--text);background:#28313d;border:1px solid #3b485
 #shape input{display:block;margin:3px 0}
 .shape-ends{display:flex;justify-content:space-between;font-size:11px;color:var(--muted)}
 #shape .muted{margin-bottom:0}
+#slots{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+#slots button{display:flex;align-items:center;justify-content:space-between;padding:6px 9px;font-size:13px}
+#slots small{color:var(--accent);font-weight:600}
+#anchor{min-width:0;max-width:170px}
+#accessories button{overflow-wrap:anywhere;font-size:13px}
+#cuts button{width:100%;margin-top:6px}
+#clothing p,#clothing-hint{margin:7px 0}

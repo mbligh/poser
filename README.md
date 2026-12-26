@@ -30,6 +30,14 @@ Open http://slagg:9789 on your LAN. Git includes the rigged MakeHuman body. Exis
 
 The prototype does not yet automatically separate or re-rig full STL sculptures, does not provide full-body IK or collision constraints, and does not contain detailed fantasy assets. The CesiumMan sample is low-poly geometry with a rig, useful as a deformation test.
 
+## Equipment
+
+Choose a slot in the right sidebar. **Rigid STL** attaches a file to the suggested joint. Check **Attach to** for the correct side or choose any other joint, especially on imported rigs. Select an equipped item to change its joint, size, position or rotation. Each slot can hold multiple items.
+
+On MakeHuman, select Torso, Legs or Feet for a fitted shirt, trousers or boots. For your own HM08 garment, click **Fitted clothing** and select its .mhclo and matching .obj together. Adjust clearance in life-size model millimetres before scaling to print size. Garments follow the body and pose. Project files embed imported assets. Reopen older projects to assign existing rigid items to slots automatically.
+
+Fitting uses the vertex mappings and scale references. Materials, body deletion masks and cloth physics are unsupported. Open garments receive a lining and closed hems. Check for clipping, thin walls and unattached parts in your slicer. Restart the server after updating so it serves clothing.js.
+
 ## Shaping a miniature
 
 Select **MakeHuman · anatomical**, then open **Body shape** in the left sidebar. Choose Human, Elf, Dwarf, Halfling or Orc. Adjust gender, build, muscularity, height, age, proportions and ear shape independently. Human resets the shape without clearing the pose. The pose Reset button keeps the shape. Save project stores the slider values, pose, accessories and print settings.
@@ -38,7 +46,7 @@ Select **MakeHuman · anatomical**, then open **Body shape** in the left sidebar
 
 These presets use blended human anatomy and pointed ears. They do not include equipment or separate creature sculpts. Check extreme combinations for intersections, especially around bent joints, and inspect thin ears in your slicer.
 
-The CC0 shape pack ships with Git. Only maintainers rebuilding it need Python with NumPy and internet access. Run `./build-shapes` from the project root to regenerate `vendor/bundled/shapes-v1.bin`. Source targets are cached under vendor/shape-source by upstream revision.
+The CC0 shape pack ships with Git. Only maintainers rebuilding it need Python with NumPy and internet access. Run `./build-shapes` from the project root to regenerate `vendor/bundled/shapes-v2.bin`. Source targets are cached under vendor/shape-source by upstream revision.
 
 ## Dependencies and credits
 

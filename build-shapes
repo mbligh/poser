@@ -26,7 +26,7 @@ def source(path):
 
 
 # Use position keys so Blender can reorder vertices on a local GLB rebuild.
-vertices, used = [], set()
+vertices, used, tights = [], set(), []
 for line in source("3dobjs/base.obj").read_text().splitlines():
     fields = line.split()
     if not fields:
@@ -37,7 +37,15 @@ for line in source("3dobjs/base.obj").read_text().splitlines():
         group = fields[1]
     elif fields[0] == "f" and group in ("body", "helper-l-eye", "helper-r-eye"):
         used.update(int(x.split("/")[0])-1 for x in fields[1:])
-ids = sorted(used)
+    elif fields[0] == "f" and group == "helper-tights":
+        tights.append([int(x.split("/")[0])-1 for x in fields[1:]])
+# Keep original HM08 numbering for clothing maps, including helper vertices.
+ids = list(range(len(vertices)))
+coords = np.asarray(vertices, dtype=float)
+skin = sorted(used)
+nearest = list(ids)
+for i in set(ids) - used:
+    nearest[i] = int(np.square(coords[:13380] - coords[i]).sum(axis=1).argmin())
 rig = json.loads(source("rigs/default.mhskel").read_text())
 bones = sorted(rig["bones"])
 helpers = [rig["joints"][rig["bones"][name]["head"]] for name in bones]
@@ -64,7 +72,7 @@ for sex in ("male", "female"):
         f"macrodetails/proportions/{sex}-young-averagemuscle-averageweight-idealproportions")
 shapes["ears"] = sum(target(f"ears/{side}-ear-shape-pointed") for side in "lr")
 
-header = json.dumps(dict(count=len(ids), bones=bones, targets=list(shapes))).encode()
+header = json.dumps(dict(count=len(ids), bones=bones, targets=list(shapes), skin=skin, nearest=nearest, tights=tights)).encode()
 header += b" " * (-len(header) % 4)
 pack = bytearray(struct.pack("<I", len(header)) + header)
 pack.extend(np.array(vertices, dtype="<i4")[ids].tobytes())
@@ -73,6 +81,6 @@ for shape in shapes.values():
     packed = np.rint(np.vstack((shape[ids], pivots)) * 100000)
     assert np.abs(packed).max() < 32768
     pack.extend(packed.astype("<i2").tobytes())
-out = Path(__file__).resolve().parent / "vendor/bundled/shapes-v1.bin"
+out = Path(__file__).resolve().parent / "vendor/bundled/shapes-v2.bin"
 out.write_bytes(pack)
 print(out, len(pack))

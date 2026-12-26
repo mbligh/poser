@@ -3,3 +3,5 @@ __pycache__/
 *.stl
 
 /node_modules/
+
+/.poser-equipment/

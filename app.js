@@ -413,7 +413,7 @@ function preset(name){
  finishDrag();
  // Keep the grip on already equipped hand props when applying a body pose.
  // Reset remains a full neutral pose, as before.
- const held=new Set(name==='neutral'?[]:accessories.filter(a=>a.catalog&&catalog[a.catalog]?.hands).map(a=>a.joint.split('.').at(-1)));
+ const held=new Set(name==='neutral'?[]:accessories.filter(a=>a.savedGrip||a.catalog&&catalog[a.catalog]?.hands).map(a=>a.joint.split('.').at(-1)));
  for(const j of joints){
   if(j.id.startsWith('finger')&&held.has(j.id.split('.').at(-1)))continue;
   resetJoint(j);
@@ -876,6 +876,7 @@ function renderAccessories(){
  $('catalog-controls').hidden=!choices.length;
  menu.replaceChildren(...choices.map(([id,spec])=>new Option(spec.name,id)));
  if(choices.some(([id])=>id===prior))menu.value=prior;
+ renderLibrary();
  $('clothing').hidden=!bodyRig;$('clothing-hint').hidden=!!bodyRig;
  $('cuts').replaceChildren();
  if(bodyRig)for(const [location,cut] of Object.entries({Torso:'Shirt',Legs:'Trousers',Feet:'Boots'})){
@@ -954,8 +955,9 @@ $('anchor').onchange=()=>{
  if(!a||a.source)return;
  const j=joints.find(j=>j.id===$('anchor').value);
  if(a.catalog&&!slots[a.slot].includes(j.label)){$('anchor').value=a.joint;msg('Choose a joint in this equipment slot');return;}
+ if(a.joint!==j.id)delete a.savedGrip;
  a.joint=j.id;j.target.add(a.mesh);
- if(a.catalog)refitItem(a);else updateAccessory(a);renderAccessories();align();
+ if(a.catalog)refitItem(a);else updateAccessory(a);renderAccessories();renderAccessory();align();
 };
 function renderAccessory(){
  const box=$('accessory-edit');box.replaceChildren();const a=activeAccessory;if(!a)return;
@@ -984,12 +986,148 @@ function renderAccessory(){
  const reset=document.createElement('button');reset.className='wide';reset.textContent='Reset rotation';
  reset.onclick=()=>{resetAccessoryRotation(a);renderAccessory();};box.append(reset);
  }
- if(a.catalog&&catalog[a.catalog].hands){
+ if(a.savedGrip||a.catalog&&catalog[a.catalog].hands){
   const grip=document.createElement('button');grip.className='wide';grip.textContent='Grip item';
-  grip.onclick=()=>{gripHand(a);refreshSliders();align();};box.append(grip);
+  grip.onclick=()=>{if(a.savedGrip)applySavedGrip(a.savedGrip);else{gripHand(a);refreshSliders();align();}};box.append(grip);
  }
+ const save=document.createElement('button');save.className='wide';save.textContent='Save to equipment library';save.onclick=()=>openEquipmentSave(a);box.append(save);
  const remove=document.createElement('button');remove.className='wide danger';remove.textContent='Remove item';remove.onclick=()=>{a.mesh.removeFromParent();a.mesh.geometry.dispose();accessories=accessories.filter(x=>x!==a);activeAccessory=null;align();renderAccessories();renderAccessory();};box.append(remove);
 }
+// Server-persistent, portable equipment records. The user's current pose is
+// never baked into the rigid mesh: keep the attachment transform in bone space.
+let libraryItems=[],libraryRequest=0,saveCandidate=null;
+function rigKey(){
+ if(kind!=='glb')return kind;
+ // Imported rigs require matching joint IDs and bind orientations; never
+ // silently reinterpret a saved local transform on an unrelated skeleton.
+ let hash=2166136261;
+ const signature=JSON.stringify(joints.map(j=>[j.id,j.object.parent?.name,j.rest?.toArray()]));
+ for(let i=0;i<signature.length;i++)hash=Math.imul(hash^signature.charCodeAt(i),16777619);
+ return 'glb:'+ (hash>>>0).toString(16);
+}
+function renderLibrary(){
+ const menu=$('library-items'),prior=menu.value;
+ const compatible=libraryItems.filter(e=>e.slot===slot&&e.rig===rigKey()&&(e.fitted?!!bodyRig:joints.some(j=>j.id===e.joint)));
+ menu.replaceChildren(...compatible.map(e=>new Option(e.name,e.id)));
+ if(!compatible.length)menu.append(new Option('No saved items',''));
+ if(compatible.some(e=>e.id===prior))menu.value=prior;
+ menu.disabled=!compatible.length;
+ for(const id of ['equip-library','export-library','delete-library'])$(id).disabled=!compatible.length;
+}
+async function libraryAPI(path='',options={}){
+ const r=await fetch('/api/equipment'+path,options);
+ if(!r.ok)throw Error(await r.text()||'Equipment library unavailable.');
+ return r.json();
+}
+async function refreshLibrary(report=false){
+ const request=++libraryRequest;
+ try{
+  const entries=await libraryAPI();
+  if(request!==libraryRequest)return;
+  libraryItems=entries;renderLibrary();
+  if(report)msg('Equipment library refreshed');
+ }catch(e){if(request===libraryRequest&&report)msg(e.message);}
+}
+function captureGrip(a){
+ if(!bodyRig||!/^wrist\.[LR]$/.test(a.joint||''))return null;
+ const side=a.joint.at(-1),grip={};
+ for(const j of joints)if(/^finger[1-5]-[1-3]\.[LR]$/.test(j.id)&&j.id.endsWith('.'+side)){
+  syncJoint(j);grip[j.id]=j.values.slice();
+ }
+ return Object.keys(grip).length?grip:null;
+}
+function applySavedGrip(grip){
+ for(const [id,values] of Object.entries(grip||{})){
+  const j=joints.find(j=>j.id===id);
+  if(!j||!Array.isArray(values)||values.length!==j.axes.length||!values.every(Number.isFinite))continue;
+  j.values=values.map((v,i)=>angleLimit(j,i,v));apply(j);
+ }
+ refreshSliders();align();
+}
+function openEquipmentSave(a){
+ saveCandidate={item:a,model};
+ const dialog=$('save-equipment-dialog');
+ $('equipment-name').value=a.name.replace(/\.(stl|obj|glb|mhclo)$/i,'').slice(0,120);
+ const grip=captureGrip(a);
+ $('equipment-grip-control').hidden=!grip;$('equipment-grip').checked=!!grip;
+ $('equipment-save-error').textContent='';dialog.showModal();$('equipment-name').select();
+}
+function equipmentRecord(a,name,withGrip){
+ const item={name,slot:a.slot};
+ if(a.source)Object.assign(item,{source:a.source,clearance:a.clearance,thickness:a.thickness,folds:a.folds});
+ else{
+  const j=joints.find(j=>j.id===a.joint);
+  if(!j)throw Error('Attachment joint no longer exists.');
+  Object.assign(item,{joint:a.joint,scale:a.scale,factor:a.factor,position:a.position.slice(),rotation:a.rotation.slice(),rotationQuat:a.rotationQuat.slice(),dimensions:a.dimensions.slice(),figureStretch:a.figureStretch.slice(),boneScale:j.target.getWorldScale(new T.Vector3()).x});
+  if(a.catalog)item.catalog=a.catalog;else item.data=b64(a.data);
+ }
+ return {version:1,rig:rigKey(),item,grip:withGrip?captureGrip(a):null};
+}
+async function saveEquipmentRecord(record){
+ const meta=await libraryAPI('',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(record)});
+ await refreshLibrary();
+ if(slot===meta.slot&&rigKey()===meta.rig)$('library-items').value=meta.id;
+ return meta;
+}
+$('cancel-equipment').onclick=()=>$('save-equipment-dialog').close();
+$('save-equipment-form').onsubmit=async e=>{
+ e.preventDefault();const candidate=saveCandidate,button=$('confirm-equipment');
+ if(!candidate||candidate.model!==model||!accessories.includes(candidate.item))return $('save-equipment-dialog').close();
+ const name=$('equipment-name').value.trim();if(!name)return;
+ button.disabled=true;$('equipment-save-error').textContent='';
+ try{
+  const meta=await saveEquipmentRecord(equipmentRecord(candidate.item,name,$('equipment-grip').checked));
+  $('save-equipment-dialog').close();msg('Saved '+meta.name+' to equipment library');
+ }catch(err){$('equipment-save-error').textContent=err.message;}
+ finally{button.disabled=false;}
+};
+$('save-equipment-dialog').onclose=()=>{saveCandidate=null;};
+$('refresh-library').onclick=()=>refreshLibrary(true);
+$('equip-library').onclick=async()=>{
+ const id=$('library-items').value,current=model,location=slot;if(!id)return;
+ const button=$('equip-library');button.disabled=true;
+ try{
+  const record=await libraryAPI('/'+id);
+  if(model!==current||slot!==location)return;
+  if(record.rig!==rigKey()||record.item.slot!==location)throw Error('Item is not compatible with this rig or slot.');
+  const a=record.item;
+  if(a.source)addClothing(a);
+  else{
+   const j=joints.find(j=>j.id===a.joint);if(!j)throw Error('Attachment joint is unavailable.');
+   // Imported items have a fixed physical size at the normalized figure scale.
+   // Compensate for different uniform root scales on compatible imported rigs.
+   const transform=Object.fromEntries(['name','slot','joint','scale','factor','position','rotation','rotationQuat','dimensions','figureStretch'].filter(k=>Object.hasOwn(a,k)).map(k=>[k,a[k]]));
+   if(a.catalog)addCatalog(a.catalog,a.slot,transform);
+   else{
+    transform.scale=a.scale*a.boneScale/j.target.getWorldScale(new T.Vector3()).x;
+    addAccessory(unb64(a.data),a.name,j,transform);
+   }
+   if(record.grip){
+    activeAccessory.savedGrip=record.grip;applySavedGrip(record.grip);renderAccessory();
+   }
+  }
+  msg('Equipped '+a.name);
+ }catch(e){msg(e.message);}finally{renderLibrary();}
+};
+$('export-library').onclick=async()=>{
+ const id=$('library-items').value;if(!id)return;
+ try{
+  const record=await libraryAPI('/'+id),name=record.item.name.replace(/[^a-z0-9_-]+/gi,'-').replace(/^-+|-+$/g,'')||'equipment';
+  download(JSON.stringify(record),name+'.poser-equipment.json','application/json');
+ }catch(e){msg(e.message);}
+};
+$('delete-library').onclick=async()=>{
+ const id=$('library-items').value,entry=libraryItems.find(e=>e.id===id);
+ if(!entry||!confirm('Delete saved equipment "'+entry.name+'"? Existing projects keep their copies.'))return;
+ try{await libraryAPI('/'+id,{method:'DELETE'});await refreshLibrary();msg('Removed '+entry.name+' from equipment library');}
+ catch(e){msg(e.message);}
+};
+$('import-library').onclick=()=>$('library-file').click();
+$('library-file').onchange=async e=>{
+ const file=e.target.files[0];e.target.value='';if(!file)return;
+ try{const meta=await saveEquipmentRecord(JSON.parse(await file.text()));msg('Imported '+meta.name+' to equipment library');}
+ catch(err){msg(err.message);}
+};
 function download(data,name,type){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([data],{type}));a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
 function saveProject(){
  if(!model||loading)return;joints.forEach(syncJoint);const project={version:1,kind,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
@@ -1014,7 +1152,7 @@ async function loadProject(file){
  for(const id of ['base','repair'])if(typeof p.print?.[id]==='boolean')$(id).checked=p.print[id];
  $('quality').value=[0,1,2].includes(p.print?.quality)?String(p.print.quality):'1';
  for(const a of p.accessories||[]){if(a.catalog){addCatalog(a.catalog,a.slot,a);continue;}if(a.source){addClothing(a);continue;}const j=joints.find(j=>j.id===a.joint);if(j){const {data,name,...transform}=a;addAccessory(unb64(data),name,j,transform);}}
- for(const a of accessories)if(a.catalog&&catalog[a.catalog]?.hands)migrateGrip(a);
+ for(const a of accessories)if(a.catalog&&!a.savedGrip&&catalog[a.catalog]?.hands)migrateGrip(a);
  align();frame();renderSliders();msg('Project loaded');
 }
 function clearDetailPreview(){
@@ -1118,4 +1256,4 @@ fileInput('stl-file',async f=>{
  addAccessory(data,f.name,j);
 });
 fileInput('project-file',loadProject);
-changeModel('makehuman').catch(()=>{});
+changeModel('makehuman').then(()=>refreshLibrary()).catch(()=>{});

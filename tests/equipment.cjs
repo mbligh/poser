@@ -100,7 +100,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   for(let i=96;i<actual.length;i+=50)for(let k=i;k<i+36;k+=4)
    max=Math.max(max,Math.abs(actual.readFloatLE(k)-expected.readFloatLE(k)));
   assert(max<.001,'Largest vertex change in mm '+max);
-  await slot('Torso');await page.click('#accessories button');await page.click('#accessory-edit button');
+  await slot('Torso');await page.click('#accessories button');await page.getByRole('button',{name:'Remove item',exact:true}).click();
   assert.equal(await page.textContent('#item-count'),'4 equipped');
   assert.deepEqual(errors,[]);
   console.log('Equipment, pose, shape, STL and project round trip passed');

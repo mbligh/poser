@@ -155,6 +155,16 @@ for(const name of ['Hips','Left upper leg (Left hip)','Right upper leg (Right hi
  const limits=await page.locator('#sliders input').evaluateAll(inputs=>inputs.map(o=>[o.min,o.max]));
  assert.deepStrictEqual(limits,Array(3).fill(['-90','90']));
 }
+for(const side of ['Left','Right']){
+ const label=side+' knee';
+ await page.getByRole('button',{name:side+' lower leg ('+label+')',exact:true}).click();
+ const limits=await page.locator('#sliders input').evaluateAll(inputs=>inputs.map(o=>[o.min,o.max]));
+ assert.deepStrictEqual(limits,[['-45','45'],['-180','180'],['-180','180']]);
+ for(const value of [-100,100,0]){
+  await page.evaluate(args=>window.testPose.editAngle(...args),[label,'X rotation',value]);
+  assert.equal((await state()).values[label][0],Math.sign(value)*45);
+ }
+}
 await page.locator('#ik').check();await page.locator('#drag-axis').selectOption('auto');await page.locator('#markers').check();
 initial=await state();p=await point('Left wrist');r=await dragTo(p,80,-110);
 assert(r.down.drag.parents.includes('Left elbow'));assert(r.active.drag.error<144);assert.notDeepStrictEqual(r.after.values['Left elbow'],initial.values['Left elbow']);console.log('weighted IK angles',r.after.values['Left elbow'],r.after.values['Left shoulder']);

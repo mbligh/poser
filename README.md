@@ -34,7 +34,7 @@ The prototype does not yet automatically separate or re-rig full STL sculptures,
 
 Choose a slot in the right sidebar. **Rigid STL** attaches a file to the suggested joint. Check **Attach to** for the correct side or choose any other joint, especially on imported rigs. Select an equipped item to change its joint, size, position or rotation. Each slot can hold multiple items.
 
-On MakeHuman, select Torso, Legs or Feet for a fitted shirt, trousers or boots. For your own HM08 garment, click **Fitted clothing** and select its .mhclo and matching .obj together. Adjust clearance in life-size model millimetres before scaling to print size. Garments follow the body and pose. Project files embed imported assets. Reopen older projects to assign existing rigid items to slots automatically.
+On MakeHuman, Shirt, Trousers and Boots stay visible together in Equipment. Click to equip an item in its slot. Click a checked item to edit or remove it. For your own HM08 garment, click **Fitted clothing** and select its .mhclo and matching .obj together. Adjust clearance in life-size model millimetres before scaling to print size. Garments follow the body and pose. Project files embed imported assets. Reopen older projects to assign existing rigid items to slots automatically.
 
 Fitting uses the vertex mappings and scale references. Materials, body deletion masks and cloth physics are unsupported. Open garments receive a lining and closed hems. Check for clipping, thin walls and unattached parts in your slicer. Restart the server after updating so it serves clothing.js.
 

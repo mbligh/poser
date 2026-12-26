@@ -22,5 +22,6 @@ select{font:inherit;color:var(--text);background:#28313d;border:1px solid #3b485
 #slots small{color:var(--accent);font-weight:600}
 #anchor{min-width:0;max-width:170px}
 #accessories button{overflow-wrap:anywhere;font-size:13px}
-#cuts button{width:100%;margin-top:6px}
+#cuts{display:flex;gap:4px;margin-top:8px}
+#cuts button{flex:auto;padding:7px 4px;font-size:13px;white-space:nowrap}
 #clothing p,#clothing-hint{margin:7px 0}

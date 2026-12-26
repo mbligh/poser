@@ -18,7 +18,7 @@ The offline build-shapes tool packs selected CC0 MakeHuman vertex offsets and sk
 
 Head, torso, legs, feet, shoulders, back and both hands each accept multiple items. Rigid STL items use an editable joint anchor and local transform. Existing project attachments infer their slot from the joint. Fitted MakeHuman clothing uses the shared skeleton and updates with the shape controls. Save all equipment inside the project and bake it into STL.
 
-The v2 shape pack keeps HM08 helper positions, morphs, nearest skin vertices and tights faces. The browser cuts a starter shirt, trousers and boots from that mesh or reads paired MHCLO and OBJ files. It blends skin weights from mapped vertices, offsets the surface and closes open hems with a lining. Body deletion masks, collision handling and garment simulation remain out of scope for this version.
+The v2 shape pack keeps HM08 helper positions, morphs, nearest skin vertices and tights faces. Shirt, trousers and boots remain visible together for MakeHuman regardless of the active slot. Selecting an equipped garment opens its controls. The browser clips helper faces at each garment boundary, shares interpolated vertices across faces and smooths rim normals in the cutting plane. Imported MHCLO and OBJ pairs retain their own edges. It blends skin weights from mapped vertices, offsets the surface and closes open hems with a lining. Body deletion masks, collision handling and garment simulation remain out of scope for this version.
 
 ## Next iterations
 

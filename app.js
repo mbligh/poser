@@ -633,12 +633,20 @@ function renderAccessories(){
   button.onclick=()=>chooseSlot(s);return button;
  }));
  $('clothing').hidden=!bodyRig;$('clothing-hint').hidden=!!bodyRig;
- const cut={Torso:'Shirt',Legs:'Trousers',Feet:'Boots'}[slot];
  $('cuts').replaceChildren();
- if(bodyRig&&cut){
-  const button=document.createElement('button');button.textContent='+ '+cut;
-  button.disabled=accessories.some(a=>a.source?.cut===cut);
-  button.onclick=()=>addClothing({name:cut,slot,source:{cut},clearance:cut==='Trousers' ? .009 : .019});
+ if(bodyRig)for(const [location,cut] of Object.entries({Torso:'Shirt',Legs:'Trousers',Feet:'Boots'})){
+  const item=accessories.find(a=>a.source?.cut===cut);
+  const button=document.createElement('button');
+  button.dataset.cut=cut;
+  button.textContent=(item?'✓ ':'+ ')+cut;
+  button.title=item?'Edit '+cut:'Equip '+cut;
+  button.classList.toggle('active',!!item);
+  button.onclick=()=>{
+   chooseSlot(location);
+   if(item){
+    activeAccessory=item;renderAccessories();renderAccessory();
+   }else addClothing({name:cut,slot:location,source:{cut},clearance:cut==='Trousers' ? .009 : .019});
+  };
   $('cuts').append(button);
  }
  $('accessories').replaceChildren(...accessories.filter(a=>a.slot===slot).map(a=>{

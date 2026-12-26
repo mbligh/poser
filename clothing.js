@@ -1,25 +1,44 @@
 import * as T from 'three';
 
 const fabric=new T.MeshStandardMaterial({color:0x7396a8,roughness:.9,side:T.DoubleSide});
+// Signed distances in the original HM08 rest pose. Below the armpit the
+// sleeve needs an angled cut, while the shirt body keeps a horizontal hem.
 const cuts={
- Shirt:([x,y])=>y>.032&&y<.595&&(Math.abs(x)<.19||y-Math.abs(x)>.025),
- Trousers:([x,y])=>y<.092&&y>-.67&&Math.abs(x)<.32,
- Boots:([,y])=>y<-.54
+ Shirt:(x,y)=>Math.min(y-.058,.595-y,x>.2 ? y-x-.025 : Infinity),
+ Trousers:(x,y)=>Math.min(.092-y,y+.67),
+ Boots:(x,y)=>-.54-y
 };
+
+function cutPattern(rig,cut,maps,faces){
+ const ids=new Map(),base=rig.base;
+ const distance=i=>cut(Math.abs(base[3*i]),base[3*i+1]);
+ function vertex(key,map){
+  if(!ids.has(key)){ids.set(key,maps.length);maps.push(map);}
+  return ids.get(key);
+ }
+ // Each helper quad meets at most one cutting plane. Reuse crossings on
+ // shared edges so the lining closes only the actual garment openings.
+ for(const face of rig.tights){
+  const polygon=[];
+  let a=face.at(-1),da=distance(a);
+  for(const b of face){
+   const db=distance(b);
+   if(da*db<0){
+    const t=da/(da-db),key=Math.min(a,b)+':'+Math.max(a,b);
+    // Two-point interpolation using the same mapping as imported garments.
+    polygon.push(vertex(key,[a,b,b,1-t,t,0,0,0,0]));
+   }
+   if(db>=0)polygon.push(vertex(b,[b]));
+   a=b;da=db;
+  }
+  if(polygon.length>=3)faces.push(polygon);
+ }
+}
 
 function pattern(rig,source){
  const maps=[],faces=[],scales=[];
  if(Object.hasOwn(cuts,source.cut)){
-  const ids=new Map();
-  for(const face of rig.tights){
-   const center=new T.Vector3();
-   for(const i of face)center.add(new T.Vector3().fromArray(rig.base,i*3));
-   if(!cuts[source.cut](center.divideScalar(face.length).toArray()))continue;
-   faces.push(face.map(i=>{
-    if(!ids.has(i)){ids.set(i,maps.length);maps.push([i]);}
-    return ids.get(i);
-   }));
-  }
+  cutPattern(rig,cuts[source.cut],maps,faces);
  }else{
   let reading=false,count=0;
   const valid=i=>Number.isInteger(i)&&i>=0&&i<rig.count;
@@ -49,6 +68,28 @@ function pattern(rig,source){
  }
  if(!faces.length||faces.some(f=>f.length<3||f.some(i=>!Number.isInteger(i)||i<0||i>=maps.length)))throw Error('Invalid clothing faces.');
  return {maps,faces,scales};
+}
+
+// Average adjacent rim normals so narrow clipped faces don't kink the
+// lining. Keep both sides of the rim on the same cutting plane.
+function smoothRims(g,edges,cut,maps,base){
+ const {normal}=g.attributes,raw=normal.clone();
+ const adjacent=new Map();
+ for(const [a,b] of edges.values()){
+  if(!adjacent.has(a))adjacent.set(a,[]);
+  if(!adjacent.has(b))adjacent.set(b,[]);
+  adjacent.get(a).push(b);adjacent.get(b).push(a);
+ }
+ const v=new T.Vector3(),neighbor=new T.Vector3(),axis=new T.Vector3();
+ for(const [i,others] of adjacent){
+  v.fromBufferAttribute(raw,i).multiplyScalar(2);
+  for(const j of others)v.add(neighbor.fromBufferAttribute(raw,j));
+  const x=base[3*maps[i][0]];
+  const sleeve=cut==='Shirt'&&Math.abs(x)>.2;
+  axis.set(sleeve ? -Math.sign(x) : 0,1,0).normalize();
+  v.projectOnPlane(axis).normalize();
+  normal.setXYZ(i,v.x,v.y,v.z);
+ }
 }
 
 // Borrow the strongest four influences from each mapped triangle. Helper
@@ -104,6 +145,7 @@ export function garment(rig,source){
    }
   });
   g.setIndex(outside);g.computeVertexNormals();
+  if(Object.hasOwn(cuts,source.cut))smoothRims(g,edges,source.cut,maps,rig.base);
   for(let i=0;i<n;i++)for(let k=0;k<3;k++){
    const x=pos.getComponent(i,k),normal=g.attributes.normal.getComponent(i,k);
    pos.setComponent(i,k,x+normal*clearance);

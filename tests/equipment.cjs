@@ -6,6 +6,18 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   const page=await browser.newPage({viewport:{width:1280,height:850}});
   const errors=[];
   page.on('pageerror',e=>{errors.push(e.message);console.error(e);});
+  await page.route('**/app.js',async route=>{
+   const response=await route.fetch();
+   await route.fulfill({response,body:await response.text()+`
+    window.rims=()=>accessories.filter(a=>a.source?.cut).map(a=>{
+     const g=a.mesh.geometry,p=g.attributes.position,n=p.count/2,ids=new Set();
+     for(let i=0;i<g.index.count;i+=3){
+      const tri=Array.from(g.index.array.subarray(i,i+3));
+      if(tri.some(j=>j<n)&&tri.some(j=>j>=n))tri.forEach(j=>ids.add(j));
+     }
+     return [a.name,[...ids].map(i=>[p.getX(i),p.getY(i)])];
+    });`});
+  });
   await page.goto(process.env.POSER_URL||'http://127.0.0.1:9789');
   page.setDefaultTimeout(12000);
   const slot=name=>page.click('[data-slot="'+name+'"]');
@@ -23,9 +35,28 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await page.waitForSelector('#clothing');
   await page.uncheck('#repair');await page.uncheck('#base');
   const bare=await download('#export');
-  for(const name of ['Torso','Legs','Feet']){
-   await slot(name);await page.click('#cuts button');
+  await slot('Head');
+  for(const [cut,name] of [['Trousers','Legs'],['Shirt','Torso'],['Boots','Feet']]){
+   assert.equal(await page.locator('#cuts button:visible').count(),3);
+   await page.click('[data-cut="'+cut+'"]');
+   assert.equal(await page.getAttribute('#slots .active','data-slot'),name);
   }
+  const rims=await page.evaluate(()=>window.rims());
+  assert.equal(rims.length,3);
+  for(const [cut,points] of rims){
+   const seen=new Set();
+   for(const [x,y] of points){
+    const plane=cut==='Boots' ? -.54 : cut==='Trousers' ? (y<0 ? -.67 : .092) :
+     y<.15 ? .058 : y>.5 ? .595 : Math.abs(x)+.025;
+    assert(Math.abs(y-plane)<1e-6,cut+' rim at '+[x,y]);
+    seen.add(y<-.6?Math.sign(x)+' cuff':cut==='Shirt'&&y>.15&&y<.5?Math.sign(x)+' sleeve':String(plane));
+   }
+   assert.equal(seen.size,{Trousers:3,Shirt:4,Boots:1}[cut]);
+  }
+  await slot('Right hand');
+  await page.click('[data-cut="Trousers"]');
+  assert.equal(await page.textContent('#item-count'),'3 equipped');
+  assert.equal(await page.getAttribute('#slots .active','data-slot'),'Legs');
   await page.uncheck('#markers');
   if(process.env.SCREENSHOT)await page.screenshot({path:process.env.SCREENSHOT});
   const dressed=await download('#export');

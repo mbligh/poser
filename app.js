@@ -1,6 +1,7 @@
 import { catalog, itemsFor, restFrames, buildItem } from './equipment.js?v=20261226-grip';
 import { loadDetails, detailOffsets } from './detail-shapes.js';
-import { garment } from './clothing.js?v=20261226-slim';
+import { garment } from './clothing.js?v=20261226-detail';
+import { smoothBody, detailedGarment, foldSettings, hasFolds } from './surface-detail.js';
 import * as T from 'three';
 import { Male, Female, Child, getStage } from 'mannequin';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -44,16 +45,17 @@ for(const [side,label] of [['L','Left'],['R','Right']]){
 const cesiumNames={Skeleton_torso_joint_1:'Hips',Skeleton_torso_joint_2:'Spine',torso_joint_3:'Chest',Skeleton_neck_joint_1:'Neck',Skeleton_neck_joint_2:'Head',
  Skeleton_arm_joint_R:'Right shoulder',Skeleton_arm_joint_R__2_:'Right elbow',Skeleton_arm_joint_R__3_:'Right wrist',Skeleton_arm_joint_L__4_:'Left shoulder',Skeleton_arm_joint_L__3_:'Left elbow',Skeleton_arm_joint_L__2_:'Left wrist',
  leg_joint_R_1:'Right hip',leg_joint_R_2:'Right knee',leg_joint_R_3:'Right ankle',leg_joint_R_5:'Right foot',leg_joint_L_1:'Left hip',leg_joint_L_2:'Left knee',leg_joint_L_3:'Left ankle',leg_joint_L_5:'Left foot'};
-let drag=null;
+let drag=null,detailPreview=null;
 let model,kind='makehuman',joints=[],selected=null,accessories=[],activeAccessory=null,glbData=null,busy=false,loading=false;
 const rad=T.MathUtils.degToRad, v=new T.Vector3();
 const msg=x=>$('status').textContent=x;
 function disposable(o){o.traverse(n=>{if(n.isMesh)n.geometry.dispose()});}
 function bound(){root.updateMatrixWorld(true);return new T.Box3().setFromObject(root,true);}
 function num(id){const e=$(id);return Math.max(Number(e.min),Math.min(Number(e.max),Number(e.value)||Number(e.min)));}
-function printSettings(){return {height:num('height'),diameter:num('diameter'),thickness:num('thickness'),base:$('base').checked,repair:$('repair').checked,voxel:num('voxel')};}
+function printSettings(){return {height:num('height'),diameter:num('diameter'),thickness:num('thickness'),base:$('base').checked,repair:$('repair').checked,voxel:num('voxel'),quality:Number($('quality').value)};}
 function align(){
  if(!model)return;
+ clearDetailPreview();
  const s=printSettings(),k=1.7/s.height;
  if(bodyRig)$('standing-height').textContent='Standing height without base: '+(s.height*bodyRig.heightRatio).toFixed(1)+' mm';
  base.visible=s.base;base.scale.set(s.diameter*k/2,s.thickness*k,s.diameter*k/2);base.position.y=s.thickness*k/2;
@@ -118,7 +120,7 @@ function setupSegment(j){
  j.handleLocal=j.target.worldToLocal(end?pivot.clone().lerp(end,.5):pivot);
 }
 function updateHandles(){
- handles.visible=$('markers').checked;
+ handles.visible=$('markers').checked&&!detailPreview;
  for(const p of handles.children){p.position.copy(segmentPoint(p.userData.joint));p.material=p.userData.joint===selected?activeMat:handleMat;p.visible=p.userData.joint===selected||(!p.userData.joint.id.endsWith('fingers')&&(kind!=='makehuman'||!p.userData.joint.id.startsWith('finger')));}
 }
 function slider(container,label,value,min,max,step,fn){
@@ -635,7 +637,7 @@ function finishDrag(e){
  if(d.moved){align();renderSliders();msg('Pose updated');}
 }
 canvas.addEventListener('pointerdown',e=>{
- if(loading||!model||drag||![0,1,2].includes(e.button)||e.altKey)return;
+ if(loading||!model||detailPreview||drag||![0,1,2].includes(e.button)||e.altKey)return;
  const grab=pickGrab(e);if(!grab)return;
  e.preventDefault();e.stopImmediatePropagation();orbit.enabled=false;
  select(grab.joint);
@@ -897,7 +899,7 @@ function renderAccessories(){
   return x;
  }));
 }
-function addClothing({name,slot:location,source,clearance=.012,thickness}){
+function addClothing({name,slot:location,source,clearance=.012,thickness,folds}){
  if(!bodyRig||!Object.hasOwn(slots,location))throw Error('Fitted clothing requires MakeHuman and a valid slot.');
  const mesh=garment(bodyRig,source);
  const spec=Object.values(catalog).find(d=>d.cut&&d.cut===source.cut);
@@ -909,6 +911,7 @@ function addClothing({name,slot:location,source,clearance=.012,thickness}){
  mesh.userData.fit(clearance,thickness);
  bodyRig.mesh.add(mesh);
  slot=location;activeAccessory={name,slot,source,clearance,thickness,mesh};
+ if(hasFolds(source.cut))activeAccessory.folds=foldSettings(folds);
  accessories.push(activeAccessory);renderAccessories();renderAccessory();align();
 }
 $('clothes-file').onchange=async e=>{
@@ -942,6 +945,13 @@ function renderAccessory(){
  if(a.source){
   slider(box,'Clearance (model mm)',a.clearance*1000,0,60,1,val=>{a.clearance=val/1000;a.mesh.userData.fit(a.clearance,a.thickness);align();});
   slider(box,'Thickness (model mm)',a.thickness*1000,2,60,1,val=>{a.thickness=val/1000;a.mesh.userData.fit(a.clearance,a.thickness);align();});
+  if(a.folds){
+   const controls=document.createElement('details');controls.open=true;
+   const title=document.createElement('summary');title.textContent='Fabric detail';controls.append(title);box.append(controls);
+   for(const [key,label,min,max,step] of [['depth','Fold depth (model mm)',0,40,1],['size','Fold size (%)',40,200,5],['density','Fold density',1,8,.5],['texture','Fabric texture (model mm)',0,10,.5],['stiffness','Fabric stiffness (%)',0,100,5]])
+    slider(controls,label,a.folds[key],min,max,step,value=>{a.folds[key]=value;align();});
+   const hint=document.createElement('p');hint.className='muted';hint.textContent='Visible in Smooth or Fine detail preview and STL export.';controls.append(hint);
+  }
  }else{
  slider(box,'Size',a.factor,.1,5,.05,val=>{a.factor=val;updateAccessory(a);align();});
  const hint=document.createElement('p');hint.className='muted';hint.textContent='Figure axes: X left/right, Y up/down, Z forward/back. Dimension and rotation adjustments return to 1 or 0 on release.';box.append(hint);
@@ -985,23 +995,75 @@ async function loadProject(file){
  if(p.mannequinPosture&&joints[0]?.mannequin){model.posture=p.mannequinPosture;joints.forEach(j=>{if(!constrainMannequinAngles(j))resetJoint(j);syncJoint(j);});}else for(const j of joints){const values=p.pose?.[j.id];if(Array.isArray(values)&&values.length===j.axes.length&&values.every(Number.isFinite)){j.values=values.map((value,i)=>angleLimit(j,i,value));apply(j);}}
  for(const id of ['height','diameter','thickness','voxel'])if(Number.isFinite(p.print?.[id]))$(id).value=p.print[id];
  for(const id of ['base','repair'])if(typeof p.print?.[id]==='boolean')$(id).checked=p.print[id];
+ $('quality').value=[0,1,2].includes(p.print?.quality)?String(p.print.quality):'1';
  for(const a of p.accessories||[]){if(a.catalog){addCatalog(a.catalog,a.slot,a);continue;}if(a.source){addClothing(a);continue;}const j=joints.find(j=>j.id===a.joint);if(j){const {data,name,...transform}=a;addAccessory(unb64(data),name,j,transform);}}
  for(const a of accessories)if(a.catalog&&catalog[a.catalog]?.hands)migrateGrip(a);
  align();frame();renderSliders();msg('Project loaded');
 }
+function clearDetailPreview(){
+ if(!detailPreview)return;
+ scene.remove(detailPreview);disposable(detailPreview);detailPreview=null;
+ root.visible=true;handles.visible=$('markers').checked;
+ $('preview-detail').textContent='Preview detail';$('preview-detail').setAttribute('aria-pressed','false');
+}
+// Bake a snapshot in life-size world coordinates. Both the preview and
+// STL share this path, and only the body and fitted garments are subdivided;
+// imported rigid equipment retains its original hard surfaces.
+function bakePose(level){
+ const group=new T.Group(),pose=Object.fromEntries(joints.map(j=>[j.id,j.values]));
+ const sourceBottom=bound().min.y;
+ try{
+  root.traverseVisible(o=>{
+   if(!o.isMesh)return;
+   const count=o.geometry.attributes.position.count,points=new Float32Array(count*3);
+   for(let i=0;i<count;i++){o.getVertexPosition(i,v);v.applyMatrix4(o.matrixWorld).toArray(points,i*3);}
+   const a=accessories.find(a=>a.mesh===o&&a.source);let g;
+   if(level&&o===bodyRig?.mesh)g=smoothBody(o,points,level);
+   else if(level&&a&&o.userData.detailSurface)g=detailedGarment(o,points,level,a.source.cut,a.folds,pose,o.getWorldScale(new T.Vector3()).x);
+   else{
+    g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(points,3));
+    if(o.geometry.index)g.setIndex(o.geometry.index.clone());g.computeVertexNormals();
+   }
+   group.add(new T.Mesh(g,o.material));
+  });
+  // Subdivision can lift the soles slightly. Retain the original figure /
+  // base contact by translating the complete refined snapshot together.
+  if(level&&group.children.length){
+   const bottom=new T.Box3().setFromObject(group,true).min.y;
+   if(Number.isFinite(bottom))for(const o of group.children)o.geometry.translate(0,sourceBottom-bottom,0);
+  }
+  return group;
+ }catch(e){disposable(group);throw e;}
+}
+function previewDetail(){
+ if(loading||busy||!model)return;
+ if(detailPreview){clearDetailPreview();msg('Editing pose');return;}
+ const level=Number($('quality').value);
+ if(!level){msg('Choose Smooth or Fine detail first');return;}
+ finishDrag();
+ msg('Building detail preview…');
+ try{
+  detailPreview=bakePose(level);scene.add(detailPreview);root.visible=false;handles.visible=false;
+  $('preview-detail').textContent='Edit pose';$('preview-detail').setAttribute('aria-pressed','true');
+  msg('Detail preview · orbit to inspect, or edit pose');
+ }catch(e){console.error(e);msg('Preview failed: '+e.message);}
+}
 async function exportModel(){
  if(busy||!model||loading)return;busy=true;$('export').disabled=true;msg('Baking posed mesh…');
+ let group;
  try{
-  align();const s=printSettings(),group=new T.Group(),convert=new T.Matrix4().makeRotationX(Math.PI/2),scale=new T.Matrix4().makeScale(s.height/1.7,s.height/1.7,s.height/1.7);convert.premultiply(scale);
-  const bake=o=>{if(!o.isMesh||!o.visible)return;const g=o.geometry.clone(),positions=g.attributes.position;for(let i=0;i<positions.count;i++){o.getVertexPosition(i,v);v.applyMatrix4(o.matrixWorld).applyMatrix4(convert);positions.setXYZ(i,v.x,v.y,v.z);}positions.needsUpdate=true;group.add(new T.Mesh(g));};
-  root.traverseVisible(bake);if(s.base)bake(base);const raw=new STLExporter().parse(group,{binary:true});disposable(group);
+  align();const s=printSettings(),convert=new T.Matrix4().makeRotationX(Math.PI/2),scale=new T.Matrix4().makeScale(s.height/1.7,s.height/1.7,s.height/1.7);convert.premultiply(scale);
+  group=bakePose(s.quality);
+  if(s.base){const g=base.geometry.clone();g.applyMatrix4(base.matrixWorld);group.add(new T.Mesh(g));}
+  for(const o of group.children)o.geometry.applyMatrix4(convert);
+  const raw=new STLExporter().parse(group,{binary:true});disposable(group);group=null;
   let result=raw;if(s.repair){msg('Blender is repairing mesh…');const response=await fetch('/repair?voxel='+s.voxel,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:raw});if(!response.ok)throw Error(await response.text());result=await response.arrayBuffer();}
   download(result,'poser-'+kind+'-'+s.height+'mm.stl','model/stl');msg('STL exported');
- }catch(e){msg('Export failed: '+e.message);console.error(e);}finally{busy=false;$('export').disabled=false;}
+ }catch(e){msg('Export failed: '+e.message);console.error(e);}finally{if(group)disposable(group);busy=false;$('export').disabled=false;}
 }
 document.querySelectorAll('[data-model]').forEach(b=>b.onclick=()=>changeModel(b.dataset.model).catch(()=>{}));
 document.querySelectorAll('[data-pose]').forEach(b=>b.onclick=()=>preset(b.dataset.pose));
-$('frame').onclick=frame;$('markers').onchange=updateHandles;$('reset-joint').onclick=()=>{if(selected){resetJoint(selected);align();renderSliders();}};
+$('frame').onclick=frame;$('preview-detail').onclick=previewDetail;$('quality').onchange=()=>{clearDetailPreview();msg('Detail quality updated');};$('markers').onchange=updateHandles;$('reset-joint').onclick=()=>{if(selected){resetJoint(selected);align();renderSliders();}};
 for(const id of ['height','diameter','thickness','base'])$(id).onchange=align;
 $('import-glb').onclick=()=>$('glb-file').click();$('import-stl').onclick=()=>{if(selected)$('stl-file').click();else msg('Choose a joint first');};
 $('load').onclick=()=>$('project-file').click();$('save').onclick=saveProject;$('export').onclick=exportModel;

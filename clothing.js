@@ -169,6 +169,16 @@ export function garment(rig,source){
  const material=source.cut==='Breastplate'?metal:source.cut==='Leather armour'?leather:source.cut==='Cloak'?cloak:fabric;
  const mesh=new T.SkinnedMesh(g,material);
  mesh.normalizeSkinWeights();mesh.bind(body.skeleton,body.bindMatrix);mesh.frustumCulled=false;
+ // Keep the outside topology and neutral anatomical sample coordinates for
+ // the high-detail bake. Subdividing the matching liner with the same
+ // stencils preserves its thickness and lets folds displace both surfaces.
+ const reference=new Float32Array(n*3);
+ maps.forEach((m,i)=>{for(let axis=0;axis<3;axis++){
+  let value=rig.base[m[0]*3+axis];
+  if(m.length===9)value=value*m[3]+rig.base[m[1]*3+axis]*m[4]+rig.base[m[2]*3+axis]*m[5]+.1*m[6+axis];
+  reference[i*3+axis]=value;
+ }});
+ mesh.userData.detailSurface={n,triangles,shell,reference};
  mesh.userData.fit=(clearance,thickness=.022)=>{
   const xyz=rig.points,scale=[.1,.1,.1];
   scales.forEach(([a,b,d],axis)=>scale[axis]=Math.abs(xyz[3*a+axis]-xyz[3*b+axis])/d);

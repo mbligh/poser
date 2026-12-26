@@ -18,6 +18,14 @@
 <button data-model="makehuman">MakeHuman · anatomical</button>
 </div>
 <button id="import-glb" class="wide">+ Import rigged GLB</button>
+<details id="appearance" hidden open>
+<summary>Appearance</summary>
+<label>Skin <select id="skin-select"><option value="">Clay (untextured)</option></select></label>
+<div id="skin-preview" hidden><img id="skin-thumb" alt=""><span id="skin-credit"></span></div>
+<label class="toggle"><input type="checkbox" id="clay-view"> Clay view</label>
+<label>Eye colour <input type="color" id="eye-color" value="#796047"></label>
+<label>Hair colour <input type="color" id="hair-color" value="#594536"></label>
+</details>
 <details id="shape" hidden open>
 <summary>Body shape</summary>
 <label>Preset <select id="shape-preset"></select></label>
@@ -83,5 +91,5 @@
 <p id="equipment-save-error" role="alert" class="danger"></p><div class="library-actions"><button id="cancel-equipment" type="button">Cancel</button><button class="primary" id="confirm-equipment" type="submit">Save</button></div>
 </form>
 </dialog>
-<script type="module" src="app.js?v=20261226-mirror"></script>
+<script type="module" src="app.js?v=20261226-skins"></script>
 </body></html>

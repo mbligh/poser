@@ -1,3 +1,4 @@
+import { loadSkins, addSkinUV, smoothSkinNormals, skinMaterial, eyeMaterial, releaseSkin } from './appearance.js';
 import { catalog, itemsFor, restFrames, buildItem, oppositeBone, mirrorFrame, reflectGeometry, mirrorAttachment, mirrorGrip } from './equipment.js?v=20261226-mirror';
 import { loadDetails, detailOffsets } from './detail-shapes.js';
 import { garment } from './clothing.js?v=20261226-assets';
@@ -81,7 +82,7 @@ function partName(j){
 }
 function select(j){
  selected=j;if(j)chooseSlot(slotFor(j),j);renderJoints();renderSliders();syncAxisOptions();
- if(model)model.traverseVisible(o=>{if(o.isMesh&&!o.isSkinnedMesh&&!o.userData.catalog)o.material=jointAncestor(o)===j?selectedClay:clay;});
+ if(model)model.traverseVisible(o=>{if(o.isMesh&&!o.isSkinnedMesh&&!o.userData.catalog&&!o.userData.equipmentColor)o.material=jointAncestor(o)===j?selectedClay:clay;});
  updateHandles();
 }
 function renderJoints(){
@@ -205,9 +206,9 @@ async function loadShapeRig(scene){
  const {count,bones,targets,skin,nearest,tights}=JSON.parse(new TextDecoder().decode(new Uint8Array(shapePack,4,offset)));
  const keys=new Int32Array(shapePack,4+offset,count*3),lookup=new Map();
  for(const i of skin)lookup.set(keys.subarray(i*3,i*3+3).join(','),i);
- const pos=mesh.geometry.attributes.position,original=pos.array.slice();
+ const pos=mesh.geometry.attributes.position;
  const key=p=>p.toArray().map(x=>Math.round(x*100000)).join(',');
- const indices=Array.from({length:pos.count},(_,i)=>lookup.get(key(new T.Vector3().fromBufferAttribute(pos,i))));
+ let indices=Array.from({length:pos.count},(_,i)=>lookup.get(key(new T.Vector3().fromBufferAttribute(pos,i))));
  const pivots=mesh.skeleton.bones.map(bone=>({
   bone,index:bones.indexOf(bone.userData.name||bone.name),
   position:bone.position.clone(),rotation:bone.quaternion.clone(),
@@ -215,6 +216,9 @@ async function loadShapeRig(scene){
   inverseParent:new T.Matrix3().setFromMatrix4(bone.parent.matrixWorld.clone().invert())
  }));
  if(indices.includes(undefined)||pivots.some(p=>p.index<0))throw Error('Shape pack does not match MakeHuman rig.');
+ let skinSupported=false;
+ try{indices=await addSkinUV(mesh,indices);skinSupported=true;}catch(e){console.warn(e.message);}
+ const original=mesh.geometry.attributes.position.array.slice();
  const length=(count+bones.length)*3;
  const deltas=Object.fromEntries(targets.map((name,i)=>[name,
   new Int16Array(shapePack,4+offset+keys.byteLength+i*length*2,length)]));
@@ -223,7 +227,7 @@ async function loadShapeRig(scene){
  detailPack ||= await loadDetails(count,bones.length);
  const base=Float32Array.from(keys,x=>x/100000),skinIndex=[];
  indices.forEach((id,i)=>skinIndex[id]=i);
- const rig={mesh,details:detailPack,detailValues:{},base,points:base.slice(),skinIndex,nearest,tights,original,indices,pivots,deltas,count,baseHeight,heightRatio:1,values:[...bodyPresets.Human]};
+ const rig={mesh,skinSupported,appearance:{skin:'',clay:false,eye:'#796047',hair:'#594536'},details:detailPack,detailValues:{},base,points:base.slice(),skinIndex,nearest,tights,original,indices,pivots,deltas,count,baseHeight,heightRatio:1,values:[...bodyPresets.Human]};
  restFrames(rig);return rig;
 }
 
@@ -264,7 +268,7 @@ function shapeBody(values){
   deform(point.fromArray(original,i*3),indices[i]);
   pos.setXYZ(i,point.x,point.y,point.z);
  }
- pos.needsUpdate=true;g.computeVertexNormals();g.computeBoundingBox();g.computeBoundingSphere();
+ pos.needsUpdate=true;smoothSkinNormals(g);g.computeBoundingBox();g.computeBoundingSphere();
  for(let i=0;i<count;i++)deform(point.fromArray(bodyRig.base,i*3),i).toArray(bodyRig.points,i*3);
  for(const a of accessories)if(a.source)a.mesh.userData.fit(a.clearance,a.thickness);
  bodyRig.heightRatio=g.boundingBox.getSize(point).y/bodyRig.baseHeight;
@@ -347,6 +351,58 @@ function renderShape(){
  advanced.append(reset);
 }
 
+const validColor=x=>typeof x==='string'&&/^#[0-9a-f]{6}$/i.test(x);
+let skinCatalog=[],skinRequest=0;
+function applyAppearance(){
+ if(!bodyRig)return;
+ clearDetailPreview();
+ bodyRig.mesh.material=!bodyRig.appearance.clay&&bodyRig.skinMaterials?bodyRig.skinMaterials:clay;
+}
+async function renderAppearance(){
+ const panel=$('appearance'),rig=bodyRig;panel.hidden=!rig?.skinSupported;
+ if(panel.hidden)return;
+ try{skinCatalog=await loadSkins();}catch(e){panel.hidden=true;console.warn(e.message);return;}
+ if(rig!==bodyRig)return;
+ const a=rig.appearance,menu=$('skin-select');
+ menu.replaceChildren(new Option('Clay (untextured)',''));
+ for(const name of new Set(skinCatalog.map(s=>s.pack))){
+  const group=document.createElement('optgroup');group.label=name;
+  for(const spec of skinCatalog.filter(s=>s.pack===name))group.append(new Option(spec.name,spec.id));
+  menu.append(group);
+ }
+ menu.value=a.skin;$('clay-view').checked=a.clay;$('eye-color').value=a.eye;$('hair-color').value=a.hair;
+ skinThumbnail(a.skin);
+}
+function skinThumbnail(id){
+ const spec=skinCatalog.find(s=>s.id===id);
+ $('skin-preview').hidden=!spec;$('skin-select').title=spec?.name||'Clay (untextured)';
+ if(spec){$('skin-thumb').src=spec.thumbnail;$('skin-thumb').alt=spec.name;$('skin-credit').textContent=spec.author+' · '+spec.license;}
+}
+async function chooseSkin(id){
+ const rig=bodyRig,request=++skinRequest,spec=skinCatalog.find(s=>s.id===id);
+ if(!rig?.skinSupported)return;
+ let materials;
+ try{
+  if(spec){msg('Loading '+spec.name+'…');materials=[await skinMaterial(spec),eyeMaterial(rig.appearance.eye)];}
+  if(rig!==bodyRig||request!==skinRequest){releaseSkin(materials);return;}
+  clearDetailPreview();releaseSkin(rig.skinMaterials);rig.skinMaterials=materials;
+  rig.appearance.skin=spec?.id||'';applyAppearance();$('skin-select').value=rig.appearance.skin;skinThumbnail(rig.appearance.skin);
+  msg(spec?'Skin: '+spec.name:'Clay view');
+ }catch(e){releaseSkin(materials);if(rig===bodyRig&&request===skinRequest){$('skin-select').value=rig.appearance.skin;msg(e.message);}console.error(e);}
+}
+$('skin-select').onchange=()=>chooseSkin($('skin-select').value);
+$('clay-view').onchange=()=>{if(bodyRig){bodyRig.appearance.clay=$('clay-view').checked;applyAppearance();}};
+$('eye-color').onchange=()=>{
+ if(!bodyRig)return;const color=$('eye-color').value;bodyRig.appearance.eye=color;
+ if(bodyRig.skinMaterials){const m=bodyRig.skinMaterials[1];m.map.dispose();m.dispose();bodyRig.skinMaterials[1]=eyeMaterial(color);}
+ applyAppearance();
+};
+$('hair-color').onchange=()=>{
+ if(!bodyRig)return;const color=$('hair-color').value;bodyRig.appearance.hair=color;
+ for(const a of accessories.filter(a=>catalog[a.source?.asset]?.hair))setEquipmentColor(a,parseInt(color.slice(1),16));
+ align();
+};
+
 async function changeModel(type,data=null){
  if(loading)return;finishDrag();loading=true;msg('Loading character…');
  const controls=[$('load'),$('import-glb'),$('frame'),...document.querySelectorAll('[data-model]')];
@@ -360,14 +416,14 @@ async function changeModel(type,data=null){
    if(!count)throw Error('This GLB has no skeleton. Import a rigged GLB or attach an STL component.');
   }else next=new ({male:Male,female:Female,child:Child}[type])();
   const rig=type==='makehuman'?await loadShapeRig(next):null;
-  if(model){root.remove(model);disposable(model);}
+  if(model){clearDetailPreview();releaseSkin(bodyRig?.skinMaterials);root.remove(model);disposable(model);}
   root.clear();model=next;kind=type;glbData=data;accessories=[];selected=null;
   root.add(model);model.traverse(o=>{if(o.isMesh){o.material=clay;o.frustumCulled=false;}});
   root.position.set(0,0,0);model.updateMatrixWorld(true);
   const bounds=new T.Box3().setFromObject(model,true),sz=bounds.getSize(new T.Vector3()),center=bounds.getCenter(new T.Vector3());
   if(!Number.isFinite(sz.y)||sz.y<=0)throw Error('Invalid character dimensions.');
   const scale=1.7/sz.y;model.scale.multiplyScalar(scale);model.position.sub(center.multiplyScalar(scale));
-  bodyRig=rig;setupJoints();renderShape();align();frame();
+  bodyRig=rig;setupJoints();renderShape();await renderAppearance();align();frame();
   $('figure-name').textContent=names[kind];document.querySelectorAll('[data-model]').forEach(b=>b.classList.toggle('active',b.dataset.model===kind));
   syncPoseButtons();
   renderAccessories();msg(joints.length+' pose controls');
@@ -682,7 +738,7 @@ function addAccessory(data,name,j,transform=null){
   Object.assign(a,transform,{mesh,data,slot:Object.hasOwn(slots,transform.slot)?transform.slot:slotFor(j)});
   slot=a.slot;$('anchor').value=j.id;
  }
- a.dimensions=validDimensions(a.dimensions);initAccessoryRotation(a);accessories.push(a);activeAccessory=a;updateAccessory(a);renderAccessories();renderAccessory();align();
+ if(Number.isInteger(a.color))setEquipmentColor(a,a.color);a.dimensions=validDimensions(a.dimensions);initAccessoryRotation(a);accessories.push(a);activeAccessory=a;updateAccessory(a);renderAccessories();renderAccessory();align();
 }
 function largeOrOne(x){return x||1;}
 // Quaternions store the accumulated rigid item orientation. Keep an Euler
@@ -843,7 +899,7 @@ function addCatalog(id,location=slot,transform=null){
  const mesh=new T.Mesh(new T.BufferGeometry(),catalogMaterials.get(id));mesh.userData.catalog=id;j.target.add(mesh);
  const a={name:spec.name,catalog:id,slot:location,joint:j.id,mesh,scale:1,position:[0,0,0],rotation:[0,0,0],factor:1};
  if(transform)Object.assign(a,transform,{mesh,catalog:id,joint:j.id,slot:location});
- a.dimensions=validDimensions(a.dimensions);initAccessoryRotation(a);
+ if(Number.isInteger(a.color))setEquipmentColor(a,a.color);a.dimensions=validDimensions(a.dimensions);initAccessoryRotation(a);
  refitItem(a);
  if(spec.hands&&!transform)gripHand(a);
  accessories.push(a);slot=location;activeAccessory=a;$('anchor').value=j.id;
@@ -927,6 +983,7 @@ function addClothing({name,slot:location,source,clearance=.012,thickness,folds})
  }
  bodyRig.mesh.add(mesh);
  slot=location;activeAccessory={name,slot,source,clearance,thickness,mesh};
+ if(spec?.hair){bodyRig.appearance.hair="#"+mesh.material.color.getHexString();$("hair-color").value=bodyRig.appearance.hair;}
  if(hasFolds(source.cut))activeAccessory.folds=foldSettings(folds);
  accessories.push(activeAccessory);renderAccessories();renderAccessory();align();
 }
@@ -959,7 +1016,7 @@ $('equip-catalog').onclick=async()=>{
    fittedAssetCache.set(id,await new Response(stream).json());
   }
   if(rig!==bodyRig)return;
-  addClothing({name:spec.name,slot:location,source:{...fittedAssetCache.get(id),asset:id,color:spec.color},clearance:spec.clearance,thickness:spec.thickness});
+  addClothing({name:spec.name,slot:location,source:{...fittedAssetCache.get(id),asset:id,color:spec.hair?parseInt(rig.appearance.hair.slice(1),16):spec.color},clearance:spec.clearance,thickness:spec.thickness});
   msg('Equipped '+spec.name);
  }catch(err){msg(err.message);console.error(err);}finally{button.disabled=false;}
 };
@@ -972,8 +1029,18 @@ $('anchor').onchange=()=>{
  a.joint=j.id;j.target.add(a.mesh);
  if(a.catalog)refitItem(a);else updateAccessory(a);renderAccessories();renderAccessory();align();
 };
+function setEquipmentColor(a,color){
+ if(!Number.isInteger(color)||color<0||color>0xffffff)return;
+ if(!a.mesh.userData.equipmentColor){a.mesh.material=a.mesh.material.clone();a.mesh.userData.equipmentColor=true;}
+ a.mesh.material.color.setHex(color);
+ if(a.source){a.source={...a.source,color};}else a.color=color;
+}
 function renderAccessory(){
  const box=$('accessory-edit');box.replaceChildren();const a=activeAccessory;if(!a)return;
+ const colorLabel=document.createElement('label'),colorInput=document.createElement('input');
+ colorLabel.textContent='Colour';colorInput.type='color';colorInput.value='#'+a.mesh.material.color.getHexString();
+ colorInput.onchange=()=>{setEquipmentColor(a,parseInt(colorInput.value.slice(1),16));if(bodyRig&&catalog[a.source?.asset]?.hair){bodyRig.appearance.hair=colorInput.value;$('hair-color').value=colorInput.value;}align();};
+ colorLabel.append(colorInput);box.append(colorLabel);
  if(a.source){
   slider(box,'Clearance (model mm)',a.clearance*1000,0,60,1,val=>{a.clearance=val/1000;a.mesh.userData.fit(a.clearance,a.thickness);align();});
   slider(box,'Thickness (model mm)',a.thickness*1000,2,60,1,val=>{a.thickness=val/1000;a.mesh.userData.fit(a.clearance,a.thickness);align();});
@@ -1087,7 +1154,7 @@ function openEquipmentSave(a){
  $('equipment-save-error').textContent='';dialog.showModal();$('equipment-name').select();
 }
 function equipmentRecord(a,name,withGrip){
- const item={name,slot:a.slot};
+ const item={name,slot:a.slot};if(Number.isInteger(a.color))item.color=a.color;
  if(a.source)Object.assign(item,{source:a.source,clearance:a.clearance,thickness:a.thickness,folds:a.folds});
  else{
   const j=joints.find(j=>j.id===a.joint);
@@ -1129,7 +1196,7 @@ function equipEquipmentRecord(record){
  else{
   const j=joints.find(j=>j.id===a.joint);if(!j)throw Error('Attachment joint is unavailable.');
   // Imported items have a fixed physical size at the normalized figure scale.
-  const transform=Object.fromEntries(['name','slot','joint','scale','factor','position','rotation','rotationQuat','dimensions','figureStretch','mirrored'].filter(k=>Object.hasOwn(a,k)).map(k=>[k,a[k]]));
+  const transform=Object.fromEntries(['name','slot','joint','scale','factor','position','rotation','rotationQuat','dimensions','figureStretch','mirrored','color'].filter(k=>Object.hasOwn(a,k)).map(k=>[k,a[k]]));
   if(a.catalog)addCatalog(a.catalog,a.slot,transform);
   else{
    transform.scale=a.scale*a.boneScale/j.target.getWorldScale(new T.Vector3()).x;
@@ -1190,7 +1257,7 @@ $('library-file').onchange=async e=>{
 };
 function download(data,name,type){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([data],{type}));a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
 function saveProject(){
- if(!model||loading)return;joints.forEach(syncJoint);const project={version:1,kind,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
+ if(!model||loading)return;joints.forEach(syncJoint);const project={version:1,kind,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,appearance:bodyRig?bodyRig.appearance:undefined,mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
  download(JSON.stringify(project),'poser-project.json','application/json');
 }
 async function loadProject(file){
@@ -1206,6 +1273,13 @@ async function loadProject(file){
   }
   shapeBody(shapeFields.map(([key],i)=>Number.isFinite(p.shape?.[key])?T.MathUtils.clamp(Math.round(p.shape[key]),0,100):bodyPresets.Human[i]));
   renderShape();
+ }
+ if(bodyRig&&p.appearance&&bodyRig.skinSupported){
+  const a=bodyRig.appearance;
+  a.clay=p.appearance.clay===true;
+  for(const k of ['eye','hair'])if(validColor(p.appearance[k]))a[k]=p.appearance[k];
+  await renderAppearance();
+  if(typeof p.appearance.skin==='string'&&skinCatalog.some(s=>s.id===p.appearance.skin))await chooseSkin(p.appearance.skin);
  }
  if(p.mannequinPosture&&joints[0]?.mannequin){model.posture=p.mannequinPosture;joints.forEach(j=>{if(!constrainMannequinAngles(j))resetJoint(j);syncJoint(j);});}else for(const j of joints){const values=p.pose?.[j.id];if(Array.isArray(values)&&values.length===j.axes.length&&values.every(Number.isFinite)){j.values=values.map((value,i)=>angleLimit(j,i,value));apply(j);}}
  for(const id of ['height','diameter','thickness','voxel'])if(Number.isFinite(p.print?.[id]))$(id).value=p.print[id];
@@ -1224,7 +1298,7 @@ function clearDetailPreview(){
 // Bake a snapshot in life-size world coordinates. Both the preview and
 // STL share this path, and only the body and fitted garments are subdivided;
 // imported rigid equipment retains its original hard surfaces.
-function bakePose(level){
+function bakePose(level,preview=false){
  const group=new T.Group(),pose=Object.fromEntries(joints.map(j=>[j.id,j.values]));
  const sourceBottom=bound().min.y;
  try{
@@ -1233,13 +1307,13 @@ function bakePose(level){
    const count=o.geometry.attributes.position.count,points=new Float32Array(count*3);
    for(let i=0;i<count;i++){o.getVertexPosition(i,v);v.applyMatrix4(o.matrixWorld).toArray(points,i*3);}
    const a=accessories.find(a=>a.mesh===o&&a.source);let g;
-   if(level&&o===bodyRig?.mesh)g=smoothBody(o,points,level);
+   if(level&&o===bodyRig?.mesh)g=smoothBody(o,points,level,preview&&Array.isArray(o.material));
    else if(level&&a&&o.userData.detailSurface)g=detailedGarment(o,points,level,a.source.cut,a.folds,pose,o.getWorldScale(new T.Vector3()).x);
    else{
     g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(points,3));
     if(o.geometry.index)g.setIndex(o.geometry.index.clone());g.computeVertexNormals();
    }
-   group.add(new T.Mesh(g,o.material));
+   group.add(new T.Mesh(g,Array.isArray(o.material)&&!preview?clay:o.material));
   });
   // Subdivision can lift the soles slightly. Retain the original figure /
   // base contact by translating the complete refined snapshot together.
@@ -1258,7 +1332,7 @@ function previewDetail(){
  finishDrag();
  msg('Building detail preview…');
  try{
-  detailPreview=bakePose(level);scene.add(detailPreview);root.visible=false;handles.visible=false;
+  detailPreview=bakePose(level,true);scene.add(detailPreview);root.visible=false;handles.visible=false;
   $('preview-detail').textContent='Edit pose';$('preview-detail').setAttribute('aria-pressed','true');
   msg('Detail preview · orbit to inspect, or edit pose');
  }catch(e){console.error(e);msg('Preview failed: '+e.message);}

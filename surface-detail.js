@@ -13,7 +13,7 @@ function geometry(points,indices){
 // all parallel attribute layers (outer shell, liner, reference coordinates).
 // Boundary edges use the standard boundary rule. Nonmanifold edges are
 // retained as boundaries rather than producing invalid cross-surface joins.
-function subdivide(layers,triangles,levels){
+function subdivide(layers,triangles,levels,cornerUV=null){
  for(let pass=0;pass<levels;pass++){
   const n=layers[0].length/3,edges=new Map(),neighbors=Array.from({length:n},()=>[]),boundary=Array.from({length:n},()=>[]);
   const key=(a,b)=>Math.min(a,b)*n+Math.max(a,b);
@@ -48,14 +48,24 @@ function subdivide(layers,triangles,levels){
    const a=triangles[i],b=triangles[i+1],c=triangles[i+2],ab=edges.get(key(a,b)).id,bc=edges.get(key(b,c)).id,ca=edges.get(key(c,a)).id;
    next.set([a,ab,ca,b,bc,ab,c,ca,bc,ab,bc,ca],j);j+=12;
   }
+  if(cornerUV){
+   // Face-varying UV interpolation preserves texture seams while the
+   // positions use the welded Loop stencil above. Same child-face order.
+   const uv=new Float32Array(cornerUV.length*4);
+   for(let i=0,k=0;i<cornerUV.length;i+=6,k+=24){
+    const [ax,ay,bx,by,cx,cy]=cornerUV.subarray(i,i+6),abx=(ax+bx)/2,aby=(ay+by)/2,bcx=(bx+cx)/2,bcy=(by+cy)/2,cax=(cx+ax)/2,cay=(cy+ay)/2;
+    uv.set([ax,ay,abx,aby,cax,cay,bx,by,bcx,bcy,abx,aby,cx,cy,cax,cay,bcx,bcy,abx,aby,bcx,bcy,cax,cay],k);
+   }
+   cornerUV=uv;
+  }
   triangles=next;
  }
- return {layers,triangles};
+ return {layers,triangles,cornerUV};
 }
 
 // Weld duplicated UV/normal seam vertices using their rest coordinates,
 // not the posed surface (which can contain unrelated, touching body parts).
-export function smoothBody(mesh,posed,level){
+export function smoothBody(mesh,posed,level,withUV=false){
  if(!level)return geometry(posed,mesh.geometry.index?.array||Array.from({length:posed.length/3},(_,i)=>i));
  const ref=mesh.geometry.attributes.position,n=ref.count,remap=new Uint32Array(n),lookup=new Map(),points=[];
  for(let i=0;i<n;i++){
@@ -63,9 +73,20 @@ export function smoothBody(mesh,posed,level){
   if(!lookup.has(key)){lookup.set(key,points.length/3);points.push(posed[3*i],posed[3*i+1],posed[3*i+2]);}
   remap[i]=lookup.get(key);
  }
- const input=mesh.geometry.index?.array||remap.map((_,i)=>i),triangles=[];
- for(let i=0;i<input.length;i+=3){const a=remap[input[i]],b=remap[input[i+1]],c=remap[input[i+2]];if(a!==b&&b!==c&&a!==c)triangles.push(a,b,c);}
- const sub=subdivide([Float32Array.from(points)],Uint32Array.from(triangles),level);
+ const input=mesh.geometry.index?.array||remap.map((_,i)=>i),triangles=[],uv=withUV?mesh.geometry.attributes.uv:null,cornerUV=[],groups=[];
+ let groupIndex=0;
+ for(let i=0;i<input.length;i+=3){
+  const a=remap[input[i]],b=remap[input[i+1]],c=remap[input[i+2]];
+  if(a===b||b===c||a===c)continue;
+  if(uv){
+   const source=mesh.geometry.groups;while(groupIndex+1<source.length&&i>=source[groupIndex].start+source[groupIndex].count)groupIndex++;
+   const materialIndex=source[groupIndex]?.materialIndex||0,prior=groups.at(-1);
+   if(prior?.materialIndex===materialIndex)prior.count+=3;else groups.push({start:triangles.length,count:3,materialIndex});
+   for(let j=i;j<i+3;j++)cornerUV.push(uv.getX(input[j]),uv.getY(input[j]));
+  }
+  triangles.push(a,b,c);
+ }
+ const sub=subdivide([Float32Array.from(points)],Uint32Array.from(triangles),level,uv?Float32Array.from(cornerUV):null);
  // Keep the nominal human height and sole/head extrema despite the small
  // shrinkage inherent to subdivision; preserve existing scale readouts.
  const out=sub.layers[0];
@@ -73,7 +94,14 @@ export function smoothBody(mesh,posed,level){
  for(let i=1;i<posed.length;i+=3){lo=Math.min(lo,posed[i]);hi=Math.max(hi,posed[i]);}
  for(let i=1;i<out.length;i+=3){newLo=Math.min(newLo,out[i]);newHi=Math.max(newHi,out[i]);}
  if(newHi>newLo)for(let i=1;i<out.length;i+=3)out[i]=lo+(out[i]-newLo)*(hi-lo)/(newHi-newLo);
- return geometry(out,sub.triangles);
+ const g=geometry(out,sub.triangles);
+ if(!uv)return g;
+ // Only the textured preview requires per-corner UVs. Keep the exact
+ // welded normals/positions and triangle order; raw STL stays indexed.
+ const rendered=g.toNonIndexed();g.dispose();
+ rendered.setAttribute('uv',new T.Float32BufferAttribute(sub.cornerUV,2));
+ for(const group of groups)rendered.addGroup(group.start*4**level,group.count*4**level,group.materialIndex);
+ return rendered;
 }
 
 export const foldDefaults={depth:16,size:100,density:4,texture:2,stiffness:35};

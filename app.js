@@ -366,18 +366,63 @@ async function changeModel(type,data=null){
   const scale=1.7/sz.y;model.scale.multiplyScalar(scale);model.position.sub(center.multiplyScalar(scale));
   bodyRig=rig;setupJoints();renderShape();align();frame();
   $('figure-name').textContent=names[kind];document.querySelectorAll('[data-model]').forEach(b=>b.classList.toggle('active',b.dataset.model===kind));
-  document.querySelectorAll('[data-pose]').forEach(b=>{b.disabled=kind!=='male'&&kind!=='female'&&kind!=='child'&&b.dataset.pose!=='neutral';});
+  syncPoseButtons();
   renderAccessories();msg(joints.length+' pose controls');
  }catch(e){console.error(e);msg(e.message);throw e;}finally{loading=false;controls.forEach(b=>b.disabled=false);}
 }
+// HM08 bone rotations use local XYZ, not the mannequin's anatomical getters.
+// In the neutral HM08 skeleton the elbows are already partly bent.
+const anatomicalPoses={
+ ready:{
+  'spine01':[0,0,-5],
+  'upperarm01.L':[-30,5,-20],'lowerarm01.L':[0,0,-20],
+  'upperarm01.R':[30,0,-20],'lowerarm01.R':[0,0,-25],
+  'upperleg01.L':[-5,0,10],'lowerleg01.L':[0,0,-18],
+  'upperleg01.R':[5,0,10],'lowerleg01.R':[0,0,-18],
+  'foot.L':[0,0,8],'foot.R':[0,0,8]
+ },
+ stride:{
+  'spine01':[0,-10,0],
+  'upperleg01.L':[0,0,30],'lowerleg01.L':[0,0,-12],
+  'upperleg01.R':[0,0,-18],'lowerleg01.R':[0,0,-30],
+  'foot.L':[0,0,-18],'foot.R':[0,0,28],
+  'upperarm01.L':[-35,10,25],'lowerarm01.L':[0,0,10],
+  'upperarm01.R':[30,-10,-20],'lowerarm01.R':[0,0,20]
+ },
+ wave:{
+  'upperarm01.R':[-5,65,-55],'lowerarm01.R':[0,0,-25],
+  'upperarm01.L':[-30,35,0],'lowerarm01.L':[0,0,40],
+  'head':[0,12,0]
+ }
+};
+const mannequinPoses={ready:{l_arm:{raise:35,straddle:20},r_arm:{raise:25,straddle:15},l_elbow:{bend:65},r_elbow:{bend:75},l_leg:{raise:12},r_leg:{raise:-12},l_knee:{bend:15}},stride:{l_leg:{raise:30},r_leg:{raise:-25},l_knee:{bend:15},r_knee:{bend:32},l_arm:{raise:-25},r_arm:{raise:30},r_elbow:{bend:30}},wave:{r_arm:{raise:90,straddle:45},r_elbow:{bend:75},head:{turn:15}}};
+function syncPoseButtons(){
+ const available=kind==='makehuman'||joints[0]?.mannequin;
+ document.querySelectorAll('[data-pose]').forEach(b=>{
+  b.disabled=b.dataset.pose!=='neutral'&&!available;
+  b.title=b.disabled?'Pose presets are unavailable for this rig':'';
+ });
+}
 function preset(name){
  if(loading||!model)return;
- joints.forEach(resetJoint);
- if(name!=='neutral'&&joints.every(j=>j.mannequin)){
-  const poses={ready:{l_arm:{raise:35,straddle:20},r_arm:{raise:25,straddle:15},l_elbow:{bend:65},r_elbow:{bend:75},l_leg:{raise:12},r_leg:{raise:-12},l_knee:{bend:15}},stride:{l_leg:{raise:30},r_leg:{raise:-25},l_knee:{bend:15},r_knee:{bend:32},l_arm:{raise:-25},r_arm:{raise:30},r_elbow:{bend:30}},wave:{r_arm:{raise:90,straddle:45},r_elbow:{bend:75},head:{turn:15}}};
-  for(const [id,axes] of Object.entries(poses[name]||{})){const j=joints.find(x=>x.id===id);for(const [a,val] of Object.entries(axes))j.values[j.axes.indexOf(a)]=val;apply(j);}
- }else if(name!=='neutral'){msg('Presets are currently for mannequins. Use the joint rotation controls for this rig.');}
+ const mannequin=joints[0]?.mannequin,pose=(mannequin?mannequinPoses:kind==='makehuman'?anatomicalPoses:{})[name];
+ if(name!=='neutral'&&!pose)return;
+ finishDrag();
+ // Keep the grip on already equipped hand props when applying a body pose.
+ // Reset remains a full neutral pose, as before.
+ const held=new Set(name==='neutral'?[]:accessories.filter(a=>a.catalog&&catalog[a.catalog]?.hands).map(a=>a.joint.split('.').at(-1)));
+ for(const j of joints){
+  if(j.id.startsWith('finger')&&held.has(j.id.split('.').at(-1)))continue;
+  resetJoint(j);
+ }
+ for(const [id,values] of Object.entries(pose||{})){
+  const j=joints.find(x=>x.id===id);if(!j)continue;
+  if(mannequin){for(const [a,val] of Object.entries(values))j.values[j.axes.indexOf(a)]=val;}
+  else j.values=values.map((value,i)=>angleLimit(j,i,value));
+  apply(j);
+ }
  joints.forEach(syncJoint);align();renderSliders();
+ msg(name==='neutral'?'Pose reset':name[0].toUpperCase()+name.slice(1)+' pose applied');
 }
 // Screen-space inverse kinematics. Follow the actual point the pointer grabbed,
 // using the weighted/barycentric surface point on a skinned mesh.

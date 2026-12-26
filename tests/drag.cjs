@@ -14,7 +14,7 @@ await page.route('**/app.js',async r=>{
  window.testPose = {
   point(label){const j=joints.find(j=>j.label===label),p=projectPoint(segmentPoint(j)),r=canvas.getBoundingClientRect();return [p.x+r.left,p.y+r.top];},
   bendDirection(label,p){const j=joints.find(j=>j.label===label),point=p?pickGrab({clientX:p[0],clientY:p[1]}).point:()=>segmentPoint(j),t=rotationTangent({joint:j,point},0);return t.length()>.2?t.normalize().multiplyScalar(55).toArray():[30,-40];},
-  editAngle(label,axis,value){const j=joints.find(j=>j.label===label),i=j.axes.indexOf(axis);setDragAngle(j,i,value);syncJoint(j);align();refreshSliders();return j.object[axis];},
+  editAngle(label,axis,value){const j=joints.find(j=>j.label===label),i=j.axes.indexOf(axis);setDragAngle(j,i,value);syncJoint(j);align();refreshSliders();return mannequinAngle(j,axis);},
   inspect(){return {kind,selected:selected?.label,values:Object.fromEntries(joints.map(j=>[j.label,j.values.slice()])),rot:Object.fromEntries(joints.map(j=>[j.label,j.object.quaternion.toArray()])),camera:camera.position.toArray(),drag:drag&&{label:drag.joint.label,axis:drag.axis,parents:drag.chain.map(j=>j.label),error:score(drag)}};},
   surface(label){const j=joints.find(j=>j.label===label),p=projectPoint(j.target.getWorldPosition(new T.Vector3())),r=canvas.getBoundingClientRect();for(let radius=15;radius<100;radius+=5){for(let a=0;a<Math.PI*2;a+=Math.PI/12){const x=p.x+r.left+radius*Math.cos(a),y=p.y+r.top+radius*Math.sin(a);if(pickGrab({clientX:x,clientY:y})?.joint===j)return [x,y];}}throw Error('surface not located '+label);}
  };`});
@@ -53,6 +53,46 @@ for(const [label,part,axis,limit,other] of [
  await page.getByRole('button',{name:'Reset part',exact:true}).click();
 }
 console.log('Ankle and shoulder turn and head tilt limits verified');
+for(const side of ['Left','Right']){
+ const label=side+' shoulder';
+ await page.getByRole('button',{name:side+' upper arm ('+label+')',exact:true}).click();
+ const raise=page.getByRole('slider',{name:'Raise'});
+ assert.equal(await raise.getAttribute('min'),'-90');assert.equal(await raise.getAttribute('max'),'180');
+ await raise.fill('180');assert(Math.abs((await state()).values[label][2]-180)<1e-5,label+' reaches +180 without wrapping');
+ let actual=await page.evaluate(x=>window.testPose.editAngle(...x),[label,'raise',-180]);
+ assert(Math.abs(actual+90)<1e-5,label+' negative raise bound');
+ actual=await page.evaluate(x=>window.testPose.editAngle(...x),[label,'raise',220]);
+ assert(Math.abs(actual-180)<1e-5,label+' positive raise bound');
+ for(const [axis,angle] of [['turn',90],['straddle',150],['turn',-90],['straddle',-150],['raise',-90],['turn',180]]){
+  await page.evaluate(x=>window.testPose.editAngle(...x),[label,axis,angle]);
+  const [straddle,turn,raise]=(await state()).values[label];
+  assert(turn>=-90-1e-5&&turn<=90+1e-5&&raise>=-90-1e-5&&raise<=180+1e-5,label+' coupled limits: '+[turn,raise]);
+ }
+ await page.getByRole('button',{name:'Reset part',exact:true}).click();
+}
+console.log('Both upper-arm raise limits and concurrent shoulder turn limits verified');
+for(const side of ['Left','Right']){
+ const label=side+' hip';
+ await page.getByRole('button',{name:side+' upper leg ('+label+')',exact:true}).click();
+ const raise=page.getByRole('slider',{name:'Raise'});
+ assert.equal(await raise.getAttribute('min'),'-90');assert.equal(await raise.getAttribute('max'),'180');
+ await raise.fill('180');assert(Math.abs((await state()).values[label][2]-180)<1e-5,label+' reaches +180 without wrapping');
+ let actual=await page.evaluate(x=>window.testPose.editAngle(...x),[label,'raise',-180]);
+ assert(Math.abs(actual+90)<1e-5,label+' negative raise bound');
+ actual=await page.evaluate(x=>window.testPose.editAngle(...x),[label,'raise',220]);
+ assert(Math.abs(actual-180)<1e-5,label+' positive raise bound');
+ await page.getByRole('button',{name:'Reset part',exact:true}).click();
+}
+console.log('Both upper-leg raise limits verified');
+// The positive Euler wrap boundary must survive a saved project.
+for(const label of ['Left shoulder','Right shoulder','Left hip','Right hip'])await page.evaluate(x=>window.testPose.editAngle(...x),[label,'raise',180]);
+let limitDownload=page.waitForEvent('download');await page.locator('#save').click();let limitFile=await limitDownload;
+await limitFile.saveAs(output('poser-limit-project.json'));await page.locator('#project-file').setInputFiles(output('poser-limit-project.json'));await page.waitForFunction(()=>document.querySelector('#status').textContent==='Project loaded');
+for(const label of ['Left shoulder','Right shoulder','Left hip','Right hip'])assert(Math.abs((await state()).values[label][2]-180)<1e-5,label+' +180° survives project reload');
+await page.getByRole('button',{name:'Reset',exact:true}).click();
+console.log('Positive 180-degree raise survives save/reload');
+
+
 
 // Regression: the lower leg must rotate about its own knee, even when
 // a user enables IK and chooses an explicit axis. X/Y are locked hinges.

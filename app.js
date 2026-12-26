@@ -1,6 +1,6 @@
-import { catalog, itemsFor, restFrames, buildItem } from './equipment.js';
+import { catalog, itemsFor, restFrames, buildItem } from './equipment.js?v=20261226-slim';
 import { loadDetails, detailOffsets } from './detail-shapes.js';
-import { garment } from './clothing.js?v=20261226-equipment';
+import { garment } from './clothing.js?v=20261226-slim';
 import * as T from 'three';
 import { Male, Female, Child, getStage } from 'mannequin';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -263,7 +263,7 @@ function shapeBody(values){
  }
  pos.needsUpdate=true;g.computeVertexNormals();g.computeBoundingBox();g.computeBoundingSphere();
  for(let i=0;i<count;i++)deform(point.fromArray(bodyRig.base,i*3),i).toArray(bodyRig.points,i*3);
- for(const a of accessories)if(a.source)a.mesh.userData.fit(a.clearance);
+ for(const a of accessories)if(a.source)a.mesh.userData.fit(a.clearance,a.thickness);
  bodyRig.heightRatio=g.boundingBox.getSize(point).y/bodyRig.baseHeight;
  // Move each pivot by its displacement relative to its parent's, then
  // rebind in the neutral pose before restoring the user's joint rotations.
@@ -668,6 +668,7 @@ window.addEventListener('keydown',e=>{
   $('drag-axis').value=value;if(drag)configureDrag(drag,value);
  }
 });
+const validDimensions=value=>Array.isArray(value)&&value.length===3&&value.every(Number.isFinite)?value.map(n=>T.MathUtils.clamp(n,.25,3)):[1,1,1];
 function addAccessory(data,name,j,transform=null){
  if(!j)throw Error('Select a joint first.');
  const geometry=new STLLoader().parse(data);geometry.computeBoundingBox();const box=geometry.boundingBox,sz=box.getSize(new T.Vector3());const largest=Math.max(sz.x,sz.y,sz.z);if(!Number.isFinite(largest)||largest<=0)throw Error('Invalid STL dimensions.');
@@ -678,19 +679,21 @@ function addAccessory(data,name,j,transform=null){
   Object.assign(a,transform,{mesh,data,slot:Object.hasOwn(slots,transform.slot)?transform.slot:slotFor(j)});
   slot=a.slot;$('anchor').value=j.id;
  }
- accessories.push(a);activeAccessory=a;updateAccessory(a);renderAccessories();renderAccessory();align();
+ a.dimensions=validDimensions(a.dimensions);accessories.push(a);activeAccessory=a;updateAccessory(a);renderAccessories();renderAccessory();align();
 }
 function largeOrOne(x){return x||1;}
 function updateAccessory(a){
  const j=joints.find(j=>j.id===a.joint),f=j.target.getWorldScale(new T.Vector3()).x;
  a.mesh.position.fromArray(a.position.map(x=>x/f));
  if(a.catalog)a.mesh.position.add(a.mesh.userData.fitPosition);
- a.mesh.rotation.set(...a.rotation.map(rad));a.mesh.scale.setScalar(a.scale*a.factor);
+ a.mesh.rotation.set(...a.rotation.map(rad));
+ const size=a.scale*a.factor;
+ a.mesh.scale.fromArray((a.catalog?[1,1,1]:a.dimensions).map(n=>n*size));
 }
 const catalogMaterials=new Map();
 function refitItem(a){
- const fitted=buildItem(bodyRig,a.catalog,a.joint,a.slot);
- a.mesh.geometry.dispose();a.mesh.geometry=fitted.geometry;a.mesh.userData.fitPosition=fitted.position;
+ const fitted=buildItem(bodyRig,a.catalog,a.joint,a.slot,a.dimensions);
+ a.mesh.geometry.dispose();a.mesh.geometry=fitted.geometry;a.mesh.userData.fitPosition=fitted.position;a.mesh.userData.fitBasis=fitted.basis;
  updateAccessory(a);
 }
 function gripHand(a){
@@ -698,14 +701,14 @@ function gripHand(a){
  for(let f=1;f<=5;f++)for(let n=1;n<=3;n++){
   const j=joints.find(j=>j.id==='finger'+f+'-'+n+'.'+side);if(!j)continue;
   // Local bone Z bends toward the palm on both mirrored HM08 hands.
-  j.values=[0,0,-(f===1?[15,22,18]:[42,68,48])[n-1]];apply(j);
+  j.values=[0,0,-(f===1?[20,28,22]:[50,80,60])[n-1]];apply(j);
  }
 }
 function addCatalog(id,location=slot,transform=null){
  const spec=catalog[id];
  if(!bodyRig||!spec||!itemsFor(location).some(([key])=>key===id))throw Error('This item requires a compatible MakeHuman equipment slot.');
  if(spec.cut){
-  addClothing({name:spec.name,slot:location,source:{cut:spec.cut},clearance:spec.clearance});return;
+  addClothing({name:spec.name,slot:location,source:{cut:spec.cut},clearance:spec.clearance,thickness:spec.thickness});return;
  }
  const anchor=joints.find(j=>j.id===(transform?.joint||$('anchor').value));
  // Catalog parts use named anatomical anchors; the ordinary STL importer
@@ -716,6 +719,7 @@ function addCatalog(id,location=slot,transform=null){
  const mesh=new T.Mesh(new T.BufferGeometry(),catalogMaterials.get(id));mesh.userData.catalog=id;j.target.add(mesh);
  const a={name:spec.name,catalog:id,slot:location,joint:j.id,mesh,scale:1,position:[0,0,0],rotation:[0,0,0],factor:1};
  if(transform)Object.assign(a,transform,{mesh,catalog:id,joint:j.id,slot:location});
+ a.dimensions=validDimensions(a.dimensions);
  refitItem(a);
  if(spec.hands&&!transform)gripHand(a);
  accessories.push(a);slot=location;activeAccessory=a;$('anchor').value=j.id;
@@ -778,13 +782,18 @@ function renderAccessories(){
   return x;
  }));
 }
-function addClothing({name,slot:location,source,clearance=.012}){
+function addClothing({name,slot:location,source,clearance=.012,thickness}){
  if(!bodyRig||!Object.hasOwn(slots,location))throw Error('Fitted clothing requires MakeHuman and a valid slot.');
  const mesh=garment(bodyRig,source);
+ const spec=Object.values(catalog).find(d=>d.cut&&d.cut===source.cut);
+ // Older projects only stored clearance. Migrate untouched catalog defaults
+ // while preserving explicit custom clearances and ordinary imported clothing.
+ if(thickness===undefined&&spec&&clearance===spec.oldClearance)clearance=spec.clearance;
+ thickness=Number.isFinite(thickness)?T.MathUtils.clamp(thickness,.002,.06):spec?.thickness??.022;
  clearance=Number.isFinite(clearance)?T.MathUtils.clamp(clearance,0,.06):.012;
- mesh.userData.fit(clearance);
+ mesh.userData.fit(clearance,thickness);
  bodyRig.mesh.add(mesh);
- slot=location;activeAccessory={name,slot,source,clearance,mesh};
+ slot=location;activeAccessory={name,slot,source,clearance,thickness,mesh};
  accessories.push(activeAccessory);renderAccessories();renderAccessory();align();
 }
 $('clothes-file').onchange=async e=>{
@@ -816,9 +825,16 @@ $('anchor').onchange=()=>{
 function renderAccessory(){
  const box=$('accessory-edit');box.replaceChildren();const a=activeAccessory;if(!a)return;
  if(a.source){
-  slider(box,'Clearance (model mm)',a.clearance*1000,0,60,1,val=>{a.clearance=val/1000;a.mesh.userData.fit(a.clearance);align();});
+  slider(box,'Clearance (model mm)',a.clearance*1000,0,60,1,val=>{a.clearance=val/1000;a.mesh.userData.fit(a.clearance,a.thickness);align();});
+  slider(box,'Thickness (model mm)',a.thickness*1000,2,60,1,val=>{a.thickness=val/1000;a.mesh.userData.fit(a.clearance,a.thickness);align();});
  }else{
  slider(box,'Size',a.factor,.1,5,.05,val=>{a.factor=val;updateAccessory(a);align();});
+ // Catalog axes are intrinsic to the model before its rotation into the
+ // anchor's rest frame; imported STL dimensions follow the imported axes.
+ const labels=a.catalog?['Width','Length','Depth']:['Width (X)','Length (Y)','Depth (Z)'];
+ for(const i of [1,0,2])slider(box,labels[i],a.dimensions[i],.25,3,.05,val=>{
+  a.dimensions[i]=val;if(a.catalog)refitItem(a);else updateAccessory(a);align();
+ });
  ['X','Y','Z'].forEach((axis,i)=>{slider(box,axis+' offset',a.position[i],-1,1,.01,val=>{a.position[i]=val;updateAccessory(a);align();});slider(box,axis+' rotation',a.rotation[i],-180,180,1,val=>{a.rotation[i]=val;updateAccessory(a);align();});});
  }
  if(a.catalog&&catalog[a.catalog].hands){

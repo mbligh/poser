@@ -169,7 +169,7 @@ export function garment(rig,source){
  const material=source.cut==='Breastplate'?metal:source.cut==='Leather armour'?leather:source.cut==='Cloak'?cloak:fabric;
  const mesh=new T.SkinnedMesh(g,material);
  mesh.normalizeSkinWeights();mesh.bind(body.skeleton,body.bindMatrix);mesh.frustumCulled=false;
- mesh.userData.fit=clearance=>{
+ mesh.userData.fit=(clearance,thickness=.022)=>{
   const xyz=rig.points,scale=[.1,.1,.1];
   scales.forEach(([a,b,d],axis)=>scale[axis]=Math.abs(xyz[3*a+axis]-xyz[3*b+axis])/d);
   maps.forEach((m,i)=>{
@@ -185,7 +185,7 @@ export function garment(rig,source){
   for(let i=0;i<n;i++)for(let k=0;k<3;k++){
    const x=pos.getComponent(i,k),normal=g.attributes.normal.getComponent(i,k);
    pos.setComponent(i,k,x+normal*clearance);
-   if(shell)pos.setComponent(i+n,k,x+normal*(clearance-.022));
+   if(shell)pos.setComponent(i+n,k,x+normal*(clearance-thickness));
   }
   g.setIndex(complete);pos.needsUpdate=true;g.computeVertexNormals();g.computeBoundingBox();g.computeBoundingSphere();
  };

@@ -7,12 +7,12 @@ export const catalog={
  helmet:{name:'Helmet',slots:['Head'],color:0x8794a0},
  hat:{name:'Wide-brim hat',slots:['Head'],color:0x92745a},
  hood:{name:'Hood',slots:['Head'],color:0x776b7f},
- breastplate:{name:'Breastplate',slots:['Torso'],cut:'Breastplate',clearance:.035},
- leather:{name:'Leather armour',slots:['Torso'],cut:'Leather armour',clearance:.024},
+ breastplate:{name:'Breastplate',slots:['Torso'],cut:'Breastplate',clearance:.017,thickness:.011,oldClearance:.035},
+ leather:{name:'Leather armour',slots:['Torso'],cut:'Leather armour',clearance:.012,thickness:.011,oldClearance:.024},
  pauldron:{name:'Pauldron',slots:['Shoulders'],color:0x8794a0},
  backpack:{name:'Backpack',slots:['Back'],color:0x91765a},
  quiver:{name:'Quiver',slots:['Back'],color:0x92745a},
- cloak:{name:'Cloak',slots:['Back'],cut:'Cloak',clearance:.012},
+ cloak:{name:'Cloak',slots:['Back'],cut:'Cloak',clearance:.006,thickness:.011,oldClearance:.012},
  sword:{name:'Sword',hands:true,color:0x9ba4b2},
  dagger:{name:'Dagger',hands:true,color:0x9ba4b2},
  axe:{name:'Axe',hands:true,color:0x9ba4b2},
@@ -36,18 +36,18 @@ function parts(){
   const g=new T.SphereGeometry(1,24,16);g.scale(x,y,z);add(g,at);
  }
  function box(x,y,z,at=V(),q=null){add(new T.BoxGeometry(x,y,z),at,q);}
- function rod(a,b,r=.025,r2=r){
+ function rod(a,b,r=.0125,r2=r){
   const delta=b.clone().sub(a),q=new T.Quaternion().setFromUnitVectors(Y,delta.clone().normalize());
   add(new T.CylinderGeometry(r2,r,delta.length(),16),a.clone().lerp(b,.5),q);
  }
- function tube(points,r=.019){
+ function tube(points,r=.0095){
   const path=new T.CatmullRomCurve3(points);
   add(new T.TubeGeometry(path,Math.max(16,points.length*4),r,10,false));
   ellipsoid(r,r,r,points[0]);ellipsoid(r,r,r,points.at(-1));
  }
  function relief(points,depth,at=V()){
   const s=new T.Shape();points.forEach(([x,y],i)=>i?s.lineTo(x,y):s.moveTo(x,y));s.closePath();
-  const g=new T.ExtrudeGeometry(s,{depth,bevelEnabled:true,bevelThickness:.008,bevelSize:.008,bevelSegments:2,steps:1});
+  const g=new T.ExtrudeGeometry(s,{depth,bevelEnabled:true,bevelThickness:.004,bevelSize:.004,bevelSegments:2,steps:1});
   g.translate(0,0,-depth/2);add(g,at);
  }
  // Lathed profile in Y, scale separately for oval skull/shoulder shapes.
@@ -68,41 +68,41 @@ function bounds(rig,predicate){
 }
 function handGeometry(id){
  const p=parts(),{rod,tube,relief,ellipsoid,box}=p;
- const grip=()=>{rod(V(0,-.088),V(0,.085),.022);for(let i=-3;i<=3;i++)rod(V(0,i*.021-.005),V(0,i*.021+.005),.025);};
+ const grip=()=>{rod(V(0,-.088),V(0,.085),.011);for(let i=-3;i<=3;i++)rod(V(0,i*.021-.005),V(0,i*.021+.005),.013);};
  switch(id){
  case 'sword': case 'dagger':{
-  const length=id==='sword'?.76:.31,width=id==='sword'?.052:.043;
-  grip();ellipsoid(.035,.038,.035,V(0,-.103));
-  rod(V(-.105,.087),V(.105,.087),.021);ellipsoid(.028,.028,.028,V(-.105,.087));ellipsoid(.028,.028,.028,V(.105,.087));
-  relief([[-width,.086],[width,.086],[width*.83,length-.11],[0,length],[-width*.83,length-.11]],.023);
-  rod(V(0,.105,.013),V(0,length-.095,.013),.009);
+  const length=id==='sword'?.76:.31,width=id==='sword'?.035:.028;
+  grip();ellipsoid(.021,.038,.021,V(0,-.103));
+  rod(V(-.105,.087),V(.105,.087),.011);ellipsoid(.015,.015,.015,V(-.105,.087));ellipsoid(.015,.015,.015,V(.105,.087));
+  relief([[-width,.086],[width,.086],[width*.83,length-.11],[0,length],[-width*.83,length-.11]],.0115);
+  rod(V(0,.105,.006),V(0,length-.095,.006),.005);
   break;}
  case 'axe':
-  grip();rod(V(0,-.24),V(0,.41),.025);
-  relief([[-.018,.19],[.10,.18],[.21,.12],[.24,.22],[.23,.38],[.16,.45],[.08,.37],[-.018,.34]],.046);
-  ellipsoid(.042,.068,.040,V(0,.27));break;
+  grip();rod(V(0,-.24),V(0,.41),.0125);
+  relief([[-.018,.19],[.10,.18],[.21,.12],[.24,.22],[.23,.38],[.16,.45],[.08,.37],[-.018,.34]],.023);
+  ellipsoid(.024,.068,.021,V(0,.27));break;
  case 'bow':{
   grip();
   const points=[V(.17,-.67),V(.03,-.54),V(-.07,-.36),V(-.045,-.16),V(0,0),V(-.045,.16),V(-.07,.36),V(.03,.54),V(.17,.67)];
-  tube(points,.027);
-  rod(points[0],points.at(-1),.014);
-  ellipsoid(.032,.038,.032,points[0]);ellipsoid(.032,.038,.032,points.at(-1));break;}
+  tube(points,.0135);
+  rod(points[0],points.at(-1),.007);
+  ellipsoid(.016,.024,.016,points[0]);ellipsoid(.016,.024,.016,points.at(-1));break;}
  case 'spear':
-  rod(V(0,-.83),V(0,.78),.025);grip();
-  relief([[0,.99],[.064,.80],[.025,.72],[-.025,.72],[-.064,.80]],.035);
-  rod(V(0,.69),V(0,.80),.034);break;
+  rod(V(0,-.83),V(0,.78),.0125);grip();
+  relief([[0,.99],[.038,.80],[.018,.72],[-.018,.72],[-.038,.80]],.0175);
+  rod(V(0,.69),V(0,.80),.017);break;
  case 'staff':
-  tube([V(0,-.76),V(.025,-.4),V(0,0),V(-.018,.36),V(0,.78)],.026);
-  grip();ellipsoid(.073,.083,.073,V(0,.82));rod(V(0,.68),V(0,.79),.042);break;
+  tube([V(0,-.76),V(.025,-.4),V(0,0),V(-.018,.36),V(0,.78)],.013);
+  grip();ellipsoid(.040,.083,.040,V(0,.82));rod(V(0,.68),V(0,.79),.022);break;
  case 'shield':{
   grip();
   // A sturdy heater shield, with rim, boss and a raised longitudinal rib.
   const shape=[[-.235,.29],[.235,.29],[.22,-.085],[.14,-.23],[0,-.36],[-.14,-.23],[-.22,-.085]];
-  relief(shape,.048,V(0,0,.075));
-  const rim=shape.map(([x,y])=>V(x,y,.105));tube([...rim,rim[0]],.018);
-  ellipsoid(.075,.075,.046,V(0,.06,.115));rod(V(0,-.25,.11),V(0,.23,.11),.021);
-  for(const x of [-.125,.125])for(const y of [-.04,.17])ellipsoid(.027,.027,.028,V(x,y,.11));
-  rod(V(0,-.068),V(0,-.068,.068),.031);rod(V(0,.068),V(0,.068,.068),.031);break;}
+  relief(shape,.024,V(0,0,.044));
+  const rim=shape.map(([x,y])=>V(x,y,.057));tube([...rim,rim[0]],.009);
+  ellipsoid(.075,.075,.023,V(0,.06,.059));rod(V(0,-.25,.058),V(0,.23,.058),.0105);
+  for(const x of [-.125,.125])for(const y of [-.04,.17])ellipsoid(.014,.014,.014,V(x,y,.058));
+  rod(V(0,-.068),V(0,-.068,.044),.016);rod(V(0,.068),V(0,.068,.044),.016);break;}
  }
  return p.finish();
 }
@@ -116,10 +116,10 @@ function getHand(rig,side){
  const y=index.clone().sub(little).normalize(),finger=centerOf(rig,'finger3-2.'+side).sub(middle);
  const z=V(1,0,0).transformDirection(rig.frames.get('finger3-1.'+side)).addScaledVector(y,-V(1,0,0).transformDirection(rig.frames.get('finger3-1.'+side)).dot(y)).normalize();
  const x=y.clone().cross(z).normalize();z.copy(x).cross(y).normalize();
- const origin=middle.clone().addScaledVector(z,.024).addScaledVector(finger.normalize(),.009);
+ const origin=middle.clone().addScaledVector(z,.016).addScaledVector(finger.normalize(),.009);
  return {origin,basis:new T.Matrix4().makeBasis(x,y,z)};
 }
-export function buildItem(rig,id,joint,slot){
+export function buildItem(rig,id,joint,slot,dimensions=[1,1,1]){
  const spec=catalog[id];if(!spec||spec.cut||!rig.frames.has(joint))throw Error('Choose a compatible equipment joint.');
  const frame=rig.frames.get(joint).clone().invert(),p=parts();
  let origin,basis=new T.Matrix4(),geometry;
@@ -128,56 +128,56 @@ export function buildItem(rig,id,joint,slot){
   ({origin,basis}=getHand(rig,side));geometry=handGeometry(id);
  }else if(spec.slots.includes('Head')){
   const b=bounds(rig,(x,y)=>y>.69),s=b.getSize(V()),c=b.getCenter(V());
-  const rx=s.x*.56+.012,rz=s.z*.54+.012;
+  const rx=s.x*.56+.006,rz=s.z*.54+.006;
   origin=V(c.x,b.min.y+s.y*.40,c.z-.006);
   if(id==='helmet'){
    p.lathe([[0,0],[1,0],[1,.025],[.97,.07],[.81,.11],[.49,.15],[0,.16]],rx,rz);
-   p.lathe([[.94,-.014],[1.09,-.014],[1.09,.013],[.94,.013],[.94,-.014]],rx,rz);
-   for(const x of [-.65,.65])p.ellipsoid(.023,.023,.023,V(rx*x,.012,rz*.75));
+   p.lathe([[.97,-.007],[1.045,-.007],[1.045,.007],[.97,.007],[.97,-.007]],rx,rz);
+   for(const x of [-.65,.65])p.ellipsoid(.013,.013,.013,V(rx*x,.012,rz*.75));
   }else if(id==='hat'){
-   p.lathe([[0,-.013],[1.57,-.013],[1.57,.013],[.93,.028],[.86,.13],[.66,.17],[0,.17]],rx,rz);
-   p.lathe([[.88,.028],[1,.028],[.98,.055],[.88,.055],[.88,.028]],rx,rz);
+   p.lathe([[0,-.0065],[1.57,-.0065],[1.57,.0065],[.93,.028],[.86,.13],[.66,.17],[0,.17]],rx,rz);
+   p.lathe([[.91,.028],[.97,.028],[.95,.045],[.91,.045],[.91,.028]],rx,rz);
   }else{
    // Curved hood with an open face; solid overlapping fabric lobes.
    p.ellipsoid(rx,.12,rz*.85,V(0,.055,-rz*.26));
-   for(const side of [-1,1])p.ellipsoid(rx*.40,.105,rz*.67,V(side*rx*.76,-.009,0));
-   p.ellipsoid(rx*.87,.045,rz*.96,V(0,-.069,-rz*.19));
+   for(const side of [-1,1])p.ellipsoid(rx*.33,.105,rz*.63,V(side*rx*.76,-.009,0));
+   p.ellipsoid(rx*.87,.035,rz*.92,V(0,-.069,-rz*.19));
   }
  }else if(id==='pauldron'){
   const side=joint.endsWith('.R')?'R':'L',shoulder=centerOf(rig,'upperarm01.'+side),elbow=centerOf(rig,'lowerarm01.'+side);
   origin=shoulder.clone().lerp(elbow,.12);
   const y=shoulder.clone().sub(elbow).normalize(),x=V(0,0,1).cross(y).normalize(),z=x.clone().cross(y);
   basis.makeBasis(x,y,z);
-  p.lathe([[0,-.08],[.91,-.08],[1,-.047],[.98,.03],[.76,.085],[0,.103]],.104,.125);
-  p.lathe([[.91,-.085],[1.03,-.085],[1.05,-.058],[.92,-.058],[.91,-.085]],.104,.125);
-  p.ellipsoid(.03,.03,.022,V(0,-.035,.12));
+  p.lathe([[0,-.08],[.91,-.08],[1,-.047],[.98,.03],[.76,.085],[0,.103]],.094,.112);
+  p.lathe([[.94,-.082],[1.025,-.082],[1.035,-.068],[.94,-.068],[.94,-.082]],.094,.112);
+  p.ellipsoid(.018,.018,.012,V(0,-.035,.109));
  }else{
   const b=bounds(rig,(x,y)=>Math.abs(x)<.155&&y>.21&&y<.55),s=b.getSize(V()),c=b.getCenter(V());
-  origin=V(c.x,c.y,b.min.z-.045);
+  origin=V(c.x,c.y,b.min.z-.025);
   if(id==='backpack'){
-   p.ellipsoid(s.x*.48,.20,.10,V(0,0,-.045));
-   p.ellipsoid(s.x*.48,.07,.103,V(0,.13,-.053));
-   p.ellipsoid(.10,.082,.043,V(0,-.07,-.133));
+   p.ellipsoid(s.x*.46,.20,.055,V(0,0,-.023));
+   p.ellipsoid(s.x*.46,.07,.057,V(0,.13,-.028));
+   p.ellipsoid(.10,.082,.024,V(0,-.07,-.066));
    for(const sign of [-1,1]){
-    p.tube([V(sign*.105,.14,-.07),V(sign*.115,.19,.02),V(sign*.115,.15,s.z+.04),V(sign*.105,-.13,s.z+.04),V(sign*.095,-.16,-.045)],.023);
-    p.box(.04,.04,.025,V(sign*.115,-.03,s.z+.055));
+    p.tube([V(sign*.105,.14,-.045),V(sign*.115,.19,.02),V(sign*.115,.15,s.z+.04),V(sign*.105,-.13,s.z+.04),V(sign*.095,-.16,-.025)],.012);
+    p.box(.035,.04,.013,V(sign*.115,-.03,s.z+.05));
    }
   }else{
    const q=new T.Quaternion().setFromAxisAngle(V(0,0,1),-.31);
    const a=V(0,-.24,-.03).applyQuaternion(q),b=V(0,.27,-.03).applyQuaternion(q);
-   p.rod(a,b,.055,.078);p.ellipsoid(.062,.036,.062,a);
-   p.rod(b.clone().addScaledVector(Y,-.03),b,.085);
+   p.rod(a,b,.038,.055);p.ellipsoid(.044,.036,.044,a);
+   p.rod(b.clone().addScaledVector(Y,-.03),b,.060);
    for(let i=-1;i<=1;i++){
-    const start=V(i*.037,.19,-.03).applyQuaternion(q),end=V(i*.037,.50+Math.abs(i)*.025,-.03).applyQuaternion(q);
-    p.rod(start,end,.017);p.ellipsoid(.026,.064,.022,end.clone().lerp(start,.17));
+    const start=V(i*.025,.19,-.03).applyQuaternion(q),end=V(i*.025,.50+Math.abs(i)*.025,-.03).applyQuaternion(q);
+    p.rod(start,end,.0085);p.ellipsoid(.015,.064,.012,end.clone().lerp(start,.17));
    }
-   p.tube([V(-.09,.22,0),V(-.12,.16,s.z+.025),V(.10,-.16,s.z+.025),V(.09,-.22,-.04)],.022);
+   p.tube([V(-.09,.22,0),V(-.12,.16,s.z+.025),V(.10,-.16,s.z+.025),V(.09,-.22,-.04)],.011);
   }
  }
  geometry ||= p.finish();
  // Rotate dimensions into the chosen bone's rest coordinates, preserving the
  // grip or equipment center as the origin for user adjustments.
  const local=basis.clone().premultiply(frame);local.setPosition(0,0,0);
- geometry.applyMatrix4(local);geometry.computeBoundingBox();geometry.computeBoundingSphere();
- return {geometry,position:origin.applyMatrix4(frame)};
+ geometry.scale(...dimensions);geometry.applyMatrix4(local);geometry.computeBoundingBox();geometry.computeBoundingSphere();
+ return {geometry,position:origin.applyMatrix4(frame),basis:local};
 }

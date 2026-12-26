@@ -917,6 +917,14 @@ function addClothing({name,slot:location,source,clearance=.012,thickness,folds})
  thickness=Number.isFinite(thickness)?T.MathUtils.clamp(thickness,.002,.06):spec?.thickness??.022;
  clearance=Number.isFinite(clearance)?T.MathUtils.clamp(clearance,0,.06):.012;
  mesh.userData.fit(clearance,thickness);
+ // Only one catalog hairstyle at a time; preserve hats, helmets and
+ // imported accessories. Replace only after the new mesh has fitted.
+ if(spec?.hair){
+  for(const previous of accessories.filter(a=>a.slot===location&&catalog[a.source?.asset]?.hair)){
+   previous.mesh.removeFromParent();previous.mesh.geometry.dispose();previous.mesh.material.dispose();
+   accessories=accessories.filter(a=>a!==previous);
+  }
+ }
  bodyRig.mesh.add(mesh);
  slot=location;activeAccessory={name,slot,source,clearance,thickness,mesh};
  if(hasFolds(source.cut))activeAccessory.folds=foldSettings(folds);

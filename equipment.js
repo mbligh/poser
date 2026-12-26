@@ -27,7 +27,14 @@ export const catalog={
  'monk-robe':{name:'Monk robe',slots:['Torso'],asset:true,color:0x7b6352,clearance:0,thickness:.012},
  'monk-hood':{name:'Monk hood (up)',slots:['Head'],asset:true,color:0x7b6352,clearance:0,thickness:.012},
  'monk-hood-off':{name:'Monk hood (lowered)',slots:['Back'],asset:true,color:0x7b6352,clearance:0,thickness:.012},
- 'warrior-helmet':{name:'Warrior helmet (sculpted)',slots:['Head'],asset:true,color:0x8e9cae,clearance:0,thickness:.012}
+ 'warrior-helmet':{name:'Warrior helmet (sculpted)',slots:['Head'],asset:true,color:0x8e9cae,clearance:0,thickness:.012},
+ // Hair uses fitted mesh geometry and printable lining rather than textures.
+ ...Object.fromEntries([
+  ['hair-short','Short cropped'],['hair-swept','Side swept'],['hair-tousled','Tousled'],
+  ['hair-quiff','Quiff'],['hair-afro','Short afro'],['hair-inverted-bob','Inverted bob'],
+  ['hair-bangs','Bob with bangs'],['hair-long','Long straight'],
+  ['hair-updo','1950s updo'],['hair-braided-bun','Braided bun']
+ ].map(([id,name])=>[id,{name:'Hair · '+name,slots:['Head'],asset:true,hair:true,color:0x594536,clearance:0,thickness:.009}]))
 };
 export function itemsFor(slot){return Object.entries(catalog).filter(([,d])=>d.slots?.includes(slot)||(d.hands&&slot.endsWith(' hand')));}
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z),Y=V(0,1,0);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack selected CC0 MakeHuman community garments from their official ZIPs."""
+"""Pack selected MakeHuman community garments and hair from their official ZIPs."""
 import argparse
 import gzip
 import json
@@ -17,10 +17,20 @@ ASSETS = {
     'monk-hood': ('suits', 'donitz_monk_robe_hood'),
     'monk-hood-off': ('suits', 'donitz_monk_robe_hood_off'),
     'warrior-helmet': ('hats', 'culturalibre_warrior_helmet'),
+    'hair-short': ('hair01', 'culturalibre_hair_02'),
+    'hair-long': ('hair01', 'culturalibre_hair_01'),
+    'hair-swept': ('hair01', 'culturalibre_hair_05'),
+    'hair-tousled': ('hair01', 'culturalibre_hair_06'),
+    'hair-inverted-bob': ('hair01', 'toigo_inverted_bob'),
+    'hair-bangs': ('hair01', 'toigo_blunt_bob_with_bangs'),
+    'hair-quiff': ('hair02', 'elvs_maxwell_hair'),
+    'hair-afro': ('hair02', 'elvs_micky_afro'),
+    'hair-updo': ('hair02', 'elvs_50s_updo'),
+    'hair-braided-bun': ('hair02', 'elvs_braid_bun'),
 }
 
-def pack(z, folder):
-    prefix = f'clothes/{folder}/'
+def pack(z, folder, directory='clothes'):
+    prefix = f'{directory}/{folder}/'
     mapping = z.read(prefix + folder + '.mhclo').decode()
     match = re.search(r'^obj_file\s+([^\r\n]+)', mapping, re.M)
     if not match or not re.search(r'^basemesh\s+hm08\s*$', mapping, re.M):
@@ -41,16 +51,25 @@ def pack(z, folder):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('suits', type=pathlib.Path, help='Official suits02_cc0.zip')
-    p.add_argument('hats', type=pathlib.Path, help='Official hats02_cc0.zip')
+    p.add_argument('suits', nargs='?', type=pathlib.Path, help='Official suits02_cc0.zip')
+    p.add_argument('hats', nargs='?', type=pathlib.Path, help='Official hats02_cc0.zip')
+    p.add_argument('--hair01', type=pathlib.Path, help='Official hair01 CC0 ZIP')
+    p.add_argument('--hair02', type=pathlib.Path, help='Official hair02 CC-BY ZIP')
     args = p.parse_args()
+    if not any(vars(args).values()):
+        p.error('Supply at least one asset pack')
     OUT.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(args.suits) as suits, zipfile.ZipFile(args.hats) as hats:
-        for key, (archive, folder) in ASSETS.items():
-            data = pack({'suits': suits, 'hats': hats}[archive], folder)
-            target = OUT / (key + '.json.gz')
-            target.write_bytes(gzip.compress(data, mtime=0))
-            print(target.name, target.stat().st_size)
+    for archive, path in vars(args).items():
+        if path is None:
+            continue
+        with zipfile.ZipFile(path) as z:
+            for key, (kind, folder) in ASSETS.items():
+                if kind != archive:
+                    continue
+                data = pack(z, folder, 'hair' if kind.startswith('hair') else 'clothes')
+                target = OUT / (key + '.json.gz')
+                target.write_bytes(gzip.compress(data, mtime=0))
+                print(target.name, target.stat().st_size)
 
 if __name__ == '__main__':
     main()

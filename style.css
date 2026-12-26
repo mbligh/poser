@@ -25,3 +25,8 @@ select{font:inherit;color:var(--text);background:#28313d;border:1px solid #3b485
 #cuts{display:flex;gap:4px;margin-top:8px}
 #cuts button{flex:auto;padding:7px 4px;font-size:13px;white-space:nowrap}
 #clothing p,#clothing-hint{margin:7px 0}
+#detail-controls{margin-top:12px}
+#detail-controls details{border-top:1px solid var(--line);padding:7px 0}
+#detail-controls details summary{color:var(--text);font-size:13px}
+#detail-controls details details{margin-top:8px;padding-left:6px}
+#detail-controls .shape-ends{font-size:10px}

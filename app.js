@@ -1,3 +1,4 @@
+import { loadDetails, detailOffsets } from './detail-shapes.js';
 import { garment } from './clothing.js';
 import * as T from 'three';
 import { Male, Female, Child, getStage } from 'mannequin';
@@ -189,7 +190,7 @@ const bodyPresets = {
  Halfling: [45,62,32, 0, 5, 0, 38],
  Orc:      [82,70,98,69,15,96, 70]
 };
-let bodyRig=null,shapePack;
+let bodyRig=null,shapePack,detailPack;
 async function loadShapeRig(scene){
  if(!shapePack){
   const response=await fetch('vendor/bundled/shapes-v2.bin');
@@ -218,9 +219,10 @@ async function loadShapeRig(scene){
   new Int16Array(shapePack,4+offset+keys.byteLength+i*length*2,length)]));
  mesh.geometry.computeBoundingBox();
  const baseHeight=mesh.geometry.boundingBox.getSize(new T.Vector3()).y;
+ detailPack ||= await loadDetails(count,bones.length);
  const base=Float32Array.from(keys,x=>x/100000),skinIndex=[];
  indices.forEach((id,i)=>skinIndex[id]=i);
- return {mesh,base,points:base.slice(),skinIndex,nearest,tights,original,indices,pivots,deltas,count,baseHeight,heightRatio:1,values:[...bodyPresets.Human]};
+ return {mesh,details:detailPack,detailValues:{},base,points:base.slice(),skinIndex,nearest,tights,original,indices,pivots,deltas,count,baseHeight,heightRatio:1,values:[...bodyPresets.Human]};
 }
 
 function shapeBody(values){
@@ -239,12 +241,14 @@ function shapeBody(values){
   add(sex+'ideal',fraction*hero);
  }
  add('ears',ears);
+ const details=detailOffsets(bodyRig.details,bodyRig.detailValues,(count+pivots.length)*3);
  const height=2*stature-1;
  function deform(point,index){
   const i=index*3;
   for(const [delta,w] of layers){
    point.x+=delta[i]*w;point.y+=delta[i+1]*w;point.z+=delta[i+2]*w;
   }
+  point.x+=details[i];point.y+=details[i+1];point.z+=details[i+2];
   // Shorten the legs more than the trunk. Leave head and foot height alone.
   const y=point.y,legs=T.MathUtils.clamp(y,-.73,0),torso=T.MathUtils.clamp(y,0,.58);
   point.y+=height*(legs*.40+torso*.18);
@@ -285,15 +289,15 @@ function renderShape(){
  $('shape').hidden=$('standing-height').hidden=!bodyRig;
  $('height-label').textContent=bodyRig?'Human scale (mm)':'Figure height (mm)';
  if(!bodyRig)return;
- const box=$('shape-controls'),menu=$('shape-preset');
- box.replaceChildren();
+ const box=$('shape-controls'),advanced=$('detail-controls'),menu=$('shape-preset');
+ box.replaceChildren();advanced.replaceChildren();
  function syncPreset(){
-  menu.value=Object.keys(bodyPresets).find(name=>bodyPresets[name].every((v,i)=>v===bodyRig.values[i]))||'Custom';
+  menu.value=Object.keys(bodyRig.detailValues).length?'Custom':Object.keys(bodyPresets).find(name=>bodyPresets[name].every((v,i)=>v===bodyRig.values[i]))||'Custom';
  }
  menu.replaceChildren(...[...Object.keys(bodyPresets),'Custom'].map(name=>new Option(name,name)));
  menu.lastChild.disabled=true;
  syncPreset();
- menu.onchange=()=>{shapeBody(bodyPresets[menu.value]);renderShape();};
+ menu.onchange=()=>{bodyRig.detailValues={};shapeBody(bodyPresets[menu.value]);renderShape();};
  shapeFields.forEach(([key,label,low,high],i)=>{
   const field=document.createElement('div');
   slider(field,label,bodyRig.values[i],0,100,1,value=>{
@@ -308,6 +312,35 @@ function renderShape(){
   }
   field.append(ends);box.append(field);
  });
+ function addField(container,f){
+  const field=document.createElement('div');
+  slider(field,f.label,bodyRig.detailValues[f.id]||0,f.min,100,1,value=>{
+   if(value)bodyRig.detailValues[f.id]=value;else delete bodyRig.detailValues[f.id];
+   shapeBody(bodyRig.values);syncPreset();
+  });
+  const input=field.querySelector('input');
+  input.dataset.detail=f.id;
+  input.setAttribute('aria-description',f.ends.join(' to '));
+  const ends=document.createElement('div');ends.className='shape-ends';
+  for(const label of f.ends){const span=document.createElement('span');span.textContent=label;ends.append(span);}
+  field.append(ends);container.append(field);
+ }
+ function subsection(container,label){
+  const details=document.createElement('details'),summary=document.createElement('summary');
+  summary.textContent=label;details.append(summary);container.append(details);return details;
+ }
+ for(const section of bodyRig.details.sections){
+  const details=subsection(advanced,section.name);
+  for(const f of section.primary)addField(details,f);
+  if(section.separate.length){
+   const corrections=subsection(details,'Left / right corrections');
+   for(const f of section.separate)addField(corrections,f);
+  }
+ }
+ const reset=document.createElement('button');
+ reset.className='wide';reset.textContent='Reset detailed adjustments';
+ reset.onclick=()=>{bodyRig.detailValues={};shapeBody(bodyRig.values);renderShape();};
+ advanced.append(reset);
 }
 
 async function changeModel(type,data=null){
@@ -700,14 +733,21 @@ function renderAccessory(){
 }
 function download(data,name,type){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([data],{type}));a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
 function saveProject(){
- if(!model||loading)return;joints.forEach(syncJoint);const project={version:1,kind,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
+ if(!model||loading)return;joints.forEach(syncJoint);const project={version:1,kind,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
  download(JSON.stringify(project),'poser-project.json','application/json');
 }
 async function loadProject(file){
  const p=JSON.parse(await file.text());if(p.version!==1||!Object.hasOwn(names,p.kind))throw Error('Unsupported project.');
  await changeModel(p.kind,p.glb?unb64(p.glb):null);
- if(bodyRig&&p.shape){
-  shapeBody(shapeFields.map(([key],i)=>Number.isFinite(p.shape[key])?T.MathUtils.clamp(Math.round(p.shape[key]),0,100):bodyPresets.Human[i]));
+ if(bodyRig&&(p.shape||p.detailShape)){
+  for(const [id,value] of Object.entries(p.detailShape||{})){
+   const field=bodyRig.details.fields.get(id);
+   if(field&&Number.isFinite(value)){
+    const v=T.MathUtils.clamp(Math.round(value),field.min,100);
+    if(v)bodyRig.detailValues[id]=v;
+   }
+  }
+  shapeBody(shapeFields.map(([key],i)=>Number.isFinite(p.shape?.[key])?T.MathUtils.clamp(Math.round(p.shape[key]),0,100):bodyPresets.Human[i]));
   renderShape();
  }
  if(p.mannequinPosture&&joints[0]?.mannequin){model.posture=p.mannequinPosture;joints.forEach(j=>{if(!constrainMannequinAngles(j))resetJoint(j);syncJoint(j);});}else for(const j of joints){const values=p.pose?.[j.id];if(Array.isArray(values)&&values.length===j.axes.length&&values.every(Number.isFinite)){j.values=values.map((value,i)=>angleLimit(j,i,value));apply(j);}}

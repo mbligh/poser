@@ -40,13 +40,13 @@ Fitting uses the vertex mappings and scale references. Materials, body deletion 
 
 ## Shaping a miniature
 
-Select **MakeHuman · anatomical**, then open **Body shape** in the left sidebar. Choose Human, Elf, Dwarf, Halfling or Orc. Adjust gender, build, muscularity, height, age, proportions and ear shape independently. Human resets the shape without clearing the pose. The pose Reset button keeps the shape. Save project stores the slider values, pose, accessories and print settings.
+Select **MakeHuman · anatomical**, then open **Body shape** in the left sidebar. Choose Human, Elf, Dwarf, Halfling or Orc. Adjust gender, build, muscularity, height, age, proportions and ear shape independently. Below the seven main controls, 22 collapsible sections expose 425 detailed sliders. Paired targets share a signed slider, and mirrored limbs and face features have separate left/right corrections. Select a preset to reset the detailed adjustments. The Reset detailed adjustments button keeps the main sliders and current pose. Human resets the shape without clearing the pose. The pose Reset button keeps the shape. Save project stores the slider values, pose, accessories and print settings.
 
 **Human scale** sets the height of the original standing body. At 32 mm, the presets range from about 24 mm to 36 mm. Check the standing height shown under Print settings before exporting. Posing changes the final bounding box. A base and accessories can also change the overall height.
 
 These presets use blended human anatomy and pointed ears. They do not include equipment or separate creature sculpts. Check extreme combinations for intersections, especially around bent joints, and inspect thin ears in your slicer.
 
-The CC0 shape pack ships with Git. Only maintainers rebuilding it need Python with NumPy and internet access. Run `./build-shapes` from the project root to regenerate `vendor/bundled/shapes-v2.bin`. Source targets are cached under vendor/shape-source by upstream revision.
+The CC0 shape pack ships with Git. Only maintainers rebuilding it need Python with NumPy and internet access. Run `./build-shapes` from the project root to regenerate `vendor/bundled/shapes-v2.bin`. Source targets are cached under vendor/shape-source by upstream revision. The separate compressed detail pack contains 648 independent targets, including adult-neutral breast size/firmness and facial expression units averaged across the three upstream variants. The hundreds of age, gender, weight, height and muscle combination targets are inputs to MakeHuman’s macro system and are not individual sliders. To rebuild the detail pack, obtain the pinned MakeHuman source revision named in build-shapes and run `./build-detail-shapes /path/to/makehuman/data` with NumPy. Both packs ship in Git. Restart the server after updating to allow the new detail-shapes.js module.
 
 ## Dependencies and credits
 
@@ -58,4 +58,4 @@ The CC0 shape pack ships with Git. Only maintainers rebuilding it need Python wi
 
 ## Browser regression test
 
-With the app running locally, run `node tests/drag.cjs` and `node tests/shapes.cjs` in an environment with Playwright and Chromium installed. This optional developer test exercises mannequin and MakeHuman dragging, axis locks, camera orbit, pose save/reload and STL export. It is independent of the Debian runtime dependencies. Set `PLAYWRIGHT_MODULE`, `CHROME_BIN` and `POSER_URL` if using a non-default test environment.
+With the app running locally, run `node tests/drag.cjs`, `node tests/shapes.cjs` and `node tests/equipment.cjs` in an environment with Playwright and Chromium installed. Run `node tests/detail-shapes.cjs` to verify target coverage and unique sliders without a browser. This optional developer test suite exercises mannequin and MakeHuman dragging, axis locks, camera orbit, pose save/reload and STL export. It is independent of the Debian runtime dependencies. Set `PLAYWRIGHT_MODULE`, `CHROME_BIN` and `POSER_URL` if using a non-default test environment.

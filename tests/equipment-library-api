@@ -65,6 +65,12 @@ def main():
             assert request(port, "/"+meta["id"]) == record
             request(port, method="POST", data={**record,"grip":{"finger1-1.L":[0,0,-20]}}, expected=400)
             request(port, method="POST", data={**record,"item":{**item,"data":"bad!"}}, expected=400)
+            replacement = {**record, "grip": None, "item": {**item, "name": "Head blend", "slot": "Head", "joint": "head", "replacement": "Head", "neckBlend": .5}}
+            head = request(port, method="POST", data=replacement, expected=201)
+            assert request(port, "/"+head["id"]) == replacement
+            for invalid in (-1, .01, 3, "0.5"):
+                request(port, method="POST", data={**replacement, "item": {**replacement["item"], "neckBlend": invalid}}, expected=400)
+            request(port, "/"+head["id"], "DELETE")
             request(port, "/..%2Fserve", expected=404)
         with server(directory) as port:
             assert request(port) == [meta]

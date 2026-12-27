@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Exact body/head union and narrowly localized surface blending in print mm."""
+import bpy
+import bmesh
+import heapq
+import math
+import sys
+from mathutils import Vector
+
+body_path, head_path, destination, width_text = sys.argv[sys.argv.index("--") + 1:]
+width = float(width_text)
+EPS = 1e-5
+
+
+def fail(message):
+    print("NECK_BLEND_ERROR: " + message, flush=True)
+    raise SystemExit(1)
+
+
+def import_solid(path, name, material):
+    bpy.ops.object.select_all(action="DESELECT")
+    bpy.ops.wm.stl_import(filepath=path)
+    objects = [o for o in bpy.context.selected_objects if o.type == "MESH"]
+    if len(objects) != 1:
+        fail(name + " must contain one STL mesh.")
+    obj = objects[0]
+    bpy.context.view_layer.objects.active = obj
+    if not all(math.isfinite(v) and 0 < v <= 400 for v in obj.dimensions):
+        fail(name + " has invalid dimensions.")
+    obj.data.materials.clear()
+    obj.data.materials.append(material)
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=EPS)
+    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+    if not bm.faces or any(not edge.is_manifold for edge in bm.edges):
+        fail(name + " is not a closed mesh. Repair that mesh or turn Neck blend off.")
+    bm.to_mesh(obj.data)
+    bm.free()
+    return obj
+
+
+def seam_distances(bm):
+    """Geodesic distance along the mesh from the body/head Boolean seam."""
+    bm.verts.index_update()
+    bm.verts.ensure_lookup_table()
+    seam = {v for e in bm.edges if len(e.link_faces) == 2
+            and e.link_faces[0].material_index != e.link_faces[1].material_index
+            for v in e.verts}
+    if not seam:
+        fail("No neck intersection. Move the replacement head into the neck so the solids overlap.")
+    distances = {v: 0.0 for v in seam}
+    queue = [(0., v.index) for v in seam]
+    heapq.heapify(queue)
+    while queue:
+        dist, idx = heapq.heappop(queue)
+        vert = bm.verts[idx]
+        if dist != distances[vert]:
+            continue
+        for edge in vert.link_edges:
+            other = edge.other_vert(vert)
+            candidate = dist + edge.calc_length()
+            if candidate < width and candidate < distances.get(other, math.inf):
+                distances[other] = candidate
+                heapq.heappush(queue, (candidate, other.index))
+    return distances
+
+
+bpy.ops.object.select_all(action="SELECT")
+bpy.ops.object.delete(use_global=False)
+body = import_solid(body_path, "Original body", bpy.data.materials.new("Body"))
+head = import_solid(head_path, "Replacement head", bpy.data.materials.new("Head"))
+bpy.context.view_layer.objects.active = body
+body.select_set(True)
+head.select_set(False)
+modifier = body.modifiers.new("Neck union", "BOOLEAN")
+modifier.operation = "UNION"
+modifier.solver = "EXACT"
+modifier.material_mode = "TRANSFER"
+modifier.object = head
+bpy.ops.object.modifier_apply(modifier=modifier.name)
+bpy.data.objects.remove(head, do_unlink=True)
+
+bm = bmesh.new()
+bm.from_mesh(body.data)
+bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=EPS)
+if not bm.faces or any(not e.is_manifold for e in bm.edges):
+    fail("Neck union was not manifold. Check the head is closed and overlaps the neck.")
+# Subdivide only edges wholly within the blend band, allowing a smooth
+# transition on relatively coarse neck meshes without remeshing the figure.
+for _ in range(2):
+    dist = seam_distances(bm)
+    edges = [e for e in bm.edges if all(v in dist for v in e.verts)
+             and e.calc_length() > width / 3]
+    if not edges:
+        break
+    bmesh.ops.subdivide_edges(bm, edges=edges, cuts=1, use_grid_fill=True)
+dist = seam_distances(bm)
+original = {v: v.co.copy() for v in dist}
+# Weighted Laplacian with compact support and a displacement limit.
+# Everything outside the geodesic blend width stays at its exact position.
+for _ in range(20):
+    moved = {}
+    for v, d in dist.items():
+        neighbors = [e.other_vert(v) for e in v.link_edges]
+        if not neighbors:
+            continue
+        weights = [1 / max((n.co-v.co).length, width*.04) for n in neighbors]
+        average = sum((n.co*w for n, w in zip(neighbors, weights)), Vector()) / sum(weights)
+        t = 1 - d / width
+        target = v.co.lerp(average, .45*t*t*(3-2*t))
+        offset = target-original[v]
+        if offset.length > width*.4:
+            target = original[v]+offset.normalized()*width*.4
+        moved[v] = target
+    for v, position in moved.items():
+        v.co = position
+# Triangulate explicitly before checking the final topology. STL's implicit
+# n-gon tessellation can otherwise introduce duplicate internal diagonals.
+bmesh.ops.triangulate(bm, faces=list(bm.faces), quad_method="BEAUTY", ngon_method="BEAUTY")
+# Remove tessellation artifacts consisting of a pair of coincident,
+# oppositely oriented faces. Do not touch legitimate surface triangles.
+bm.normal_update()
+bm.verts.index_update()
+face_sets = {}
+for face in bm.faces:
+    key = tuple(sorted(v.index for v in face.verts))
+    face_sets.setdefault(key, []).append(face)
+duplicates = [f for pair in face_sets.values() if len(pair) == 2 and pair[0].normal.dot(pair[1].normal) < -.99 for f in pair]
+if duplicates:
+    bmesh.ops.delete(bm, geom=duplicates, context="FACES_ONLY")
+    bmesh.ops.delete(bm, geom=[e for e in bm.edges if not e.link_faces], context="EDGES")
+bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+if any(not e.is_manifold for e in bm.edges):
+    fail("Neck blend was not manifold.")
+bm.to_mesh(body.data)
+bm.free()
+body.data.update()
+bpy.ops.wm.stl_export(filepath=destination, export_selected_objects=True)

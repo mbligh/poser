@@ -18,10 +18,10 @@ function topology(){
   const a=indices[g.index.getX(i+j)],b=indices[g.index.getX(i+(j+1)%3)],k=[a,b].sort((a,b)=>a-b).join(':');
   const counts=edges.get(k)||[0,0];counts[0]++;counts[1]+=a<b?1:-1;edges.set(k,counts);
  }
- return [g.index.count/3,[...edges.values()].filter(([n])=>n===1).length,[...edges.values()].filter(([n,w])=>n===2&&w).length];
+ return [g.index.count/3,[...edges.values()].filter(([n])=>n===1).length,[...edges.values()].filter(([n,w])=>n===2&&w).length,[...edges.values()].filter(([n])=>n>2).length];
 }
 const before=topology();accessories.push({replacement:'Head'});updateHeadMask();const after=topology();console.log({before,after});
-assert(after[0]<before[0]);assert(after[1]<=before[1]);assert(after[2]<=before[2]);
+assert(after[0]<before[0]);assert(after[1]<=before[1]);assert(after[2]<=before[2]);assert.equal(after[3],0);
 for(let level=1;level<=2;level++){
  const smooth=smoothBody(mesh,original,level);smooth.computeBoundingBox();console.log(level,smooth.boundingBox.max.y,smooth.index.count);
  assert(smooth.boundingBox.max.y<.612);assert(smooth.index.array.every(i=>i<smooth.attributes.position.count));

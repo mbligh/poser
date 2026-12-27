@@ -58,6 +58,8 @@ def validate_equipment(payload):
             raise ValueError("Invalid catalog item.")
     if "replacement" in item and (item["replacement"] != "Head" or rig != "makehuman" or item["slot"] != "Head" or item.get("joint") != "head" or "data" not in item):
         raise ValueError("Invalid replacement head.")
+    if "neckBlend" in item and ("replacement" not in item or type(item["neckBlend"]) not in (int, float) or not (item["neckBlend"] == 0 or .05 <= item["neckBlend"] <= 2)):
+        raise ValueError("Invalid neck blend width.")
     grip = payload.get("grip")
     if grip is not None:
         if not isinstance(grip, dict) or len(grip) > 15 or any(
@@ -200,10 +202,65 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         except OSError:
             return self.fail(500, "Could not save equipment to the server.")
 
+    def blend_neck(self, query):
+        if self.headers.get("Content-Type") != "application/octet-stream":
+            return self.fail(415, "Expected two binary STL meshes.")
+        try:
+            width = float(urllib.parse.parse_qs(query.query)["width"][0])
+            size = int(self.headers["Content-Length"])
+            if not .05 <= width <= 2 or not 172 <= size <= MAX_BYTES:
+                raise ValueError()
+        except (KeyError, ValueError, TypeError):
+            return self.fail(400, "Invalid neck blend width or mesh length.")
+        blender = shutil.which("blender")
+        if not blender:
+            return self.fail(503, "Install Blender on the Poser server or set Neck blend to zero.")
+        if not REPAIR.acquire(blocking=False):
+            return self.fail(429, "Another mesh operation is running. Try again shortly.")
+        try:
+            self.connection.settimeout(30)
+            raw = self.rfile.read(size)
+            if len(raw) != size:
+                return self.fail(400, "Incomplete mesh data.")
+            n = struct.unpack_from("<I", raw)[0]
+            if not 84 <= n <= len(raw)-88:
+                return self.fail(400, "Invalid body mesh length.")
+            body, head = raw[4:4+n], raw[4+n:]
+            if any(84+50*struct.unpack_from("<I", part, 80)[0] != len(part) for part in (body, head)):
+                return self.fail(400, "Malformed binary STL.")
+            with tempfile.TemporaryDirectory(prefix="poser-neck-") as tmp:
+                src, hat, dst = (pathlib.Path(tmp)/name for name in ("body.stl", "head.stl", "output.stl"))
+                src.write_bytes(body)
+                hat.write_bytes(head)
+                proc = subprocess.run([blender, "-b", "--factory-startup", "-t", "2", "--python-exit-code", "1",
+                                       "--python", str(ROOT/"blend-neck"), "--", str(src), str(hat), str(dst), str(width)],
+                                      capture_output=True, text=True, timeout=180)
+                if proc.returncode or not dst.exists():
+                    for line in (proc.stdout+"\n"+proc.stderr).splitlines():
+                        if line.startswith("NECK_BLEND_ERROR: "):
+                            return self.fail(422, line.removeprefix("NECK_BLEND_ERROR: "))
+                    print(proc.stdout[-3000:], proc.stderr[-3000:], flush=True)
+                    return self.fail(422, "Neck blend failed. Check the head overlaps the neck and both meshes are closed.")
+                data = dst.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "model/stl")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+        except subprocess.TimeoutExpired:
+            return self.fail(504, "Neck blend exceeded three minutes.")
+        except (OSError, ValueError) as e:
+            print(e, flush=True)
+            return self.fail(400, "Invalid or interrupted neck blend request.")
+        finally:
+            REPAIR.release()
+
     def do_POST(self):
         query = urllib.parse.urlsplit(self.path)
         if query.path == "/api/equipment":
             return self.save_equipment()
+        if query.path == "/blend-neck":
+            return self.blend_neck(query)
         if query.path != "/repair":
             return self.fail(404, "Unknown service.")
         if self.headers.get("Content-Type") != "application/octet-stream":

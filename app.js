@@ -47,7 +47,7 @@ for(const [side,label] of [['L','Left'],['R','Right']]){
 const cesiumNames={Skeleton_torso_joint_1:'Hips',Skeleton_torso_joint_2:'Spine',torso_joint_3:'Chest',Skeleton_neck_joint_1:'Neck',Skeleton_neck_joint_2:'Head',
  Skeleton_arm_joint_R:'Right shoulder',Skeleton_arm_joint_R__2_:'Right elbow',Skeleton_arm_joint_R__3_:'Right wrist',Skeleton_arm_joint_L__4_:'Left shoulder',Skeleton_arm_joint_L__3_:'Left elbow',Skeleton_arm_joint_L__2_:'Left wrist',
  leg_joint_R_1:'Right hip',leg_joint_R_2:'Right knee',leg_joint_R_3:'Right ankle',leg_joint_R_5:'Right foot',leg_joint_L_1:'Left hip',leg_joint_L_2:'Left knee',leg_joint_L_3:'Left ankle',leg_joint_L_5:'Left foot'};
-let drag=null,detailPreview=null;
+let drag=null,detailPreview=null,previewRevision=0,previewPending=false;
 let model,kind='makehuman',joints=[],selected=null,accessories=[],activeAccessory=null,glbData=null,busy=false,loading=false;
 const rad=T.MathUtils.degToRad, v=new T.Vector3();
 const msg=x=>$('status').textContent=x;
@@ -707,7 +707,7 @@ function finishDrag(e){
  if(d.moved){align();renderSliders();msg('Pose updated');}
 }
 canvas.addEventListener('pointerdown',e=>{
- if(loading||!model||detailPreview||drag||![0,1,2].includes(e.button)||e.altKey)return;
+ if(loading||!model||detailPreview||previewPending||drag||![0,1,2].includes(e.button)||e.altKey)return;
  const grab=pickGrab(e);if(!grab)return;
  e.preventDefault();e.stopImmediatePropagation();orbit.enabled=false;
  select(grab.joint);
@@ -780,14 +780,28 @@ function updateHeadMask(){
     next.delete(id);loop.push(vertex);id=ids[vertex];
    }while(id!==first);
    if(id!==first||loop.length<3)continue;
-   const contour=loop.map(v=>new T.Vector2(original[3*v],original[3*v+2]));
-   for(const tri of T.ShapeUtils.triangulateShape(contour,[])){
-    // Earcut can normalize winding: match the directed neck boundary.
-    const a=contour[tri[0]],b=contour[tri[1]],c=contour[tri[2]];
-    const positive=(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x)>0;
-    if(positive!== (T.ShapeUtils.area(contour)>0))tri.reverse();
-    kept.push(...tri.map(i=>loop[i]));
+   // The projected neck contour may admit several triangulations.
+   // Avoid diagonals already used by retained skin faces: duplicating such
+   // an edge creates four incident triangles (a non-manifold neck cap).
+   // Try each cyclic earcut start, selecting the first valid triangulation.
+   let cap=null;
+   for(let shift=0;shift<loop.length&&!cap;shift++){
+    const ring=loop.slice(shift).concat(loop.slice(0,shift));
+    const contour=ring.map(v=>new T.Vector2(original[3*v],original[3*v+2]));
+    const tris=T.ShapeUtils.triangulateShape(contour,[]),area=T.ShapeUtils.area(contour);
+    if(tris.length!==ring.length-2||tris.some(tri=>tri.some((i,k)=>{
+     const edge=key(ring[i],ring[tri[(k+1)%3]]);
+     return edges.has(edge)&&!removed.has(edge);
+    })))continue;
+    cap=tris.flatMap(tri=>{
+     const a=contour[tri[0]],b=contour[tri[1]],c=contour[tri[2]];
+     const positive=(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x)>0;
+     if(positive!==(area>0))tri.reverse();
+     return tri.map(i=>ring[i]);
+    });
    }
+   if(!cap)throw Error('Could not triangulate a closed neck cap.');
+   kept.push(...cap);
   }
   if(kept.length>start)newGroups.push({start,count:kept.length-start,materialIndex:0});
   rig.headMask={index,groups,used:new Set(kept)};
@@ -823,6 +837,7 @@ function addAccessory(data,name,j,transform=null,replacement=null){
  }
  if(replacement){
   a.replacement=replacement;a.slot=slot='Head';$('anchor').value=j.id;
+  a.neckBlend=Number.isFinite(a.neckBlend)?T.MathUtils.clamp(Math.round(a.neckBlend*20)/20,0,2):0;
   if(!transform)fitReplacementHead(a);
  }
  if(Number.isInteger(a.color))setEquipmentColor(a,a.color);a.dimensions=validDimensions(a.dimensions);initAccessoryRotation(a);
@@ -1131,7 +1146,17 @@ function setEquipmentColor(a,color){
 }
 function renderAccessory(){
  const box=$('accessory-edit');box.replaceChildren();const a=activeAccessory;if(!a)return;
- if(a.replacement){const hint=document.createElement('p');hint.className='muted';hint.textContent='Original head hidden. Adjust the replacement to overlap the neck. Remove this item to restore the original head.';box.append(hint);}
+ if(a.replacement){
+  const hint=document.createElement('p');hint.className='muted';hint.textContent='Original head hidden. Adjust the replacement to overlap the neck. Remove this item to restore the original head.';box.append(hint);
+  const {el}=slider(box,'Neck blend (mm)',a.neckBlend,0,2,.05,value=>{
+   if(value>0&&a.neckBlend===0)$('repair').checked=false;
+   a.neckBlend=value;if(previewPending){clearDetailPreview();msg('Blend setting changed · preview again after the current operation');}
+  });
+  el.onchange=()=>{if(detailPreview){clearDetailPreview();previewDetail(true);}};
+  const preview=document.createElement('button');preview.id='preview-neck';preview.className='wide';preview.textContent='Preview neck blend';preview.disabled=previewPending;
+  preview.onclick=()=>{if(a.neckBlend<=0){msg('Set Neck blend above zero first');return;}previewDetail(true);};box.append(preview);
+  const explanation=document.createElement('p');explanation.className='muted';explanation.textContent='0 = off. Blend only within this distance of the join at print size. Requires overlapping closed meshes and Blender. Keep whole-figure voxel repair off to preserve detail.';box.append(explanation);
+ }
  const colorLabel=document.createElement('label'),colorInput=document.createElement('input');
  colorLabel.textContent='Colour';colorInput.type='color';colorInput.value='#'+a.mesh.material.color.getHexString();
  colorInput.onchange=()=>{setEquipmentColor(a,parseInt(colorInput.value.slice(1),16));if(bodyRig&&catalog[a.source?.asset]?.hair){bodyRig.appearance.hair=colorInput.value;$('hair-color').value=colorInput.value;}align();};
@@ -1255,7 +1280,7 @@ function equipmentRecord(a,name,withGrip){
   const j=joints.find(j=>j.id===a.joint);
   if(!j)throw Error('Attachment joint no longer exists.');
   Object.assign(item,{joint:a.joint,scale:a.scale,factor:a.factor,position:a.position.slice(),rotation:a.rotation.slice(),rotationQuat:a.rotationQuat.slice(),dimensions:a.dimensions.slice(),figureStretch:a.figureStretch.slice(),boneScale:j.target.getWorldScale(new T.Vector3()).x,mirrored:a.mirrored===true});
-  if(a.catalog)item.catalog=a.catalog;else item.data=b64(a.data);if(a.replacement)item.replacement=a.replacement;
+  if(a.catalog)item.catalog=a.catalog;else item.data=b64(a.data);if(a.replacement){item.replacement=a.replacement;item.neckBlend=a.neckBlend;}
  }
  return {version:1,rig:rigKey(),item,grip:withGrip?captureGrip(a):null};
 }
@@ -1291,11 +1316,12 @@ function equipEquipmentRecord(record){
  else{
   const j=joints.find(j=>j.id===a.joint);if(!j)throw Error('Attachment joint is unavailable.');
   // Imported items have a fixed physical size at the normalized figure scale.
-  const transform=Object.fromEntries(['name','slot','joint','scale','factor','position','rotation','rotationQuat','dimensions','figureStretch','mirrored','color','replacement'].filter(k=>Object.hasOwn(a,k)).map(k=>[k,a[k]]));
+  const transform=Object.fromEntries(['name','slot','joint','scale','factor','position','rotation','rotationQuat','dimensions','figureStretch','mirrored','color','replacement','neckBlend'].filter(k=>Object.hasOwn(a,k)).map(k=>[k,a[k]]));
   if(a.catalog)addCatalog(a.catalog,a.slot,transform);
   else{
    transform.scale=a.scale*a.boneScale/j.target.getWorldScale(new T.Vector3()).x;
    addAccessory(unb64(a.data),a.name,j,transform);
+   if(a.replacement&&a.neckBlend>0)$('repair').checked=false;
   }
   if(record.grip){
    activeAccessory.savedGrip=record.grip;applySavedGrip(record.grip);renderAccessory();
@@ -1385,6 +1411,7 @@ async function loadProject(file){
  align();frame();renderSliders();msg('Project loaded');
 }
 function clearDetailPreview(){
+ previewRevision++;
  if(!detailPreview)return;
  scene.remove(detailPreview);disposable(detailPreview);detailPreview=null;
  root.visible=true;handles.visible=$('markers').checked;
@@ -1402,13 +1429,14 @@ function bakePose(level,preview=false){
    const count=o.geometry.attributes.position.count,points=new Float32Array(count*3);
    for(let i=0;i<count;i++){o.getVertexPosition(i,v);v.applyMatrix4(o.matrixWorld).toArray(points,i*3);}
    const a=accessories.find(a=>a.mesh===o&&a.source);let g;
-   if(level&&o===bodyRig?.mesh)g=smoothBody(o,points,level,preview&&Array.isArray(o.material));
+   if(level&&o===bodyRig?.mesh)g=smoothBody(o,points,level,preview&&Array.isArray(o.material)&&!blendHead());
    else if(level&&a&&o.userData.detailSurface)g=detailedGarment(o,points,level,a.source.cut,a.folds,pose,o.getWorldScale(new T.Vector3()).x);
    else{
     g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(points,3));
     if(o.geometry.index)g.setIndex(o.geometry.index.clone());g.computeVertexNormals();
    }
-   group.add(new T.Mesh(g,Array.isArray(o.material)&&!preview?clay:o.material));
+   const baked=new T.Mesh(g,Array.isArray(o.material)&&(!preview||(o===bodyRig?.mesh&&blendHead()))?clay:o.material);
+   baked.userData.sourceMesh=o;group.add(baked);
   });
   // Subdivision can lift the soles slightly. Retain the original figure /
   // base contact by translating the complete refined snapshot together.
@@ -1419,35 +1447,78 @@ function bakePose(level,preview=false){
   return group;
  }catch(e){disposable(group);throw e;}
 }
-function previewDetail(){
- if(loading||busy||!model)return;
- if(detailPreview){clearDetailPreview();msg('Editing pose');return;}
- const level=Number($('quality').value);
- if(!level){msg('Choose Smooth or Fine detail first');return;}
+function blendHead(){return accessories.find(a=>a.replacement==='Head'&&a.neckBlend>0);}
+async function applyNeckBlend(group,settings,head=blendHead(),preview=false){
+ if(!head)return;
+ const bodyMesh=group.children.find(o=>o.userData.sourceMesh===bodyRig?.mesh);
+ const headMesh=group.children.find(o=>o.userData.sourceMesh===head.mesh);
+ if(!bodyMesh||!headMesh)throw Error('Replacement head or body missing from baked mesh.');
+ const mm=settings.height/1.7,exporter=new STLExporter();
+ function raw(mesh){
+  // A disposable wrapper scales to real print millimetres, without
+  // changing original baked positions or material/texture state.
+  const wrapper=new T.Mesh(mesh.geometry);wrapper.scale.setScalar(mm);wrapper.updateMatrixWorld(true);
+  const binary=exporter.parse(wrapper,{binary:true});
+  return new Uint8Array(binary.buffer,binary.byteOffset,binary.byteLength);
+ }
+ const body=raw(bodyMesh),hat=raw(headMesh),payload=new Uint8Array(4+body.length+hat.length);
+ new DataView(payload.buffer).setUint32(0,body.length,true);payload.set(body,4);payload.set(hat,4+body.length);
+ const response=await fetch('/blend-neck?width='+head.neckBlend,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:payload});
+ if(!response.ok)throw Error(await response.text());
+ const geometry=new STLLoader().parse(await response.arrayBuffer());geometry.scale(1/mm,1/mm,1/mm);
+ // STL has face normals. Average coincident normals for a smooth clay
+ // preview without moving vertices, welding topology or losing detail.
+ if(preview){
+ const p=geometry.attributes.position,n=geometry.attributes.normal,sums=new Map(),keys=[];
+ for(let i=0;i<p.count;i++){
+  const key=[p.getX(i),p.getY(i),p.getZ(i)].join(',');keys.push(key);
+  if(!sums.has(key))sums.set(key,new T.Vector3());
+  sums.get(key).add(new T.Vector3().fromBufferAttribute(n,i));
+ }
+ for(const normal of sums.values())normal.normalize();
+ for(let i=0;i<p.count;i++){const v=sums.get(keys[i]);n.setXYZ(i,v.x,v.y,v.z);}
+ n.needsUpdate=true;
+ }
+ group.remove(bodyMesh,headMesh);bodyMesh.geometry.dispose();headMesh.geometry.dispose();
+ group.add(new T.Mesh(geometry,clay));
+}
+async function previewDetail(force=false){
+ if(loading||busy||previewPending||!model)return;
+ if(detailPreview){clearDetailPreview();if(!force){msg('Editing pose');return;}}
+ const settings=printSettings(),head=blendHead();
+ if(!settings.quality&&!head){msg('Choose Smooth or Fine detail first');return;}
  finishDrag();
- msg('Building detail preview…');
+ const revision=++previewRevision;
+ let group;
+ previewPending=true;$('preview-detail').disabled=true;$('export').disabled=true;if($('preview-neck'))$('preview-neck').disabled=true;
+ msg(head?'Blending neck preview…':'Building detail preview…');
  try{
-  detailPreview=bakePose(level,true);scene.add(detailPreview);root.visible=false;handles.visible=false;
+  group=bakePose(settings.quality,true);
+  if(head)await applyNeckBlend(group,settings,head,true);
+  if(revision!==previewRevision)return;
+  detailPreview=group;group=null;scene.add(detailPreview);root.visible=false;handles.visible=false;
   $('preview-detail').textContent='Edit pose';$('preview-detail').setAttribute('aria-pressed','true');
-  msg('Detail preview · orbit to inspect, or edit pose');
- }catch(e){console.error(e);msg('Preview failed: '+e.message);}
+  msg(head?'Neck blend preview · clay geometry · orbit to inspect':'Detail preview · orbit to inspect, or edit pose');
+ }catch(e){if(revision===previewRevision){console.error(e);msg('Preview failed: '+e.message);}}
+ finally{if(group)disposable(group);previewPending=false;$('preview-detail').disabled=false;$('export').disabled=false;if($('preview-neck'))$('preview-neck').disabled=false;}
 }
 async function exportModel(){
- if(busy||!model||loading)return;busy=true;$('export').disabled=true;msg('Baking posed mesh…');
+ if(busy||previewPending||!model||loading)return;busy=true;$('export').disabled=true;msg('Baking posed mesh…');
  let group;
  try{
-  align();const s=printSettings(),convert=new T.Matrix4().makeRotationX(Math.PI/2),scale=new T.Matrix4().makeScale(s.height/1.7,s.height/1.7,s.height/1.7);convert.premultiply(scale);
+  align();const exportKind=kind,s=printSettings(),convert=new T.Matrix4().makeRotationX(Math.PI/2),scale=new T.Matrix4().makeScale(s.height/1.7,s.height/1.7,s.height/1.7);convert.premultiply(scale);
   group=bakePose(s.quality);
   if(s.base){const g=base.geometry.clone();g.applyMatrix4(base.matrixWorld);group.add(new T.Mesh(g));}
+  if(blendHead()){msg('Blending neck…');await applyNeckBlend(group,s);}
   for(const o of group.children)o.geometry.applyMatrix4(convert);
   const raw=new STLExporter().parse(group,{binary:true});disposable(group);group=null;
   let result=raw;if(s.repair){msg('Blender is repairing mesh…');const response=await fetch('/repair?voxel='+s.voxel,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:raw});if(!response.ok)throw Error(await response.text());result=await response.arrayBuffer();}
-  download(result,'poser-'+kind+'-'+s.height+'mm.stl','model/stl');msg('STL exported');
+  download(result,'poser-'+exportKind+'-'+s.height+'mm.stl','model/stl');msg('STL exported');
  }catch(e){msg('Export failed: '+e.message);console.error(e);}finally{if(group)disposable(group);busy=false;$('export').disabled=false;}
 }
 document.querySelectorAll('[data-model]').forEach(b=>b.onclick=()=>changeModel(b.dataset.model).catch(()=>{}));
 document.querySelectorAll('[data-pose]').forEach(b=>b.onclick=()=>preset(b.dataset.pose));
-$('frame').onclick=frame;$('preview-detail').onclick=previewDetail;$('quality').onchange=()=>{clearDetailPreview();msg('Detail quality updated');};$('markers').onchange=updateHandles;$('reset-joint').onclick=()=>{if(selected){resetJoint(selected);align();renderSliders();}};
+$('frame').onclick=frame;$('preview-detail').onclick=()=>previewDetail();$('quality').onchange=()=>{clearDetailPreview();msg('Detail quality updated');};$('markers').onchange=updateHandles;$('reset-joint').onclick=()=>{if(selected){resetJoint(selected);align();renderSliders();}};
 for(const id of ['height','diameter','thickness','base'])$(id).onchange=align;
 $('replace-head').onclick=()=>$('head-file').click();
 $('import-glb').onclick=()=>$('glb-file').click();$('import-stl').onclick=()=>{if(selected)$('stl-file').click();else msg('Choose a joint first');};

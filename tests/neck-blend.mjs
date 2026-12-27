@@ -61,6 +61,7 @@ function fixture(level,offset=0,open=false){
 }
 try{
  for(let i=0;i<100;i++){try{if((await fetch('http://127.0.0.1:'+port+'/api/equipment')).ok)break;}catch{}await new Promise(r=>setTimeout(r,50));}
+ if(!process.env.POSER_TEST_HEAD_ONLY){
  for(const level of [0,1]){
   const {head,group,unrelated}=fixture(level);
   await blend(group,{height:32},head);
@@ -73,15 +74,46 @@ try{
  }
  const open=fixture(1,0,true);open.head.neckBlend=2;
  const capped=await blend(open.group,{height:32},open.head);
- assert.equal(capped,1,'Open neck ring must be capped');
+ assert.equal(capped.caps,1,'Open neck ring must be capped');
  const n=input.readUInt32LE(0),body=triangles(input.subarray(4,4+n)),hat=triangles(input.subarray(4+n)),result=triangles(output);
  topology(result);
  const distant=[...far(body,y=>y<8),...far(hat,y=>y>14)],out=far(result,y=>y<8||y>14);
  assert(distant.every(key=>out.has(key)),'Capping and maximum blend preserve distant vertices');
  console.log('Open head capped and fused at maximum width;',distant.length,'unchanged distant vertices');
+ // Add an extra triangular fin sharing a surface edge with two existing faces.
+ const broken=fixture(0),mesh2=broken.group.children[1];
+ const indices2=Array.from(mesh2.geometry.index.array);
+ const a=indices2[900],b=indices2[901];
+ // Reuse an edge but a different third vertex, making it non-manifold.
+ indices2.push(a,b,Math.floor(mesh2.geometry.attributes.position.count/2));
+ mesh2.geometry.setIndex(indices2);
+ await assert.rejects(blend(broken.group,{height:32},broken.head),/non-manifold edges/);
+ broken.head.headRepair=.06;
+ const fixed=await blend(broken.group,{height:32},broken.head);
+ assert.equal(fixed.repair,.06);
+ topology(triangles(output));
+ const repairedBody=triangles(input.subarray(4,4+input.readUInt32LE(0)));
+ const untouched=far(repairedBody,y=>y<9),out2=far(triangles(output),y=>y<9);
+ assert([...untouched].every(key=>out2.has(key)),'Head repair must preserve distant body vertices');
+ console.log('Non-manifold head repaired;',untouched.size,'unchanged distant body vertices');
  const {head,group}=fixture(0,1);
  await assert.rejects(blend(group,{height:32},head),/No neck intersection/);
  console.log('Disjoint replacement correctly rejected');
+ }
+ if(process.env.POSER_TEST_HEAD){
+  // Optional user-supplied mesh; never check personal assets into git.
+  const sample=fixture(0),data=fs.readFileSync(process.env.POSER_TEST_HEAD);
+  const geo=new STLLoader().parse(data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength));
+  geo.rotateX(-Math.PI/2);geo.center();geo.computeBoundingBox();
+  const size=geo.boundingBox.getSize(new T.Vector3()),scale=5.5/(32/1.7)/size.y;
+  geo.scale(scale,scale,scale);geo.translate(0,.72,.035);
+  sample.group.children[1].geometry.dispose();sample.group.children[1].geometry=geo;
+  sample.head.headRepair=Number(process.env.POSER_TEST_HEAD_REPAIR??.04);
+  const repaired=await blend(sample.group,{height:32},sample.head);
+  if(sample.head.headRepair)assert.equal(repaired.repair,sample.head.headRepair);else assert(repaired.local>0,'Defective triangles must be repaired locally');
+  topology(triangles(output));
+  console.log('User-supplied sample repaired and fused:',repaired);
+ }
 }finally{
  server.kill();await new Promise(resolve=>server.once('exit',resolve));fs.rmSync(dir,{recursive:true,force:true});
 }

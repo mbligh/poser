@@ -60,6 +60,8 @@ def validate_equipment(payload):
         raise ValueError("Invalid replacement head.")
     if "neckBlend" in item and ("replacement" not in item or type(item["neckBlend"]) not in (int, float) or not (item["neckBlend"] == 0 or .05 <= item["neckBlend"] <= 2)):
         raise ValueError("Invalid neck blend width.")
+    if "headRepair" in item and ("replacement" not in item or type(item["headRepair"]) not in (int, float) or not (item["headRepair"] == 0 or .02 <= item["headRepair"] <= .2)):
+        raise ValueError("Invalid head repair voxel size.")
     grip = payload.get("grip")
     if grip is not None:
         if not isinstance(grip, dict) or len(grip) > 15 or any(
@@ -206,12 +208,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if self.headers.get("Content-Type") != "application/octet-stream":
             return self.fail(415, "Expected two binary STL meshes.")
         try:
-            width = float(urllib.parse.parse_qs(query.query)["width"][0])
+            params = urllib.parse.parse_qs(query.query)
+            width = float(params["width"][0])
+            voxel = float(params.get("headRepair", ["0"])[0])
             size = int(self.headers["Content-Length"])
-            if not .05 <= width <= 2 or not 172 <= size <= MAX_BYTES:
+            if not .05 <= width <= 2 or not (voxel == 0 or .02 <= voxel <= .2) or not 172 <= size <= MAX_BYTES:
                 raise ValueError()
         except (KeyError, ValueError, TypeError):
-            return self.fail(400, "Invalid neck blend width or mesh length.")
+            return self.fail(400, "Invalid neck blend width, head repair voxel size or mesh length.")
         blender = shutil.which("blender")
         if not blender:
             return self.fail(503, "Install Blender on the Poser server or set Neck blend to zero.")
@@ -233,7 +237,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 src.write_bytes(body)
                 hat.write_bytes(head)
                 proc = subprocess.run([blender, "-b", "--factory-startup", "-t", "2", "--python-exit-code", "1",
-                                       "--python", str(ROOT/"blend-neck"), "--", str(src), str(hat), str(dst), str(width)],
+                                       "--python", str(ROOT/"blend-neck"), "--", str(src), str(hat), str(dst), str(width), str(voxel)],
                                       capture_output=True, text=True, timeout=180)
                 if proc.returncode or not dst.exists():
                     for line in (proc.stdout+"\n"+proc.stderr).splitlines():
@@ -249,7 +253,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                         caps = line.removeprefix("NECK_BLEND_HEAD_CAPS: ").strip()
                         if caps.isdecimal():
                             self.send_header("X-Poser-Head-Caps", caps)
-                        break
+                    elif line.startswith("NECK_BLEND_HEAD_LOCAL: "):
+                        count = line.removeprefix("NECK_BLEND_HEAD_LOCAL: ").strip()
+                        if count.isdecimal():
+                            self.send_header("X-Poser-Head-Local", count)
+                    elif line.startswith("NECK_BLEND_HEAD_REPAIR: "):
+                        self.send_header("X-Poser-Head-Repair", str(voxel))
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)

@@ -856,7 +856,7 @@ function addAccessory(data,name,j,transform=null,replacement=null){
  if(replacement){
   a.replacement=replacement;a.slot=slot='Head';$('anchor').value=j.id;
   a.neckBlend=Number.isFinite(a.neckBlend)?T.MathUtils.clamp(Math.round(a.neckBlend*20)/20,0,2):0;
-
+  a.headRepair=Number.isFinite(a.headRepair)?T.MathUtils.clamp(Math.round(a.headRepair*50)/50,0,.2):0;
  }
  if(Number.isInteger(a.color))setEquipmentColor(a,a.color);a.dimensions=validDimensions(a.dimensions);
  if(replacement)for(const previous of accessories.filter(item=>item.replacement===replacement)){
@@ -1175,10 +1175,13 @@ function renderAccessory(){
    a.neckBlend=value;reportNeckPreview('');if(previewPending){clearDetailPreview();msg('Blend setting changed · preview again after the current operation');}
   });
   el.onchange=()=>{if(detailPreview){clearDetailPreview();previewDetail(true);}};
+  slider(box,'Head repair voxel (mm)',a.headRepair,0,.2,.02,value=>{
+   a.headRepair=value;clearDetailPreview();reportNeckPreview('');if(previewPending)msg('Repair setting changed · preview again after the current operation');
+  });
   const preview=document.createElement('button');preview.id='preview-neck';preview.className='wide';preview.textContent='Preview neck blend';preview.disabled=previewPending;
   preview.onclick=()=>{if(a.neckBlend<=0){reportNeckPreview('Set Neck blend above zero first.');msg('Set Neck blend above zero first');return;}previewDetail(true);};box.append(preview);
   const status=document.createElement('p');status.id='neck-preview-status';status.setAttribute('role','status');status.hidden=true;box.append(status);
-  const explanation=document.createElement('p');explanation.className='muted';explanation.textContent='0 = off. Blend only within this distance of the join at print size. Requires overlapping meshes and Blender; simple open head boundaries are capped automatically. Keep whole-figure voxel repair off to preserve detail.';box.append(explanation);
+  const explanation=document.createElement('p');explanation.className='muted';explanation.textContent='0 = off. Blend only within this distance of the join at print size. Requires overlapping meshes and Blender; simple open head boundaries are capped automatically. Head repair voxel: 0 = automatic local cleanup; try 0.04 mm if it fails. Above zero, remeshes defective heads instead; smaller voxels preserve finer detail. The saved asset is unchanged. Keep whole-figure voxel repair off.';box.append(explanation);
  }
  const colorLabel=document.createElement('label'),colorInput=document.createElement('input');
  colorLabel.textContent='Colour';colorInput.type='color';colorInput.value='#'+a.mesh.material.color.getHexString();
@@ -1303,7 +1306,7 @@ function equipmentRecord(a,name,withGrip){
   const j=joints.find(j=>j.id===a.joint);
   if(!j)throw Error('Attachment joint no longer exists.');
   Object.assign(item,{joint:a.joint,scale:a.scale,factor:a.factor,position:a.position.slice(),rotation:a.rotation.slice(),rotationQuat:a.rotationQuat.slice(),dimensions:a.dimensions.slice(),figureStretch:a.figureStretch.slice(),boneScale:j.target.getWorldScale(new T.Vector3()).x,mirrored:a.mirrored===true});
-  if(a.catalog)item.catalog=a.catalog;else item.data=b64(a.data);if(a.replacement){item.replacement=a.replacement;item.neckBlend=a.neckBlend;}
+  if(a.catalog)item.catalog=a.catalog;else item.data=b64(a.data);if(a.replacement){item.replacement=a.replacement;item.neckBlend=a.neckBlend;item.headRepair=a.headRepair;}
  }
  return {version:1,rig:rigKey(),item,grip:withGrip?captureGrip(a):null};
 }
@@ -1339,7 +1342,7 @@ function equipEquipmentRecord(record){
  else{
   const j=joints.find(j=>j.id===a.joint);if(!j)throw Error('Attachment joint is unavailable.');
   // Imported items have a fixed physical size at the normalized figure scale.
-  const transform=Object.fromEntries(['name','slot','joint','scale','factor','position','rotation','rotationQuat','dimensions','figureStretch','mirrored','color','replacement','neckBlend'].filter(k=>Object.hasOwn(a,k)).map(k=>[k,a[k]]));
+  const transform=Object.fromEntries(['name','slot','joint','scale','factor','position','rotation','rotationQuat','dimensions','figureStretch','mirrored','color','replacement','neckBlend','headRepair'].filter(k=>Object.hasOwn(a,k)).map(k=>[k,a[k]]));
   if(a.catalog)addCatalog(a.catalog,a.slot,transform);
   else{
    transform.scale=a.scale*a.boneScale/j.target.getWorldScale(new T.Vector3()).x;
@@ -1486,9 +1489,9 @@ async function applyNeckBlend(group,settings,head=blendHead(),preview=false){
  }
  const body=raw(bodyMesh),hat=raw(headMesh),payload=new Uint8Array(4+body.length+hat.length);
  new DataView(payload.buffer).setUint32(0,body.length,true);payload.set(body,4);payload.set(hat,4+body.length);
- const response=await fetch('/blend-neck?width='+head.neckBlend,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:payload});
+ const response=await fetch('/blend-neck?width='+head.neckBlend+'&headRepair='+(head.headRepair||0),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:payload});
  if(!response.ok){const message=await response.text();throw Error(response.status===404?'Neck blend endpoint unavailable. Update Poser and restart serve.':message);}
- const caps=Number(response.headers.get('X-Poser-Head-Caps'))||0;
+ const caps=Number(response.headers.get('X-Poser-Head-Caps'))||0,repair=Number(response.headers.get('X-Poser-Head-Repair'))||0,local=Number(response.headers.get('X-Poser-Head-Local'))||0;
  const geometry=new STLLoader().parse(await response.arrayBuffer());geometry.scale(1/mm,1/mm,1/mm);
  // STL has face normals. Average coincident normals for a smooth clay
  // preview without moving vertices, welding topology or losing detail.
@@ -1505,7 +1508,7 @@ async function applyNeckBlend(group,settings,head=blendHead(),preview=false){
  }
  group.remove(bodyMesh,headMesh);bodyMesh.geometry.dispose();headMesh.geometry.dispose();
  group.add(new T.Mesh(geometry,clay));
- return caps;
+ return {caps,repair,local};
 }
 async function previewDetail(force=false){
  if(loading||busy||previewPending||!model)return;
@@ -1519,11 +1522,11 @@ async function previewDetail(force=false){
  msg(head?'Blending neck preview…':'Building detail preview…');if(head)reportNeckPreview('Blending neck…');
  try{
   group=bakePose(settings.quality,true);
-  const caps=head?await applyNeckBlend(group,settings,head,true):0;
+  const {caps,repair,local}=head?await applyNeckBlend(group,settings,head,true):{};
   if(revision!==previewRevision)return;
   detailPreview=group;group=null;scene.add(detailPreview);root.visible=false;handles.visible=false;
   $('preview-detail').textContent='Edit pose';$('preview-detail').setAttribute('aria-pressed','true');
-  if(head)reportNeckPreview(caps?'Blend complete · capped '+caps+' open '+(caps===1?'boundary':'boundaries')+'.':'Blend complete · fused clay preview.');
+  if(head)reportNeckPreview(repair?'Blend complete · head repaired at '+repair+' mm voxel size.':local?'Blend complete · repaired '+local+' defective head triangles locally.':caps?'Blend complete · capped '+caps+' open '+(caps===1?'boundary':'boundaries')+'.':'Blend complete · fused clay preview.');
   msg(head?'Neck blend preview · clay geometry · orbit to inspect':'Detail preview · orbit to inspect, or edit pose');
  }catch(e){if(revision===previewRevision){console.error(e);msg('Preview failed: '+e.message);if(head)reportNeckPreview('Preview failed: '+e.message,true);}}
  finally{if(group)disposable(group);previewPending=false;$('preview-detail').disabled=false;$('export').disabled=false;if($('preview-neck'))$('preview-neck').disabled=false;}

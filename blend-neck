@@ -7,7 +7,8 @@ import math
 import sys
 from mathutils import Vector
 
-body_path, head_path, destination, width_text = sys.argv[sys.argv.index("--") + 1:]
+body_path, head_path, destination, width_text, *repair_args = sys.argv[sys.argv.index("--") + 1:]
+repair_voxel = float(repair_args[0]) if repair_args else 0
 width = float(width_text)
 EPS = 1e-5
 
@@ -15,6 +16,73 @@ EPS = 1e-5
 def fail(message):
     print("NECK_BLEND_ERROR: " + message, flush=True)
     raise SystemExit(1)
+
+
+def clean_small_defects(source):
+    """Try a bounded local patch repair on a copy; never move intact skin."""
+    bm = source.copy()
+    bad = [e for e in bm.edges if len(e.link_faces) > 2]
+    if not bad:
+        bm.free()
+        return None
+    # Trace small patches separated by multiply incident edges. No need
+    # to traverse the entire connected shell for each defect.
+    seen = set()
+    remove = set()
+    for edge in bad:
+        for first in edge.link_faces:
+            if first in seen:
+                continue
+            patch = {first}
+            queue = [first]
+            while queue and len(patch) <= 4:
+                face = queue.pop()
+                for e in face.edges:
+                    if len(e.link_faces) != 2:
+                        continue
+                    for f in e.link_faces:
+                        if f not in patch:
+                            patch.add(f)
+                            queue.append(f)
+            if len(patch) <= 4:
+                seen.update(patch)
+                verts = {v for f in patch for v in f.verts}
+                if max(max(v.co[k] for v in verts)-min(v.co[k] for v in verts) for k in range(3)) <= .2:
+                    remove.update(patch)
+    if not remove or len(remove) > len(bm.faces) * .01:
+        bm.free()
+        return None
+    count = len(remove)
+    bmesh.ops.delete(bm, geom=list(remove), context="FACES_ONLY")
+    bmesh.ops.delete(bm, geom=[e for e in bm.edges if not e.link_faces], context="EDGES")
+    boundary = [e for e in bm.edges if e.is_boundary]
+    if boundary:
+        caps = bmesh.ops.holes_fill(bm, edges=boundary, sides=0)["faces"]
+        bmesh.ops.triangulate(bm, faces=caps, quad_method="BEAUTY", ngon_method="BEAUTY")
+    bad = [e for e in bm.edges if len(e.link_faces) > 2]
+    # Collapse only sub-20-micron defects; larger intersections need
+    # explicit voxel repair. Excise a resulting bow-tie vertex only if
+    # its entire one-ring is smaller than a fifth of a print millimetre.
+    if any(e.calc_length() > .02 for e in bad) or len(bad) > 32:
+        bm.free()
+        return None
+    if bad:
+        bmesh.ops.collapse(bm, edges=bad)
+    bowties = [v for v in bm.verts if not v.is_manifold and all(len(e.link_faces)==2 for e in v.link_edges)]
+    if len(bowties) > 32 or any(any(e.calc_length() > .1 for e in v.link_edges) for v in bowties):
+        bm.free()
+        return None
+    if bowties:
+        bmesh.ops.delete(bm, geom=bowties, context="VERTS")
+    boundary = [e for e in bm.edges if e.is_boundary]
+    if boundary:
+        caps = bmesh.ops.holes_fill(bm, edges=boundary, sides=0)["faces"]
+        bmesh.ops.triangulate(bm, faces=caps, quad_method="BEAUTY", ngon_method="BEAUTY")
+    if not bm.faces or any(not e.is_manifold for e in bm.edges) or any(not v.is_manifold for v in bm.verts):
+        bm.free()
+        return None
+    print(f"NECK_BLEND_HEAD_LOCAL: {count}", flush=True)
+    return bm
 
 
 def import_solid(path, name, material, close_openings=False):
@@ -34,32 +102,65 @@ def import_solid(path, name, material, close_openings=False):
     bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=EPS)
     if not bm.faces:
         fail(name + " is empty.")
-    # A sculpted head often has an open neck base. Close simple boundary
-    # rings by adding cap triangles, not by voxel-remeshing its surface.
-    # Reject branching boundaries and edges shared by more than two faces:
-    # those are ambiguous defects that require an explicit mesh repair.
+    if close_openings and not repair_voxel:
+        repaired = clean_small_defects(bm)
+        if repaired is not None:
+            bm.free()
+            bm = repaired
+    # First try a geometry-preserving repair. Only if topology remains
+    # invalid and the user opted in do we remesh the temporary head alone.
     invalid = [e for e in bm.edges if len(e.link_faces) not in (1, 2)]
-    if invalid:
-        fail(f"{name} has {len(invalid)} non-manifold edges. Repair that mesh or turn Neck blend off.")
     boundary = [e for e in bm.edges if e.is_boundary]
-    if boundary and close_openings:
+    problem = None
+    count = 0
+    if invalid:
+        problem = f"{name} has {len(invalid)} non-manifold edges."
+    elif boundary and close_openings:
         ring_degree = {}
         for edge in boundary:
             for v in edge.verts:
                 ring_degree[v] = ring_degree.get(v, 0) + 1
         if any(n != 2 for n in ring_degree.values()):
-            fail(f"{name} has branching open boundaries. Repair that mesh or turn Neck blend off.")
-        caps = bmesh.ops.holes_fill(bm, edges=boundary, sides=0)["faces"]
-        if not caps:
-            fail("Could not cap the replacement head's open boundaries.")
-        count = len(caps)
-        bmesh.ops.triangulate(bm, faces=caps, quad_method="BEAUTY", ngon_method="BEAUTY")
-        print(f"NECK_BLEND_HEAD_CAPS: {count}", flush=True)
+            problem = f"{name} has branching open boundaries."
+        else:
+            caps = bmesh.ops.holes_fill(bm, edges=boundary, sides=0)["faces"]
+            if not caps:
+                problem = "Could not cap the replacement head's open boundaries."
+            else:
+                count = len(caps)
+                bmesh.ops.triangulate(bm, faces=caps, quad_method="BEAUTY", ngon_method="BEAUTY")
     bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
-    if any(not edge.is_manifold for edge in bm.edges):
-        fail(name + " is not a closed mesh after capping. Repair that mesh or turn Neck blend off.")
+    if not problem and any(not edge.is_manifold for edge in bm.edges):
+        problem = name + " is not a closed mesh after capping."
     bm.to_mesh(obj.data)
     bm.free()
+    if problem:
+        if not close_openings:
+            fail(problem + " Repair the body mesh.")
+        if not repair_voxel:
+            fail(problem + " Enable Head repair voxel (try 0.04 mm) or turn Neck blend off.")
+        # Bound the dense voxel grid even for exceptionally large imports.
+        if max(obj.dimensions) / repair_voxel > 800:
+            fail("Head is too large for this repair voxel size. Increase Head repair voxel.")
+        bpy.ops.object.select_all(action="DESELECT")
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        obj.data.remesh_voxel_size = repair_voxel
+        obj.data.remesh_voxel_adaptivity = 0
+        bpy.ops.object.voxel_remesh()
+        bm = bmesh.new()
+        bm.from_mesh(obj.data)
+        bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+        if not bm.faces or any(not e.is_manifold for e in bm.edges):
+            bm.free()
+            fail("Head voxel repair did not produce a closed mesh. Try another voxel size or repair the source STL.")
+        bm.to_mesh(obj.data)
+        bm.free()
+        obj.data.materials.clear()
+        obj.data.materials.append(material)
+        print(f"NECK_BLEND_HEAD_REPAIR: {repair_voxel}", flush=True)
+    elif count:
+        print(f"NECK_BLEND_HEAD_CAPS: {count}", flush=True)
     return obj
 
 

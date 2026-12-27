@@ -52,7 +52,20 @@ let model,kind='makehuman',joints=[],selected=null,accessories=[],activeAccessor
 const rad=T.MathUtils.degToRad, v=new T.Vector3();
 const msg=x=>$('status').textContent=x;
 function disposable(o){o.traverse(n=>{if(n.isMesh)n.geometry.dispose()});}
-function bound(){root.updateMatrixWorld(true);return new T.Box3().setFromObject(root,true);}
+function bound(){
+ root.updateMatrixWorld(true);
+ if(!bodyRig?.headMask)return new T.Box3().setFromObject(root,true);
+ // The masked skin retains its original vertex IDs for morphing and UVs.
+ // Exclude unused head vertices from bounds (and therefore framing).
+ const box=new T.Box3(),point=new T.Vector3();
+ root.traverse(o=>{
+  if(!o.isMesh)return;
+  const ids=o===bodyRig.mesh?bodyRig.headMask.used:null;
+  if(ids){for(const i of ids)box.expandByPoint(o.getVertexPosition(i,point).applyMatrix4(o.matrixWorld));}
+  else for(let i=0;i<o.geometry.attributes.position.count;i++)box.expandByPoint(o.getVertexPosition(i,point).applyMatrix4(o.matrixWorld));
+ });
+ return box;
+}
 function num(id){const e=$(id);return Math.max(Number(e.min),Math.min(Number(e.max),Number(e.value)||Number(e.min)));}
 function printSettings(){return {height:num('height'),diameter:num('diameter'),thickness:num('thickness'),base:$('base').checked,repair:$('repair').checked,voxel:num('voxel'),quality:Number($('quality').value)};}
 function align(){
@@ -728,8 +741,78 @@ window.addEventListener('keydown',e=>{
  }
 });
 const validDimensions=value=>Array.isArray(value)&&value.length===3&&value.every(Number.isFinite)?value.map(n=>T.MathUtils.clamp(n,.25,3)):[1,1,1];
-function addAccessory(data,name,j,transform=null){
+// The bundled HM08 is in a stable bind-space coordinate system. Remove
+// triangles above the upper neck, not just vertices weighted to the head:
+// that also removes the eyes, teeth and other separately weighted surfaces.
+// Use original positions so shaping and posing never change the cut topology.
+function updateHeadMask(){
+ const rig=bodyRig;if(!rig)return;
+ const g=rig.mesh.geometry,enabled=accessories.some(a=>a.replacement==='Head');
+ if(enabled===!!rig.headMask)return;
+ if(!enabled){
+  const {index,groups}=rig.headMask;g.setIndex(index);g.groups=groups;rig.headMask=null;
+ }else{
+  const index=g.index,groups=g.groups.map(gr=>({...gr})),kept=[],newGroups=[],edges=new Map(),removed=new Set();
+  const ids=rig.indices,original=rig.original;
+  const key=(a,b)=>ids[a]<ids[b]?ids[a]+':'+ids[b]:ids[b]+':'+ids[a];
+  let gi=0;
+  for(let i=0;i<index.count;i+=3){
+   const tri=[index.getX(i),index.getX(i+1),index.getX(i+2)];
+   const drop=tri.some(v=>original[3*v+1]>.61);
+   for(let k=0;k<3;k++){
+    const a=tri[k],b=tri[(k+1)%3],edge=key(a,b);
+    if(drop)removed.add(edge);else edges.set(edge,[a,b]);
+   }
+   if(drop)continue;
+   while(gi+1<groups.length&&i>=groups[gi].start+groups[gi].count)gi++;
+   const materialIndex=groups[gi]?.materialIndex||0;
+   if(newGroups.at(-1)?.materialIndex!==materialIndex)newGroups.push({start:kept.length,count:0,materialIndex});
+   kept.push(...tri);newGroups.at(-1).count+=3;
+  }
+  // Seal the neck opening. Weld UV seam copies by original HM08 ID when
+  // following the cut boundary; reverse the retained-face edge winding.
+  const next=new Map([...edges].filter(([k])=>removed.has(k)).map(([,pair])=>[ids[pair[1]],pair[0]]));
+  const start=kept.length;
+  while(next.size){
+   const first=next.keys().next().value,loop=[];let id=first;
+   do{
+    const vertex=next.get(id);if(vertex===undefined)break;
+    next.delete(id);loop.push(vertex);id=ids[vertex];
+   }while(id!==first);
+   if(id!==first||loop.length<3)continue;
+   const contour=loop.map(v=>new T.Vector2(original[3*v],original[3*v+2]));
+   for(const tri of T.ShapeUtils.triangulateShape(contour,[])){
+    // Earcut can normalize winding: match the directed neck boundary.
+    const a=contour[tri[0]],b=contour[tri[1]],c=contour[tri[2]];
+    const positive=(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x)>0;
+    if(positive!== (T.ShapeUtils.area(contour)>0))tri.reverse();
+    kept.push(...tri.map(i=>loop[i]));
+   }
+  }
+  if(kept.length>start)newGroups.push({start,count:kept.length-start,materialIndex:0});
+  rig.headMask={index,groups,used:new Set(kept)};
+  g.setIndex(kept);g.groups=newGroups;
+ }
+ smoothSkinNormals(g);rig.mesh.boundingBox=null;rig.mesh.boundingSphere=null;
+}
+function fitReplacementHead(a){
+ const rig=bodyRig,box=new T.Box3(),pos=rig.mesh.geometry.attributes.position;
+ for(let i=0;i<pos.count;i++)if(rig.original[3*i+1]>.61)box.expandByPoint(new T.Vector3().fromBufferAttribute(pos,i));
+ const frame=rig.frames.get('head').clone().invert(),scale=a.mesh.parent.getWorldScale(new T.Vector3()).x;
+ const center=box.getCenter(new T.Vector3()).applyMatrix4(frame);
+ a.position=center.multiplyScalar(scale).toArray();
+ const size=box.getSize(new T.Vector3()).multiply(rig.mesh.getWorldScale(new T.Vector3()));
+ const imported=a.mesh.geometry.boundingBox.getSize(new T.Vector3());
+ a.scale=Math.max(size.x,size.y,size.z)/Math.max(imported.x,imported.y,imported.z)/scale;
+ // STL convention is Z up. Start in the neutral anatomical frame, so
+ // importing while posed does not produce an incorrectly oriented head.
+ const orientation=new T.Quaternion().setFromRotationMatrix(frame).multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(1,0,0),/\.stl$/i.test(a.name)?-Math.PI/2:0));
+ setAccessoryRotation(a,orientation);
+}
+function addAccessory(data,name,j,transform=null,replacement=null){
  if(!j)throw Error('Select a joint first.');
+ replacement=transform?.replacement??replacement;
+ if(replacement&&(replacement!=='Head'||!bodyRig||j.id!=='head'))throw Error('Head replacements require the MakeHuman head joint.');
  const geometry=new STLLoader().parse(data);geometry.computeBoundingBox();const box=geometry.boundingBox,sz=box.getSize(new T.Vector3());const largest=Math.max(sz.x,sz.y,sz.z);if(!Number.isFinite(largest)||largest<=0)throw Error('Invalid STL dimensions.');
  geometry.center();if(transform?.mirrored===true)reflectGeometry(geometry,new T.Matrix4().makeScale(-1,1,1));const mesh=new T.Mesh(geometry,clay);j.target.add(mesh);
  const worldScale=j.target.getWorldScale(new T.Vector3()).x;
@@ -738,7 +821,16 @@ function addAccessory(data,name,j,transform=null){
   Object.assign(a,transform,{mesh,data,slot:Object.hasOwn(slots,transform.slot)?transform.slot:slotFor(j)});
   slot=a.slot;$('anchor').value=j.id;
  }
- if(Number.isInteger(a.color))setEquipmentColor(a,a.color);a.dimensions=validDimensions(a.dimensions);initAccessoryRotation(a);accessories.push(a);activeAccessory=a;updateAccessory(a);renderAccessories();renderAccessory();align();
+ if(replacement){
+  a.replacement=replacement;a.slot=slot='Head';$('anchor').value=j.id;
+  if(!transform)fitReplacementHead(a);
+ }
+ if(Number.isInteger(a.color))setEquipmentColor(a,a.color);a.dimensions=validDimensions(a.dimensions);initAccessoryRotation(a);
+ if(replacement)for(const previous of accessories.filter(item=>item.replacement===replacement)){
+  previous.mesh.removeFromParent();previous.mesh.geometry.dispose();if(previous.mesh.userData.equipmentColor)previous.mesh.material.dispose();
+  accessories=accessories.filter(item=>item!==previous);
+ }
+ accessories.push(a);activeAccessory=a;updateAccessory(a);updateHeadMask();renderAccessories();renderAccessory();align();
 }
 function largeOrOne(x){return x||1;}
 // Quaternions store the accumulated rigid item orientation. Keep an Euler
@@ -938,6 +1030,7 @@ function renderAccessories(){
  menu.replaceChildren(...choices.map(([id,spec])=>new Option(spec.name,id)));
  if(choices.some(([id])=>id===prior))menu.value=prior;
  renderLibrary();
+ $('replace-head').hidden=!bodyRig||slot!=='Head';
  $('clothing').hidden=!bodyRig;$('clothing-hint').hidden=!!bodyRig;
  $('cuts').replaceChildren();
  if(bodyRig)for(const [location,cut] of Object.entries({Torso:'Shirt',Legs:'Trousers',Feet:'Boots'})){
@@ -957,7 +1050,7 @@ function renderAccessories(){
  }
  $('accessories').replaceChildren(...accessories.filter(a=>a.slot===slot).map(a=>{
   const x=document.createElement('button');
-  x.textContent=a.name+' · '+(a.source?'Fitted':partName(joints.find(j=>j.id===a.joint)));
+  x.textContent=a.name+' · '+(a.replacement?'Replacement head':a.source?'Fitted':partName(joints.find(j=>j.id===a.joint)));
   x.classList.toggle('active',activeAccessory===a);
   x.onclick=()=>{activeAccessory=a;if(a.joint)$('anchor').value=a.joint;renderAccessories();renderAccessory();};
   return x;
@@ -1023,6 +1116,7 @@ $('equip-catalog').onclick=async()=>{
 $('anchor').onchange=()=>{
  const a=activeAccessory;
  if(!a||a.source)return;
+ if(a.replacement){$('anchor').value=a.joint;msg('Replacement heads must remain on the head joint');return;}
  const j=joints.find(j=>j.id===$('anchor').value);
  if(a.catalog&&!slots[a.slot].includes(j.label)){$('anchor').value=a.joint;msg('Choose a joint in this equipment slot');return;}
  if(a.joint!==j.id)delete a.savedGrip;
@@ -1037,6 +1131,7 @@ function setEquipmentColor(a,color){
 }
 function renderAccessory(){
  const box=$('accessory-edit');box.replaceChildren();const a=activeAccessory;if(!a)return;
+ if(a.replacement){const hint=document.createElement('p');hint.className='muted';hint.textContent='Original head hidden. Adjust the replacement to overlap the neck. Remove this item to restore the original head.';box.append(hint);}
  const colorLabel=document.createElement('label'),colorInput=document.createElement('input');
  colorLabel.textContent='Colour';colorInput.type='color';colorInput.value='#'+a.mesh.material.color.getHexString();
  colorInput.onchange=()=>{setEquipmentColor(a,parseInt(colorInput.value.slice(1),16));if(bodyRig&&catalog[a.source?.asset]?.hair){bodyRig.appearance.hair=colorInput.value;$('hair-color').value=colorInput.value;}align();};
@@ -1077,7 +1172,7 @@ function renderAccessory(){
   move.onclick=()=>mirrorActiveEquipment(a,false);copy.onclick=()=>mirrorActiveEquipment(a,true);box.append(move,copy);
  }
  const save=document.createElement('button');save.className='wide';save.textContent='Save to equipment library';save.onclick=()=>openEquipmentSave(a);box.append(save);
- const remove=document.createElement('button');remove.className='wide danger';remove.textContent='Remove item';remove.onclick=()=>{a.mesh.removeFromParent();a.mesh.geometry.dispose();accessories=accessories.filter(x=>x!==a);activeAccessory=null;align();renderAccessories();renderAccessory();};box.append(remove);
+ const remove=document.createElement('button');remove.className='wide danger';remove.textContent='Remove item';remove.onclick=()=>{a.mesh.removeFromParent();a.mesh.geometry.dispose();accessories=accessories.filter(x=>x!==a);if(a.mesh.userData.equipmentColor)a.mesh.material.dispose();activeAccessory=null;updateHeadMask();align();renderAccessories();renderAccessory();};box.append(remove);
 }
 // Server-persistent, portable equipment records. The user's current pose is
 // never baked into the rigid mesh: keep the attachment transform in bone space.
@@ -1160,7 +1255,7 @@ function equipmentRecord(a,name,withGrip){
   const j=joints.find(j=>j.id===a.joint);
   if(!j)throw Error('Attachment joint no longer exists.');
   Object.assign(item,{joint:a.joint,scale:a.scale,factor:a.factor,position:a.position.slice(),rotation:a.rotation.slice(),rotationQuat:a.rotationQuat.slice(),dimensions:a.dimensions.slice(),figureStretch:a.figureStretch.slice(),boneScale:j.target.getWorldScale(new T.Vector3()).x,mirrored:a.mirrored===true});
-  if(a.catalog)item.catalog=a.catalog;else item.data=b64(a.data);
+  if(a.catalog)item.catalog=a.catalog;else item.data=b64(a.data);if(a.replacement)item.replacement=a.replacement;
  }
  return {version:1,rig:rigKey(),item,grip:withGrip?captureGrip(a):null};
 }
@@ -1196,7 +1291,7 @@ function equipEquipmentRecord(record){
  else{
   const j=joints.find(j=>j.id===a.joint);if(!j)throw Error('Attachment joint is unavailable.');
   // Imported items have a fixed physical size at the normalized figure scale.
-  const transform=Object.fromEntries(['name','slot','joint','scale','factor','position','rotation','rotationQuat','dimensions','figureStretch','mirrored','color'].filter(k=>Object.hasOwn(a,k)).map(k=>[k,a[k]]));
+  const transform=Object.fromEntries(['name','slot','joint','scale','factor','position','rotation','rotationQuat','dimensions','figureStretch','mirrored','color','replacement'].filter(k=>Object.hasOwn(a,k)).map(k=>[k,a[k]]));
   if(a.catalog)addCatalog(a.catalog,a.slot,transform);
   else{
    transform.scale=a.scale*a.boneScale/j.target.getWorldScale(new T.Vector3()).x;
@@ -1354,6 +1449,7 @@ document.querySelectorAll('[data-model]').forEach(b=>b.onclick=()=>changeModel(b
 document.querySelectorAll('[data-pose]').forEach(b=>b.onclick=()=>preset(b.dataset.pose));
 $('frame').onclick=frame;$('preview-detail').onclick=previewDetail;$('quality').onchange=()=>{clearDetailPreview();msg('Detail quality updated');};$('markers').onchange=updateHandles;$('reset-joint').onclick=()=>{if(selected){resetJoint(selected);align();renderSliders();}};
 for(const id of ['height','diameter','thickness','base'])$(id).onchange=align;
+$('replace-head').onclick=()=>$('head-file').click();
 $('import-glb').onclick=()=>$('glb-file').click();$('import-stl').onclick=()=>{if(selected)$('stl-file').click();else msg('Choose a joint first');};
 $('load').onclick=()=>$('project-file').click();$('save').onclick=saveProject;$('export').onclick=exportModel;
 function fileInput(id,fn){$(id).onchange=async e=>{const f=e.target.files[0];e.target.value='';if(f)try{await fn(f);}catch(err){msg(err.message);console.error(err);}};}
@@ -1361,8 +1457,8 @@ fileInput('glb-file',async f=>changeModel('glb',await f.arrayBuffer()));
 // Bake rigid equipment formats to the existing STL representation. This
 // preserves geometry and saved project compatibility without attaching
 // a second, incompatible skeleton to the character.
-fileInput('stl-file',async f=>{
- const j=joints.find(j=>j.id===$('anchor').value),current=model;
+async function importRigid(f,replacement=null){
+ const j=joints.find(j=>j.id===(replacement?'head':$('anchor').value)),current=model;
  if(!j)throw Error('Select a joint first.');
  const ext=f.name.split('.').at(-1).toLowerCase();
  let data;
@@ -1387,7 +1483,9 @@ fileInput('stl-file',async f=>{
   }finally{for(const o of group.children)o.geometry.dispose();disposable(imported);}
  }else throw Error('Choose an STL, OBJ or GLB equipment file.');
  if(current!==model||!joints.includes(j))return;
- addAccessory(data,f.name,j);
-});
+ addAccessory(data,f.name,j,null,replacement);
+}
+fileInput('stl-file',f=>importRigid(f));
+fileInput('head-file',f=>importRigid(f,'Head'));
 fileInput('project-file',loadProject);
 changeModel('makehuman').then(()=>refreshLibrary()).catch(()=>{});

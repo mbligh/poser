@@ -56,6 +56,8 @@ def validate_equipment(payload):
                 raise ValueError("Invalid mesh data.")
         elif not string(item.get("catalog"), 80):
             raise ValueError("Invalid catalog item.")
+    if "replacement" in item and (item["replacement"] != "Head" or rig != "makehuman" or item["slot"] != "Head" or item.get("joint") != "head" or "data" not in item):
+        raise ValueError("Invalid replacement head.")
     grip = payload.get("grip")
     if grip is not None:
         if not isinstance(grip, dict) or len(grip) > 15 or any(

@@ -68,12 +68,15 @@ function subdivide(layers,triangles,levels,cornerUV=null){
 export function smoothBody(mesh,posed,level,withUV=false){
  if(!level)return geometry(posed,mesh.geometry.index?.array||Array.from({length:posed.length/3},(_,i)=>i));
  const ref=mesh.geometry.attributes.position,n=ref.count,remap=new Uint32Array(n),lookup=new Map(),points=[];
+ const input=mesh.geometry.index?.array||remap.map((_,i)=>i);
+ const used=new Set(input);
  for(let i=0;i<n;i++){
+  if(!used.has(i))continue;
   const key=[ref.getX(i),ref.getY(i),ref.getZ(i)].map(v=>Math.round(v*1e6)).join(',');
   if(!lookup.has(key)){lookup.set(key,points.length/3);points.push(posed[3*i],posed[3*i+1],posed[3*i+2]);}
   remap[i]=lookup.get(key);
  }
- const input=mesh.geometry.index?.array||remap.map((_,i)=>i),triangles=[],uv=withUV?mesh.geometry.attributes.uv:null,cornerUV=[],groups=[];
+ const triangles=[],uv=withUV?mesh.geometry.attributes.uv:null,cornerUV=[],groups=[];
  let groupIndex=0;
  for(let i=0;i<input.length;i+=3){
   const a=remap[input[i]],b=remap[input[i+1]],c=remap[input[i+2]];
@@ -91,7 +94,7 @@ export function smoothBody(mesh,posed,level,withUV=false){
  // shrinkage inherent to subdivision; preserve existing scale readouts.
  const out=sub.layers[0];
  let lo=Infinity,hi=-Infinity,newLo=Infinity,newHi=-Infinity;
- for(let i=1;i<posed.length;i+=3){lo=Math.min(lo,posed[i]);hi=Math.max(hi,posed[i]);}
+ for(let i=1;i<points.length;i+=3){lo=Math.min(lo,points[i]);hi=Math.max(hi,points[i]);}
  for(let i=1;i<out.length;i+=3){newLo=Math.min(newLo,out[i]);newHi=Math.max(newHi,out[i]);}
  if(newHi>newLo)for(let i=1;i<out.length;i+=3)out[i]=lo+(out[i]-newLo)*(hi-lo)/(newHi-newLo);
  const g=geometry(out,sub.triangles);

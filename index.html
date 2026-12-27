@@ -60,6 +60,8 @@
 <div class="library-actions"><button id="refresh-library" title="Refresh saved equipment">Refresh</button><button id="export-library">Export</button><button id="delete-library" class="danger">Delete</button></div>
 <button id="import-library" class="wide">Import saved equipment</button>
 </div>
+<button id="replace-head" class="wide" hidden>+ Replace head (STL / OBJ / GLB)</button>
+<input hidden type="file" id="head-file" accept=".stl,.obj,.glb">
 <button id="import-stl" class="wide">+ Rigid STL / OBJ / GLB</button>
 <div id="clothing" hidden>
 <div id="cuts"></div>
@@ -91,5 +93,5 @@
 <p id="equipment-save-error" role="alert" class="danger"></p><div class="library-actions"><button id="cancel-equipment" type="button">Cancel</button><button class="primary" id="confirm-equipment" type="submit">Save</button></div>
 </form>
 </dialog>
-<script type="module" src="app.js?v=20261226-skins"></script>
+<script type="module" src="app.js?v=20261227-head"></script>
 </body></html>

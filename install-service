@@ -1,0 +1,45 @@
+#!/bin/sh
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+if [ "$(id -u)" != 0 ] || [ "$#" -gt 1 ]; then
+    echo "Usage: sudo $0 [service-user]" >&2
+    exit 1
+fi
+
+checkout=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+service_user=${1:-${SUDO_USER:-$(stat -c %U -- "$checkout")}}
+if ! uid=$(id -u "$service_user") || [ "$uid" = 0 ]; then
+    echo 'Choose an existing non-root service user' >&2
+    exit 1
+fi
+if [ ! -r "$checkout/vendor/three/build/three.module.js" ]; then
+    echo 'Run ./setup before installing the Poser service.' >&2
+    exit 1
+fi
+
+# /etc/default/poser is sourced by the init script; quote shell values.
+quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+if [ ! -e /etc/default/poser ]; then
+    umask 022
+    cat > /etc/default/poser <<EOF_DEFAULTS
+# Poser service settings. Restart the service after editing.
+POSER_USER=$(quote "$service_user")
+POSER_DIR=$(quote "$checkout")
+POSER_HOST='0.0.0.0'
+POSER_PORT='9789'
+# POSER_EQUIPMENT_DIR defaults to POSER_DIR/.poser-equipment.
+EOF_DEFAULTS
+fi
+
+install -m 0755 "$checkout/init.d/poser" /etc/init.d/poser
+update-rc.d poser defaults
+update-rc.d poser enable
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+fi
+printf '%s\n' 'Installed Poser with boot startup enabled.' \
+    'Stop any manually running ./serve, then run sudo service poser start.'

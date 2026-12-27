@@ -8,6 +8,10 @@ Static Three.js frontend with a red figure silhouette on a transparent multi-res
 
 Sliders, drag and IK updates, pose presets and project loading share rotation limits. Ready, Stride and Wave use HM08-specific joint rotations for the anatomical model, retain body shape and equipment, and preserve finger rotations on hands with catalog props. Unsupported rigs disable presets with an explanatory tooltip. Hands allow ±90° on every axis. MakeHuman and CesiumMan also constrain chest rotation to ±45°, neck rotation to ±70° on X and ±90° on Y and Z, and forearm rotation to ±90° on Y and −110° to +45° on Z. Forearm X retains its full range.
 
+## Debian service
+
+Provide a native SysV init script and executable `install-service` helper consistent with the other local projects, without requiring systemd. The root installer enables boot startup with `update-rc.d`, detects the checkout and non-root service user, creates `/etc/default/poser` only on first installation, and preserves user configuration on reinstall. The service starts the existing Python server on LAN port 9789 by default, with the checkout's existing `.poser-equipment` directory; host, port, checkout, service account and storage path are configurable. It supports status/start/stop/restart/force-reload via `service poser`, using a root-controlled PID file and serialized lifecycle operations in `/run/poser`, and logs to `/var/log/poser.log`. Foreground operation remains supported. Do not automatically terminate an existing manually launched server; stop it before starting the service. The service still has no authentication and should only be exposed to a trusted LAN.
+
 ## Character shapes
 
 MakeHuman has editable Human, Elf, Dwarf, Halfling and Orc presets. Gender, build, muscularity, height, adult age, heroic proportions and pointed ears must remain adjustable without losing pose or attachments. Projects store named slider values and default to the original body when absent.

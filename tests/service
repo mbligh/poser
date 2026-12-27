@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Exercise the real service lifecycle on a private port without installing system files."""
+import getpass
+import os
+import pathlib
+import shlex
+import socket
+import subprocess
+import tempfile
+import urllib.request
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+with tempfile.TemporaryDirectory(prefix="poser-service-") as temp:
+    directory = pathlib.Path(temp)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    config = directory / "defaults"
+    options = {
+        "POSER_USER": getpass.getuser(),
+        "POSER_DIR": str(ROOT),
+        "POSER_HOST": "127.0.0.1",
+        "POSER_PORT": str(port),
+        "POSER_EQUIPMENT_DIR": str(directory / "equipment"),
+    }
+    config.write_text("".join(f"{k}={shlex.quote(v)}\n" for k,v in options.items()))
+    source = (ROOT / "init.d/poser").read_text()
+    # Root installation and the uid transition are tested on the deployed
+    # machine; this disposable copy tests the actual daemon and locking logic
+    # under the existing non-root test user without touching /etc or /run.
+    if os.getuid() == 0:
+        raise SystemExit("Run the service test as an ordinary user.")
+    script = directory / "poser"
+    source = source.replace(". /etc/default/poser", ". " + shlex.quote(str(config)))
+    source = source.replace("runtime=/run/poser", "runtime=" + shlex.quote(str(directory / "run")))
+    source = source.replace("logfile=/var/log/poser.log", "logfile=" + shlex.quote(str(directory / "poser.log")))
+    source = source.replace('if [ "$(id -u)" != 0 ]; then', 'if false; then')
+    source = source.replace('runuser -u "$user" -- test', 'test')
+    source = source.replace(' --chuid "$user"', '')
+    source = source.replace(' -o "$uid" -g "$gid"', '')
+    script.write_text(source)
+    script.chmod(0o755)
+    pidfile = directory / "run/poser.pid"
+
+    def service(command, expected=0):
+        result = subprocess.run([str(script), command], capture_output=True, text=True, timeout=25)
+        print(result.stdout.strip(), result.stderr.strip(), flush=True)
+        assert result.returncode == expected, (command, result.returncode, result.stderr)
+
+    def check_http():
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/equipment", timeout=3) as response:
+            assert response.status == 200 and response.read() == b"[]"
+
+    try:
+        service("status", 3)
+        service("start")
+        first_pid = pidfile.read_text()
+        check_http()
+        service("status")
+        service("start")
+        assert pidfile.read_text() == first_pid, "Duplicate start changed PID"
+        service("restart")
+        assert pidfile.read_text() != first_pid, "Restart did not replace process"
+        check_http()
+        service("stop")
+        assert not pidfile.exists()
+        service("status", 3)
+        service("stop")
+        # An unrelated listener must not become a tracked Poser daemon.
+        with socket.socket() as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("127.0.0.1", port))
+            sock.listen()
+            service("start", 1)
+            assert not pidfile.exists()
+        print("Poser service lifecycle passed.")
+    finally:
+        service("stop")

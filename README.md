@@ -9,8 +9,20 @@ sudo apt install python3 blender git
 git clone https://github.com/mbligh/poser.git
 cd poser
 ./setup
-./serve --host 0.0.0.0
+sudo ./install-service
+sudo service poser start
 ```
+
+**Debian service:** `install-service` installs the SysV init script, creates `/etc/default/poser` on first installation only, and enables boot startup. It runs as the non-root user who invoked sudo (or the checkout owner when run directly as root; override with `sudo ./install-service mbligh`). Stop any manually running `./serve` before starting the service. The default bind is `0.0.0.0:9789`, with the existing checkout's `.poser-equipment` library; edit `/etc/default/poser` to change the user, checkout, bind address, port or equipment directory. Logs append to `/var/log/poser.log`. The standard commands are:
+
+```sh
+sudo service poser status
+sudo service poser stop
+sudo service poser start
+sudo service poser restart
+```
+
+Run `./serve --host 0.0.0.0` instead if you prefer foreground operation, not at the same time as the service. For updates, run `git pull` followed by `sudo service poser restart`; rerun `sudo ./install-service` after changes to the init script itself (existing defaults are retained).
 
 Open http://slagg:9789 on your LAN. Git includes the rigged MakeHuman body. Existing installations can run `git pull` and reload the page. Restart the server when updating serve itself. Application HTML, CSS and JavaScript are served without browser storage so the next reload gets the current files. Blender is optional for posing and raw STL export. Install it for voxel repair or to regenerate the bundled model from the CC0 sources with `./setup --rebuild-makehuman`. Setup downloads pinned and checksummed Three.js, Mannequin.js and CesiumMan assets. No Node.js or database required. The browser uses only local assets after setup. The HTTP server has no authentication and is intended for a trusted LAN only. Do not expose it directly to the internet.
 
@@ -104,3 +116,5 @@ Run `node tests/equipment-mirror.cjs` against a test server with a temporary equ
 Run `node tests/neck-blend.mjs` with Blender installed to check the actual MakeHuman cap, HTTP blending, watertight output, unchanged distant vertices and disjoint-head rejection.
 
 Run `node tests/replacement-anchor.mjs` to verify morph-relative head placement and pose retention.
+
+Run `./tests/service` as a non-root user to test the service lifecycle without modifying system files.

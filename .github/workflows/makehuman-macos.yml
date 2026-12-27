@@ -1,0 +1,209 @@
+name: Build MakeHuman 1.3.0 macOS DMG
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: MakeHuman 1.3.0 (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+            min_os: "12.0"
+          - runner: macos-15
+            arch: arm64
+            min_os: "12.0"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      MH_VERSION: "1.3.0"
+      MH_COMMIT: "1f508f6083b2f823dab15de924b3bde72e08d77c"
+      ARCH: ${{ matrix.arch }}
+      MIN_OS: ${{ matrix.min_os }}
+      UV_PYTHON_INSTALL_DIR: ${{ runner.temp }}/mh-python
+    steps:
+      - name: Set up relocatable Python
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+
+      - name: Assemble standalone MakeHuman app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$ARCH"
+          work="$RUNNER_TEMP/makehuman-build"
+          stage="$work/stage"
+          app="$stage/MakeHuman.app"
+          resources="$app/Contents/Resources"
+          runtime="$resources/python"
+          mkdir -p "$resources" "$app/Contents/MacOS" "$GITHUB_WORKSPACE/dist"
+
+          # The upstream tag is pinned to its release commit.
+          git init "$work/source"
+          git -C "$work/source" remote add origin https://github.com/makehumancommunity/makehuman.git
+          git -C "$work/source" fetch --depth=1 origin "$MH_COMMIT"
+          git -C "$work/source" checkout --detach FETCH_HEAD
+          test "$(git -C "$work/source" rev-parse HEAD)" = "$MH_COMMIT"
+          ditto "$work/source/makehuman" "$resources/makehuman"
+          for license in "$work/source"/LICENSE*.md; do
+            cp "$license" "$resources/"
+          done
+
+          # Reuse only the platform-independent data from the official 1.3.0
+          # Windows release, including compiled morphs, meshes, skins and poses.
+          # Do not package any Windows executables or Python libraries.
+          archive="$work/assets.zip"
+          for host in files.makehumancommunity.org files1.makehumancommunity.org files2.makehumancommunity.org; do
+            if curl --fail --location --retry 2 --connect-timeout 20 --max-time 600               "https://$host/releases/makehuman-community-$MH_VERSION-windows.zip" -o "$archive"; then
+              if unzip -tq "$archive" >/dev/null; then
+                break
+              fi
+            fi
+            rm -f "$archive"
+          done
+          test -s "$archive"
+          python3 - "$archive" "$resources/makehuman/data" <<'PY'
+          import pathlib, shutil, sys, zipfile
+
+          destination = pathlib.Path(sys.argv[2])
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              names = archive.namelist()
+              candidates = [
+                  name.rsplit("3dobjs/base.", 1)[0]
+                  for name in names
+                  if name.endswith(("/data/3dobjs/base.npz", "/data/3dobjs/base.obj"))
+                  or name in ("data/3dobjs/base.npz", "data/3dobjs/base.obj")
+              ]
+              prefixes = set(candidates)
+              if len(prefixes) != 1:
+                  raise RuntimeError(f"Unexpected release data directories: {prefixes}")
+              prefix = prefixes.pop()
+              for entry in archive.infolist():
+                  if not entry.filename.startswith(prefix) or entry.is_dir():
+                      continue
+                  relative = pathlib.PurePosixPath(entry.filename[len(prefix):])
+                  if relative.is_absolute() or ".." in relative.parts:
+                      raise RuntimeError(f"Unsafe archive path {entry.filename}")
+                  if relative.suffix.lower() in (".exe", ".dll", ".pyd", ".bat", ".cmd"):
+                      continue
+                  target = destination.joinpath(*relative.parts)
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  with archive.open(entry) as source, target.open("wb") as output:
+                      shutil.copyfileobj(source, output)
+          PY
+          shasum -a 256 "$archive" > "$work/assets.sha256"
+          test -d "$resources/makehuman/data/skins"
+          test -d "$resources/makehuman/data/targets" || test -f "$resources/makehuman/data/targets.npz"
+
+          # Tagged source still labels itself alpha; use release identity as
+          # upstream's build_prepare.py does when producing the release.
+          python3 - "$resources/makehuman/makehuman.py" <<'PY'
+          import pathlib, re, sys
+          path = pathlib.Path(sys.argv[1])
+          code = path.read_text()
+          code, count = re.subn(r'^release = False.*$', 'release = True', code, count=1, flags=re.M)
+          assert count == 1
+          code, count = re.subn(r'^versionSub = "alpha".*$', 'versionSub = ""', code, count=1, flags=re.M)
+          assert count == 1
+          path.write_text(code)
+          PY
+
+          # A standalone CPython distribution is relocatable, unlike a normal venv.
+          uv python install 3.10.19
+          python_exe="$(uv python find --managed-python 3.10.19)"
+          ditto "$(dirname "$(dirname "$python_exe")")" "$runtime"
+          py="$runtime/bin/python3.10"
+          test -x "$py"
+          uv pip install --python "$py" --target "$runtime/lib/python3.10/site-packages"             --only-binary :all: numpy==1.23.5 PyQt5==5.15.11 PyQt5-Qt5==5.15.16 PyQt5-sip==12.15.0 PyOpenGL==3.1.9
+
+          cat > "$app/Contents/MacOS/MakeHuman" <<'SH'
+          #!/bin/bash
+          set -e
+          here="$(cd "$(dirname "$0")/../Resources" && pwd)"
+          unset PYTHONHOME PYTHONPATH
+          export PYTHONNOUSERSITE=1
+          export PYTHONDONTWRITEBYTECODE=1
+          export QT_PLUGIN_PATH="$here/python/lib/python3.10/site-packages/PyQt5/Qt5/plugins"
+          cd "$here/makehuman"
+          exec "$here/python/bin/python3.10" "$here/makehuman/makehuman.py" "$@"
+          SH
+          chmod +x "$app/Contents/MacOS/MakeHuman"
+
+          if test -f "$resources/makehuman/icons/makehuman.icns"; then
+            cp "$resources/makehuman/icons/makehuman.icns" "$resources/MakeHuman.icns"
+          elif test -f "$resources/makehuman/icons/makehuman.png"; then
+            iconset="$work/MakeHuman.iconset"
+            mkdir -p "$iconset"
+            for size in 16 32 128 256 512; do
+              sips -z "$size" "$size" "$resources/makehuman/icons/makehuman.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+              double=$((size * 2))
+              sips -z "$double" "$double" "$resources/makehuman/icons/makehuman.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+            done
+            iconutil -c icns "$iconset" -o "$resources/MakeHuman.icns"
+          fi
+
+          python3 - "$app/Contents/Info.plist" <<'PY'
+          import os, pathlib, plistlib, sys
+          path = pathlib.Path(sys.argv[1])
+          info = {
+              "CFBundleName": "MakeHuman",
+              "CFBundleDisplayName": "MakeHuman",
+              "CFBundleIdentifier": "org.makehumancommunity.makehuman",
+              "CFBundleExecutable": "MakeHuman",
+              "CFBundlePackageType": "APPL",
+              "CFBundleShortVersionString": os.environ["MH_VERSION"],
+              "CFBundleVersion": os.environ["MH_VERSION"],
+              "LSMinimumSystemVersion": os.environ["MIN_OS"],
+              "NSHighResolutionCapable": True,
+          }
+          if (path.parent / "Resources/MakeHuman.icns").is_file():
+              info["CFBundleIconFile"] = "MakeHuman.icns"
+          path.write_bytes(plistlib.dumps(info))
+          PY
+          plutil -lint "$app/Contents/Info.plist"
+          {
+            echo "Unofficial MakeHuman $MH_VERSION macOS build ($ARCH)"
+            echo "Upstream source: https://github.com/makehumancommunity/makehuman/tree/$MH_COMMIT"
+            echo "Build recipe: https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/.github/workflows/makehuman-macos.yml"
+            echo "Official asset archive SHA-256:"
+            cat "$work/assets.sha256"
+            echo "Bundled Python packages:"
+            uv pip freeze --python "$py"
+          } > "$resources/BUILD-INFO.txt"
+          cp "$resources/BUILD-INFO.txt" "$stage/BUILD-INFO.txt"
+
+          # Sign locally with an ad-hoc identity; no Apple Developer ID or
+          # notarization credentials are required. This is not notarization.
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+
+          # Verify relocation, native imports and Qt platform plugin loading.
+          smoke="$work/relocation smoke"
+          mkdir -p "$smoke/home"
+          ditto "$app" "$smoke/MakeHuman.app"
+          relocated="$smoke/MakeHuman.app/Contents/Resources/python/bin/python3.10"
+          QT_QPA_PLATFORM=offscreen PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1             "$relocated" -c 'import platform, os, numpy; from OpenGL import GL; from PyQt5 import QtCore, QtWidgets, QtOpenGL, QtSvg; assert platform.machine() == os.environ["ARCH"]; app = QtWidgets.QApplication([]); widget = QtWidgets.QWidget(); print(numpy.__version__, QtCore.QT_VERSION_STR)'
+          MH_HOME_LOCATION="$smoke/home" "$smoke/MakeHuman.app/Contents/MacOS/MakeHuman" --version
+          grep -Fx "$MH_VERSION" "$smoke/home/Documents/MakeHuman/v1py3/makehuman-output.txt"
+
+          ln -s /Applications "$stage/Applications"
+          output="$GITHUB_WORKSPACE/dist/MakeHuman-$MH_VERSION-macOS-$ARCH.dmg"
+          hdiutil create -volname "MakeHuman $MH_VERSION" -srcfolder "$stage" -format UDZO -ov "$output"
+          hdiutil verify "$output"
+          cd "$GITHUB_WORKSPACE/dist"
+          shasum -a 256 "$(basename "$output")" > "$(basename "$output").sha256"
+
+      - name: Upload DMG and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: MakeHuman-1.3.0-macOS-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30

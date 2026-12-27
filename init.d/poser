@@ -16,7 +16,6 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 POSER_HOST=0.0.0.0
 POSER_PORT=9789
 . /etc/default/poser
-POSER_EQUIPMENT_DIR=${POSER_EQUIPMENT_DIR:-"$POSER_DIR/.poser-equipment"}
 
 runtime=/run/poser
 pidfile=$runtime/poser.pid
@@ -34,6 +33,7 @@ if [ "$uid" = 0 ]; then
     echo 'poser: configure a non-root service user in /etc/default/poser' >&2
     exit 1
 fi
+POSER_EQUIPMENT_DIR=${POSER_EQUIPMENT_DIR:-"$HOME/.poser"}
 export HOME USER="$user" LOGNAME="$user"
 
 poser_daemon() {

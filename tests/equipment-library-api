@@ -30,11 +30,14 @@ def request(port, path="", method="GET", data=None, expected=200, kind="equipmen
         return None
 
 @contextmanager
-def server(directory):
+def server(directory, default=False):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    proc = subprocess.Popen([str(ROOT / "serve"), "--port", str(port), "--equipment-dir", directory],
+    command = [str(ROOT / "serve"), "--port", str(port)]
+    if not default:
+        command += ["--equipment-dir", directory]
+    proc = subprocess.Popen(command, env={**os.environ, "HOME":str(directory)} if default else None,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         for _ in range(100):
@@ -115,6 +118,18 @@ def main():
             request(port, "?name=../evil", "POST", project, 400, kind="projects")
             request(port, "?name=bad", "POST", {"version":2}, 400, kind="projects")
             request(port, "?name=elf2", "POST", project, 201, kind="projects")
+            nested = request(port, "?folder=swords/medieval/long blades", "POST", record, 201)
+            assert nested["id"] == "right_hand/swords/medieval/long blades/Reusable prop"
+            assert nested["folder"] == "swords/medieval/long blades"
+            assert request(port, "/"+nested["id"]) == record
+            assert request(port, "?folder=swords/medieval/long blades", "POST", record, 200) == nested
+            assert (root/"right_hand/swords/medieval/long blades/Reusable prop.json").is_file()
+            assert request(port, "?folder=fantasy/elves/captains&name=human1", "POST", project, 201, kind="projects")["folder"] == "fantasy/elves/captains"
+            for bad in ("../escape", "/absolute", "a/../b", "a//b", "a/.hidden", "a/"):
+                request(port, "?folder="+bad, "POST", record, 400)
+                request(port, "?folder="+bad+"&name=test", "POST", project, 400, kind="projects")
+            (root/"right_hand/linked").symlink_to(root/"projects", target_is_directory=True)
+            request(port, "?folder=linked", "POST", record, 400)
 
         # External rename, delete and addition are discovered at restart.
         (root/"heads/Head blend.json").rename(root/"heads/Renamed head.json")
@@ -123,16 +138,26 @@ def main():
         (root/"projects/human1.json").rename(root/"projects/human-renamed.json")
         (root/"projects/elf2.json").unlink()
         (root/"projects/new.json").write_text(json.dumps(project))
+        (root/"right_hand/swords/medieval/long blades/Reusable prop.json").rename(root/"right_hand/swords/medieval/long blades/Renamed sword.json")
+        (root/"right_hand/swords/medieval/long blades/New sword.json").write_text(json.dumps(record))
+        (root/"right_hand/swords/.hidden").mkdir()
+        (root/"right_hand/swords/.hidden/Hidden.json").write_text(json.dumps(record))
         with server(directory) as port:
             ids = {e["id"] for e in request(port)}
-            assert ids == {"heads/Renamed head","right_hand/Added prop","right_hand/Head blend"}
+            assert ids == {"heads/Renamed head","right_hand/Added prop","right_hand/Head blend","right_hand/swords/medieval/long blades/Renamed sword","right_hand/swords/medieval/long blades/New sword"}
+            assert request(port, "/right_hand/swords/medieval/long blades/Renamed sword")["item"]["name"] == "Renamed sword"
+            request(port, "/right_hand/swords/medieval/long blades/New sword", "DELETE")
             assert request(port, "/heads/Renamed head")["item"]["name"] == "Renamed head"
             assert request(port, "/right_hand/Added prop")["item"]["name"] == "Added prop"
-            assert {e["id"] for e in request(port, kind="projects")} == {"projects/human-renamed","projects/new"}
+            assert {e["id"] for e in request(port, kind="projects")} == {"projects/human-renamed","projects/new","projects/fantasy/elves/captains/human1"}
             assert request(port, "/projects/human-renamed", kind="projects") == project
             request(port, "/projects/new", "DELETE", kind="projects")
             assert not (root/"projects/new.json").exists()
-    print("Named equipment and project storage, legacy migration, overwrite, validation and restart rescan passed.")
+    with tempfile.TemporaryDirectory() as home:
+        with server(home, default=True) as port:
+            assert request(port, method="POST", data=record, expected=201)["id"] == "right_hand/Reusable prop"
+            assert (pathlib.Path(home)/".poser/right_hand/Reusable prop.json").is_file()
+    print("Nested directories and home default; named equipment and project storage, legacy migration, overwrite, validation and restart rescan passed.")
 
 
 if __name__ == "__main__":

@@ -88,8 +88,9 @@
 <dialog id="save-equipment-dialog">
 <form id="save-equipment-form">
 <h2>Save equipment</h2>
+<label>Folder <input id="equipment-folder" type="text" placeholder="e.g. swords/medieval"></label>
 <label>Name <input id="equipment-name" type="text" maxlength="120" required></label>
-<p class="muted">Letters, numbers, spaces, hyphens and underscores. Same name updates the saved item in this slot.</p>
+<p class="muted">Letters, numbers, spaces, hyphens and underscores. Same name updates the saved item in this folder. Leave folder blank for the slot root.</p>
 <label class="toggle" id="equipment-grip-control"><input id="equipment-grip" type="checkbox" checked> Save finger and thumb grip</label>
 <p id="equipment-save-error" role="alert" class="danger"></p><div class="library-actions"><button id="cancel-equipment" type="button">Cancel</button><button class="primary" id="confirm-equipment" type="submit">Save</button></div>
 </form>
@@ -97,8 +98,9 @@
 <dialog id="save-project-dialog">
 <form id="save-project-form">
 <h2>Save project</h2>
+<label>Folder <input id="project-folder" type="text" placeholder="e.g. fantasy/elves"></label>
 <label>Name <input id="project-name" type="text" maxlength="120" required></label>
-<p class="muted">Letters, numbers, spaces, hyphens and underscores. Same name replaces; a different name saves a copy.</p>
+<p class="muted">Letters, numbers, spaces, hyphens and underscores. Same folder and name replace; a different name or folder saves a copy.</p>
 <p id="project-save-error" role="alert" class="danger"></p>
 <div class="library-actions"><button id="cancel-project-save" type="button">Cancel</button><button class="primary" id="confirm-project-save" type="submit">Save</button></div>
 </form>

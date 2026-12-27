@@ -31,7 +31,7 @@ POSER_USER=$(quote "$service_user")
 POSER_DIR=$(quote "$checkout")
 POSER_HOST='0.0.0.0'
 POSER_PORT='9789'
-# POSER_EQUIPMENT_DIR defaults to POSER_DIR/.poser-equipment.
+# POSER_EQUIPMENT_DIR defaults to the service user's ~/.poser.
 EOF_DEFAULTS
 fi
 

@@ -19,7 +19,7 @@ import urllib.parse
 ROOT = pathlib.Path(__file__).resolve().parent
 REPAIR = threading.Lock()
 MAX_BYTES = 80 * 1024 * 1024
-EQUIPMENT_DIR = ROOT / ".poser-equipment"
+EQUIPMENT_DIR = pathlib.Path.home() / ".poser"
 EQUIPMENT_LOCK = threading.Lock()
 SLOT_DIRS = {"Head":"heads", "Torso":"torso", "Legs":"legs", "Feet":"feet", "Shoulders":"shoulders",
              "Back":"back", "Left hand":"left_hand", "Right hand":"right_hand"}
@@ -90,6 +90,40 @@ def safe_name(name):
     return name.strip()
 
 
+def folder_parts(folder):
+    if not folder:
+        return []
+    parts = folder.split("/")
+    if any(not NAME.fullmatch(part) or part != part.strip() for part in parts):
+        raise ValueError("Use relative folder names separated by /; no empty, dot or unsafe components.")
+    return parts
+
+
+def storage_directory(root, folder):
+    directory = root
+    for part in [None, *folder_parts(folder)]:
+        if part is not None:
+            directory = directory / part
+        if directory.is_symlink():
+            raise ValueError("Storage folders cannot be symlinks.")
+        directory.mkdir(exist_ok=True)
+        if not directory.is_dir():
+            raise ValueError("Storage folder is not a directory.")
+    return directory
+
+
+def named_files(directory):
+    # Do not follow symlinks or descend into hidden/invalid directory names.
+    for root, dirs, files in os.walk(directory, followlinks=False):
+        parent = pathlib.Path(root)
+        dirs[:] = sorted(d for d in dirs if NAME.fullmatch(d) and d == d.strip()
+                         and not (parent / d).is_symlink())
+        for name in sorted(files):
+            path = parent / name
+            if path.suffix == ".json" and not path.is_symlink():
+                yield path
+
+
 def legacy_name(name):
     name = re.sub(r"[^a-zA-Z0-9 _-]+", "_", name).strip(" _-")[:120].rstrip()
     return name or "equipment"
@@ -130,7 +164,8 @@ def register(kind, path, meta):
     if name != path.stem:
         raise ValueError("Filename must not have leading or trailing spaces.")
     ident = path.relative_to(EQUIPMENT_DIR).with_suffix("").as_posix()
-    meta = {**meta, "name": name, "id": ident}
+    folder = "/".join(path.relative_to(EQUIPMENT_DIR).parts[1:-1])
+    meta = {**meta, "name": name, "id": ident, "folder": folder}
     RECORDS[kind][ident] = (path, meta)
     return meta
 
@@ -162,7 +197,7 @@ def scan_storage():
         if directory.is_symlink() or not directory.is_dir():
             raise ValueError(f"Storage directory is not a regular directory: {directory}")
         kind = "projects" if folder == "projects" else "equipment"
-        for path in sorted(directory.glob("*.json")):
+        for path in named_files(directory):
             try:
                 payload = read_json(path, kind)
                 meta = validate_project(payload) if kind == "projects" else validate_equipment(payload)
@@ -269,7 +304,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             with EQUIPMENT_LOCK:
                 if ident is None:
                     results = [meta for _, meta in RECORDS[kind].values()]
-                    results.sort(key=lambda item: (item["name"].casefold(), item["id"]))
+                    results.sort(key=lambda item: (item["folder"].casefold(), item["name"].casefold(), item["id"]))
                     return self.json_response(json.dumps(results).encode())
                 entry = RECORDS[kind].get(ident)
                 if not entry:
@@ -320,13 +355,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 name = safe_name(params.get("name", [None])[0])
                 directory = EQUIPMENT_DIR / "projects"
             with EQUIPMENT_LOCK:
+                directory = storage_directory(directory, params.get("folder", [""])[0])
                 matches = matching_record(kind, directory, name)
                 if len(matches) > 1:
                     return self.fail(409, "Multiple filenames match this name. Rename one on disk and restart Poser.")
                 if matches:
                     path, original = matches[0]
                     if kind == "equipment" and original["rig"] != meta["rig"]:
-                        return self.fail(409, "That name is already used by another rig in this slot. Choose a different name.")
+                        return self.fail(409, "That name is already used by another rig in this folder. Choose a different name.")
                     if params.get("create") == ["1"]:
                         return self.fail(409, "A saved item with this name already exists.")
                 else:

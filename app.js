@@ -431,7 +431,7 @@ async function changeModel(type,data=null){
   }else next=new ({male:Male,female:Female,child:Child}[type])();
   const rig=type==='makehuman'?await loadShapeRig(next):null;
   if(model){clearDetailPreview();releaseSkin(bodyRig?.skinMaterials);root.remove(model);disposable(model);}
-  root.clear();model=next;kind=type;glbData=data;accessories=[];selected=null;currentProjectName='';
+  root.clear();model=next;kind=type;glbData=data;accessories=[];selected=null;currentProjectName=currentProjectFolder='';
   root.add(model);model.traverse(o=>{if(o.isMesh){o.material=clay;o.frustumCulled=false;}});
   root.position.set(0,0,0);model.updateMatrixWorld(true);
   const bounds=new T.Box3().setFromObject(model,true),sz=bounds.getSize(new T.Vector3()),center=bounds.getCenter(new T.Vector3());
@@ -1164,7 +1164,7 @@ function renderAccessories(){
   return x;
  }));
 }
-function addClothing({name,slot:location,source,clearance=.012,thickness,folds}){
+function addClothing({name,slot:location,source,clearance=.012,thickness,folds,libraryName,libraryFolder}){
  if(!bodyRig||!Object.hasOwn(slots,location))throw Error('Fitted clothing requires MakeHuman and a valid slot.');
  const mesh=garment(bodyRig,source);
  const spec=source.asset?catalog[source.asset]:Object.values(catalog).find(d=>d.cut&&d.cut===source.cut);
@@ -1183,7 +1183,7 @@ function addClothing({name,slot:location,source,clearance=.012,thickness,folds})
   }
  }
  bodyRig.mesh.add(mesh);
- slot=location;activeAccessory={name,slot,source,clearance,thickness,mesh};
+ slot=location;activeAccessory={name,slot,source,clearance,thickness,mesh,libraryName,libraryFolder};
  if(spec?.hair){bodyRig.appearance.hair="#"+mesh.material.color.getHexString();$("hair-color").value=bodyRig.appearance.hair;}
  if(hasFolds(source.cut))activeAccessory.folds=foldSettings(folds);
  accessories.push(activeAccessory);renderAccessories();renderAccessory();align();
@@ -1322,12 +1322,13 @@ function mirrorDestination(item){
  const location=item.slot==='Left hand'?'Right hand':item.slot==='Right hand'?'Left hand':item.slot;
  return {joint:j,slot:location};
 }
+function savedPath(entry){return entry.folder?entry.folder+"/"+entry.name:entry.name;}
 function renderLibrary(){
  const menu=$('library-items'),prior=menu.value,rig=rigKey(),choices=[];
  for(const e of libraryItems.filter(e=>e.rig===rig)){
-  if(e.slot===slot&&(e.fitted?!!bodyRig:joints.some(j=>j.id===e.joint)))choices.push([e.name,e.id]);
+  if(e.slot===slot&&(e.fitted?!!bodyRig:joints.some(j=>j.id===e.joint)))choices.push([savedPath(e),e.id]);
   const dest=mirrorDestination(e);
-  if(dest?.slot===slot)choices.push([e.name+' (mirrored to '+partName(dest.joint)+')',e.id+':mirror']);
+  if(dest?.slot===slot)choices.push([savedPath(e)+' (mirrored to '+partName(dest.joint)+')',e.id+':mirror']);
  }
  menu.replaceChildren(...choices.map(([name,id])=>new Option(name,id)));
  if(!choices.length)menu.append(new Option('No saved items',''));
@@ -1372,6 +1373,7 @@ function applySavedGrip(grip){
 function openEquipmentSave(a){
  saveCandidate={item:a,model};
  const dialog=$('save-equipment-dialog');
+ $('equipment-folder').value=typeof a.libraryFolder==='string'?a.libraryFolder:'';
  $('equipment-name').value=(typeof a.libraryName==='string'?a.libraryName:a.name.replace(/\.(stl|obj|glb|mhclo)$/i,'')).slice(0,120);
  const grip=captureGrip(a);
  $('equipment-grip-control').hidden=!grip;$('equipment-grip').checked=!!grip;
@@ -1388,8 +1390,9 @@ function equipmentRecord(a,name,withGrip){
  }
  return {version:1,rig:rigKey(),item,grip:withGrip?captureGrip(a):null};
 }
-async function saveEquipmentRecord(record,createOnly=false){
- const meta=await libraryAPI(createOnly?'?create=1':'',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(record)});
+async function saveEquipmentRecord(record,createOnly=false,folder=''){
+ const params=new URLSearchParams({folder});if(createOnly)params.set('create','1');
+ const meta=await libraryAPI('?'+params,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(record)});
  await refreshLibrary();
  if(slot===meta.slot&&rigKey()===meta.rig)$('library-items').value=meta.id;
  return meta;
@@ -1401,8 +1404,8 @@ $('save-equipment-form').onsubmit=async e=>{
  const name=$('equipment-name').value.trim();if(!name)return;
  button.disabled=true;$('equipment-save-error').textContent='';
  try{
-  const meta=await saveEquipmentRecord(equipmentRecord(candidate.item,name,$('equipment-grip').checked));
-  candidate.item.libraryName=meta.name;
+  const meta=await saveEquipmentRecord(equipmentRecord(candidate.item,name,$('equipment-grip').checked),false,$('equipment-folder').value.trim());
+  candidate.item.libraryName=meta.name;candidate.item.libraryFolder=meta.folder||'';
   $('save-equipment-dialog').close();msg('Saved '+meta.name+' to equipment library');
  }catch(err){$('equipment-save-error').textContent=err.message;}
  finally{button.disabled=false;}
@@ -1441,7 +1444,7 @@ function mirrorActiveEquipment(a,copy){
   // When mirroring an equipped wrist item, use the live finger pose. The
   // opposite hand changes only; the user's arm and original grip stay put.
   const record=mirroredRecord(equipmentRecord(a,a.name,true));
-  const next=equipEquipmentRecord(record);
+  const next=equipEquipmentRecord(record);next.libraryFolder=a.libraryFolder;
   if(!copy){
    a.mesh.removeFromParent();a.mesh.geometry.dispose();accessories=accessories.filter(item=>item!==a);
    activeAccessory=next;renderAccessories();renderAccessory();align();
@@ -1458,7 +1461,8 @@ $('equip-library').onclick=async()=>{
   if(record.rig!==rigKey())throw Error('Item is not compatible with this rig.');
   if(mirror)record=mirroredRecord(record);
   if(record.item.slot!==location)throw Error('Item is not compatible with this slot.');
-  equipEquipmentRecord(record);
+  const equipped=equipEquipmentRecord(record);
+  equipped.libraryFolder=libraryItems.find(e=>e.id===id)?.folder||'';
   msg('Equipped '+record.item.name+(mirror?' (mirrored)':''));
  }catch(e){msg(e.message);}finally{renderLibrary();}
 };
@@ -1472,7 +1476,7 @@ $('export-library').onclick=async()=>{
 };
 $('delete-library').onclick=async()=>{
  const {id}=librarySelection(),entry=libraryItems.find(e=>e.id===id);
- if(!entry||!confirm('Delete saved equipment "'+entry.name+'"? Existing projects keep their copies.'))return;
+ if(!entry||!confirm('Delete saved equipment "'+savedPath(entry)+'"? Existing projects keep their copies.'))return;
  try{await libraryAPI('/'+encodeURIComponent(id),{method:'DELETE'});await refreshLibrary();msg('Removed '+entry.name+' from equipment library');}
  catch(e){msg(e.message);}
 };
@@ -1494,7 +1498,7 @@ function download(data,name,type){const a=document.createElement('a'),url=URL.cr
 function projectRecord(){
  if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,appearance:bodyRig?bodyRig.appearance:undefined,mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
 }
-let currentProjectName='';
+let currentProjectName='',currentProjectFolder='';
 function saveProject(){
  if(!model||loading)return;
  download(JSON.stringify(projectRecord()),(currentProjectName||'poser-project')+'.json','application/json');
@@ -1507,6 +1511,7 @@ async function projectAPI(path='',options={}){
 $('save-server-project').onclick=()=>{
  if(!model||loading)return;
  $('project-name').value=currentProjectName||'';
+ $('project-folder').value=currentProjectFolder;
  $('project-save-error').textContent='';
  $('save-project-dialog').showModal();$('project-name').select();
 };
@@ -1516,17 +1521,17 @@ $('save-project-form').onsubmit=async e=>{
  if(!name)return;
  button.disabled=true;$('project-save-error').textContent='';
  try{
-  const meta=await projectAPI('?name='+encodeURIComponent(name),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(projectRecord())});
-  currentProjectName=meta.name;$('save-project-dialog').close();msg('Saved project '+meta.name);
+  const meta=await projectAPI('?'+new URLSearchParams({name,folder:$('project-folder').value.trim()}),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(projectRecord())});
+  currentProjectName=meta.name;currentProjectFolder=meta.folder||'';$('save-project-dialog').close();msg('Saved project '+meta.name);
  }catch(err){$('project-save-error').textContent=err.message;}
  finally{button.disabled=false;}
 };
 async function refreshProjects(){
  const select=$('saved-projects'),prior=select.value;
  const entries=await projectAPI();
- select.replaceChildren(...entries.map(e=>new Option(e.name,e.id)));
+ select.replaceChildren(...entries.map(e=>new Option(savedPath(e),e.id)));
  if(!entries.length)select.append(new Option('No saved projects',''));
- const current=entries.find(e=>e.name===currentProjectName);
+ const current=entries.find(e=>e.name===currentProjectName&&(e.folder||'')===currentProjectFolder);
  if(entries.some(e=>e.id===prior))select.value=prior;else if(current)select.value=current.id;
  select.disabled=!entries.length;
  $('open-saved-project').disabled=$('delete-project').disabled=!entries.length;
@@ -1543,14 +1548,14 @@ $('open-saved-project').onclick=async()=>{
  const id=$('saved-projects').value,name=$('saved-projects').selectedOptions[0]?.text;
  if(!id)return;
  const button=$('open-saved-project');button.disabled=true;$('project-open-error').textContent='';
- try{const p=await projectAPI('/'+encodeURIComponent(id));await applyProject(p);currentProjectName=name;$('open-project-dialog').close();}
+ try{const p=await projectAPI('/'+encodeURIComponent(id));await applyProject(p);const parts=id.split('/').slice(1);currentProjectName=parts.pop();currentProjectFolder=parts.join('/');$('open-project-dialog').close();}
  catch(err){$('project-open-error').textContent=err.message;}
  finally{button.disabled=false;}
 };
 $('delete-project').onclick=async()=>{
  const id=$('saved-projects').value,name=$('saved-projects').selectedOptions[0]?.text;
  if(!id||!confirm('Delete saved project "'+name+'"?'))return;
- try{await projectAPI('/'+encodeURIComponent(id),{method:'DELETE'});if(currentProjectName===name)currentProjectName='';await refreshProjects();}
+ try{await projectAPI('/'+encodeURIComponent(id),{method:'DELETE'});if(savedPath({name:currentProjectName,folder:currentProjectFolder})===name)currentProjectName=currentProjectFolder='';await refreshProjects();}
  catch(err){$('project-open-error').textContent=err.message;}
 };
 async function loadProject(file){

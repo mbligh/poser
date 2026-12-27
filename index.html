@@ -10,7 +10,7 @@
 </script>
 </head>
 <body>
-<header><div class="brand"><span class="mark">P</span> Poser <small>Miniature studio</small></div><div class="toolbar"><button id="load">Open project</button><button id="save">Save project</button><button class="primary" id="export">Export STL</button></div></header>
+<header><div class="brand"><span class="mark">P</span> Poser <small>Miniature studio</small></div><div class="toolbar"><button id="load">Open project</button><button id="save-server-project">Save project</button><button id="save">Download JSON</button><button class="primary" id="export">Export STL</button></div></header>
 <main>
 <aside class="left">
 <h2>Character</h2>
@@ -89,10 +89,26 @@
 <form id="save-equipment-form">
 <h2>Save equipment</h2>
 <label>Name <input id="equipment-name" type="text" maxlength="120" required></label>
-<p class="muted">Same name updates the saved item in this slot. Use a different name to save a copy.</p>
+<p class="muted">Letters, numbers, spaces, hyphens and underscores. Same name updates the saved item in this slot.</p>
 <label class="toggle" id="equipment-grip-control"><input id="equipment-grip" type="checkbox" checked> Save finger and thumb grip</label>
 <p id="equipment-save-error" role="alert" class="danger"></p><div class="library-actions"><button id="cancel-equipment" type="button">Cancel</button><button class="primary" id="confirm-equipment" type="submit">Save</button></div>
 </form>
+</dialog>
+<dialog id="save-project-dialog">
+<form id="save-project-form">
+<h2>Save project</h2>
+<label>Name <input id="project-name" type="text" maxlength="120" required></label>
+<p class="muted">Letters, numbers, spaces, hyphens and underscores. Same name replaces; a different name saves a copy.</p>
+<p id="project-save-error" role="alert" class="danger"></p>
+<div class="library-actions"><button id="cancel-project-save" type="button">Cancel</button><button class="primary" id="confirm-project-save" type="submit">Save</button></div>
+</form>
+</dialog>
+<dialog id="open-project-dialog">
+<h2>Open project</h2>
+<label>Saved projects <select id="saved-projects" aria-label="Saved projects"></select></label>
+<p id="project-open-error" role="alert" class="danger"></p>
+<div class="library-actions"><button id="import-project" type="button">Open JSON file</button><button id="delete-project" type="button">Delete</button><button id="open-saved-project" class="primary" type="button">Open</button></div>
+<div class="library-actions"><button id="cancel-project-open" type="button">Cancel</button></div>
 </dialog>
 <script type="module" src="app.js?v=20261227-neck-cap"></script>
 </body></html>

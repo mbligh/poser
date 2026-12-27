@@ -21,8 +21,15 @@ REPAIR = threading.Lock()
 MAX_BYTES = 80 * 1024 * 1024
 EQUIPMENT_DIR = ROOT / ".poser-equipment"
 EQUIPMENT_LOCK = threading.Lock()
-SLOTS = {"Head", "Torso", "Legs", "Feet", "Shoulders", "Back", "Left hand", "Right hand"}
-ITEM_ID = re.compile(r"[0-9a-f]{32}")
+SLOT_DIRS = {"Head":"heads", "Torso":"torso", "Legs":"legs", "Feet":"feet", "Shoulders":"shoulders",
+             "Back":"back", "Left hand":"left_hand", "Right hand":"right_hand"}
+SLOTS = set(SLOT_DIRS)
+LEGACY_ID = re.compile(r"[0-9a-f]{32}")
+NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9 _-]{0,119}")
+PROJECT_KINDS = {"male", "female", "child", "cesium", "makehuman", "glb"}
+MAX_PROJECT_BYTES = 256 * 1024 * 1024
+RECORDS = {"equipment": {}, "projects": {}}
+
 
 def validate_equipment(payload):
     def vector(value, length):
@@ -77,25 +84,125 @@ def validate_equipment(payload):
             "joint":item.get("joint"), "fitted":"source" in item, "grip":bool(grip)}
 
 
-def equipment_key(meta):
-    """Names are unique within the same compatible rig and equipment slot."""
-    return meta["rig"], meta["slot"], meta["name"].strip().casefold()
+def safe_name(name):
+    if not isinstance(name, str) or not NAME.fullmatch(name.strip()):
+        raise ValueError("Use 1–120 letters, numbers, spaces, hyphens or underscores, starting with a letter or number.")
+    return name.strip()
 
 
-def matching_equipment(meta):
-    key = equipment_key(meta)
-    matches = []
-    for path in EQUIPMENT_DIR.glob("*.json"):
-        if not ITEM_ID.fullmatch(path.stem):
-            continue
+def legacy_name(name):
+    name = re.sub(r"[^a-zA-Z0-9 _-]+", "_", name).strip(" _-")[:120].rstrip()
+    return name or "equipment"
+
+
+def validate_project(payload):
+    if not isinstance(payload, dict) or payload.get("version") != 1 or payload.get("kind") not in PROJECT_KINDS:
+        raise ValueError("Unsupported project.")
+    if not isinstance(payload.get("accessories", []), list):
+        raise ValueError("Invalid project accessories.")
+    return {"kind": payload["kind"]}
+
+
+def read_json(path, kind):
+    limit = MAX_PROJECT_BYTES if kind == "projects" else MAX_BYTES
+    if path.is_symlink() or path.stat().st_size > limit:
+        raise ValueError("File is a symlink or exceeds the size limit.")
+    with path.open("rb") as f:
+        return json.load(f)
+
+
+def atomic_json(path, payload):
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".save-", delete=False) as f:
+        temp = pathlib.Path(f.name)
         try:
+            f.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode())
+            f.write(b"\n")
+            f.flush()
+            os.fsync(f.fileno())
+            f.close()
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def register(kind, path, meta):
+    name = safe_name(path.stem)
+    if name != path.stem:
+        raise ValueError("Filename must not have leading or trailing spaces.")
+    ident = path.relative_to(EQUIPMENT_DIR).with_suffix("").as_posix()
+    meta = {**meta, "name": name, "id": ident}
+    RECORDS[kind][ident] = (path, meta)
+    return meta
+
+
+def matching_record(kind, directory, name):
+    return [(path, meta) for path, meta in RECORDS[kind].values()
+            if path.parent == directory and path.stem.casefold() == name.casefold()]
+
+
+def archive_legacy(path):
+    archive = EQUIPMENT_DIR / ".legacy"
+    archive.mkdir(exist_ok=True)
+    if archive.is_symlink():
+        raise ValueError("Legacy archive cannot be a symlink.")
+    target = archive / path.name
+    if target.exists():
+        target = archive / (path.stem + "-" + uuid.uuid4().hex + ".json")
+    path.replace(target)
+
+
+def scan_storage():
+    """Index named files on startup; convert old UUID records without loss."""
+    EQUIPMENT_DIR.mkdir(parents=True, exist_ok=True)
+    for records in RECORDS.values():
+        records.clear()
+    for folder in [*SLOT_DIRS.values(), "projects"]:
+        directory = EQUIPMENT_DIR / folder
+        directory.mkdir(exist_ok=True)
+        if directory.is_symlink() or not directory.is_dir():
+            raise ValueError(f"Storage directory is not a regular directory: {directory}")
+        kind = "projects" if folder == "projects" else "equipment"
+        for path in sorted(directory.glob("*.json")):
+            try:
+                payload = read_json(path, kind)
+                meta = validate_project(payload) if kind == "projects" else validate_equipment(payload)
+                if kind == "equipment" and SLOT_DIRS[meta["slot"]] != folder:
+                    raise ValueError("Equipment slot does not match its directory.")
+                register(kind, path, meta)
+            except (OSError, ValueError, TypeError, KeyError, OverflowError) as e:
+                print(f"Skipping {path}: {e}", flush=True)
+    # Newest legacy record gets the unsuffixed name. Preserve older
+    # collisions as separately named records, plus the original UUID files.
+    legacy = [p for p in EQUIPMENT_DIR.glob("*.json") if LEGACY_ID.fullmatch(p.stem) and not p.is_symlink()]
+    for path in sorted(legacy, key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True):
+        try:
+            if path.stat().st_size > MAX_BYTES + 8192:
+                raise ValueError("Legacy file exceeds size limit.")
             with path.open("rb") as f:
-                existing = json.loads(f.readline(8192))
-            if equipment_key(existing) == key:
-                matches.append((path.stat().st_mtime_ns, path))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            continue
-    return [path for _, path in sorted(matches, reverse=True)]
+                f.readline(8192)
+                payload = json.load(f)
+            meta = validate_equipment(payload)
+            base = legacy_name(meta["name"])
+            directory = EQUIPMENT_DIR / SLOT_DIRS[meta["slot"]]
+            name, suffix = base, 1
+            while True:
+                destination = directory / (name + ".json")
+                payload["item"]["name"] = name
+                matches = matching_record("equipment", directory, name)
+                if not matches and not destination.exists() and not destination.is_symlink():
+                    atomic_json(destination, payload)
+                    register("equipment", destination, meta)
+                    break
+                # A previous interrupted migration may already have written
+                # this identical payload. Never overwrite an existing file.
+                if len(matches) == 1 and read_json(matches[0][0], "equipment") == payload:
+                    break
+                suffix += 1
+                tail = "-" + str(suffix)
+                name = base[:120-len(tail)] + tail
+            archive_legacy(path)
+        except (OSError, ValueError, TypeError, KeyError, OverflowError) as e:
+            print(f"Could not migrate {path}: {e}", flush=True)
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -120,7 +227,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if path in ("/", "/index.html", "/style.css", "/app.js", "/appearance.js", "/clothing.js", "/detail-shapes.js", "/equipment.js", "/favicon.ico", "/surface-detail.js"):
             self.send_header("Cache-Control", "no-store")
-        elif path.startswith("/api/equipment"):
+        elif path.startswith(("/api/equipment", "/api/projects")):
             self.send_header("Cache-Control", "no-store")
         elif path.startswith("/vendor/bundled/"):
             self.send_header("Cache-Control", "no-cache")
@@ -144,105 +251,97 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def equipment_path(self):
-        path = urllib.parse.urlsplit(self.path).path
-        prefix = "/api/equipment/"
-        if path.startswith(prefix) and ITEM_ID.fullmatch(path[len(prefix):]):
-            return EQUIPMENT_DIR / (path[len(prefix):] + ".json")
-        return None
+    def record_route(self):
+        route = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+        for kind in RECORDS:
+            prefix = "/api/" + kind
+            if route == prefix:
+                return kind, None
+            if route.startswith(prefix + "/"):
+                return kind, route[len(prefix)+1:]
+        return None, None
 
     def do_GET(self):
-        route = urllib.parse.urlsplit(self.path).path
-        if route == "/api/equipment":
-            try:
-                results = []
-                for path in EQUIPMENT_DIR.glob("*.json"):
-                    if not ITEM_ID.fullmatch(path.stem):
-                        continue
-                    try:
-                        with path.open("rb") as f:
-                            results.append(json.loads(f.readline(8192)))
-                    except (OSError, ValueError):
-                        continue
-                results.sort(key=lambda item: (item["name"].casefold(), item["id"]))
-                return self.json_response(json.dumps(results).encode())
-            except OSError:
-                return self.fail(500, "Equipment library unavailable.")
-        if route.startswith("/api/equipment/"):
-            path = self.equipment_path()
-            if path is None:
-                return self.fail(404, "Unknown equipment item.")
-            try:
-                with path.open("rb") as f:
-                    f.readline(8192)
-                    return self.json_response(f.read(MAX_BYTES + 1))
-            except FileNotFoundError:
-                return self.fail(404, "Equipment item not found.")
-            except OSError:
-                return self.fail(500, "Equipment library unavailable.")
-        return super().do_GET()
-
-    def do_DELETE(self):
-        path = self.equipment_path()
-        if path is None:
-            return self.fail(404, "Unknown equipment item.")
+        kind, ident = self.record_route()
+        if not kind:
+            return super().do_GET()
         try:
             with EQUIPMENT_LOCK:
-                path.unlink()
-            return self.json_response(b"{}")
-        except FileNotFoundError:
-            return self.fail(404, "Equipment item not found.")
-        except OSError:
-            return self.fail(500, "Could not remove equipment.")
+                if ident is None:
+                    results = [meta for _, meta in RECORDS[kind].values()]
+                    results.sort(key=lambda item: (item["name"].casefold(), item["id"]))
+                    return self.json_response(json.dumps(results).encode())
+                entry = RECORDS[kind].get(ident)
+                if not entry:
+                    return self.fail(404, "Unknown saved item.")
+                path, meta = entry
+                payload = read_json(path, kind)
+                if kind == "equipment":
+                    # Renaming a file on disk changes its displayed name.
+                    payload["item"]["name"] = meta["name"]
+                return self.json_response(json.dumps(payload).encode())
+        except (OSError, ValueError, TypeError, KeyError):
+            return self.fail(500, "Saved file unavailable or invalid. Restart Poser after changing files.")
 
-    def save_equipment(self):
+    def do_DELETE(self):
+        kind, ident = self.record_route()
+        try:
+            with EQUIPMENT_LOCK:
+                entry = RECORDS[kind].get(ident) if kind else None
+                if not entry:
+                    return self.fail(404, "Unknown saved item.")
+                path, _ = entry
+                path.unlink()
+                del RECORDS[kind][ident]
+            return self.json_response(b"{}")
+        except OSError:
+            return self.fail(500, "Could not remove saved file.")
+
+    def save_record(self, kind):
         if self.headers.get_content_type() != "application/json":
-            return self.fail(415, "Expected equipment JSON.")
+            return self.fail(415, "Expected JSON.")
         try:
             size = int(self.headers["Content-Length"])
-            if not 0 < size <= MAX_BYTES:
-                return self.fail(413, "Equipment file exceeds 80 MB.")
+            limit = MAX_PROJECT_BYTES if kind == "projects" else MAX_BYTES
+            if not 0 < size <= limit:
+                return self.fail(413, f"File exceeds {limit // (1024*1024)} MB.")
             self.connection.settimeout(30)
             data = self.rfile.read(size)
             if len(data) != size:
-                raise ValueError("Incomplete equipment file.")
+                raise ValueError("Incomplete file.")
             payload = json.loads(data)
-            meta = validate_equipment(payload)
+            params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            if kind == "equipment":
+                meta = validate_equipment(payload)
+                name = safe_name(meta["name"])
+                directory = EQUIPMENT_DIR / SLOT_DIRS[meta["slot"]]
+            else:
+                meta = validate_project(payload)
+                name = safe_name(params.get("name", [None])[0])
+                directory = EQUIPMENT_DIR / "projects"
             with EQUIPMENT_LOCK:
-                EQUIPMENT_DIR.mkdir(parents=True, exist_ok=True)
-                matches = matching_equipment(meta)
-                create_only = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("create") == ["1"]
-                if matches and create_only:
-                    return self.fail(409, "Equipment with this name already exists in this slot.")
-                # Keep the newest existing ID so the selected library item
-                # remains stable. A different name or slot is a new record.
-                meta["id"] = matches[0].stem if matches else uuid.uuid4().hex
+                matches = matching_record(kind, directory, name)
                 if len(matches) > 1:
-                    archive = EQUIPMENT_DIR / ".duplicates"
-                    archive.mkdir(exist_ok=True)
-                with tempfile.NamedTemporaryFile(dir=EQUIPMENT_DIR, prefix=".save-", delete=False) as f:
-                    temp = pathlib.Path(f.name)
-                    try:
-                        f.write(json.dumps(meta, ensure_ascii=False).encode() + b"\n" + data)
-                        f.flush()
-                        os.fsync(f.fileno())
-                        f.close()
-                        temp.replace(EQUIPMENT_DIR / (meta["id"] + ".json"))
-                    finally:
-                        temp.unlink(missing_ok=True)
-                # Older versions of Poser allowed indistinguishable duplicates.
-                # Retire those on the next explicit same-name save, but retain
-                # their files outside the active library for manual recovery.
-                for duplicate in matches[1:]:
-                    target = archive / duplicate.name
-                    if target.exists():
-                        target = archive / (uuid.uuid4().hex + ".json")
-                    duplicate.replace(target)
+                    return self.fail(409, "Multiple filenames match this name. Rename one on disk and restart Poser.")
+                if matches:
+                    path, original = matches[0]
+                    if kind == "equipment" and original["rig"] != meta["rig"]:
+                        return self.fail(409, "That name is already used by another rig in this slot. Choose a different name.")
+                    if params.get("create") == ["1"]:
+                        return self.fail(409, "A saved item with this name already exists.")
+                else:
+                    path = directory / (name + ".json")
+                    if path.exists() or path.is_symlink():
+                        return self.fail(409, "Filename exists on disk but is not indexed. Restart Poser or choose another name.")
+                if kind == "equipment":
+                    payload["item"]["name"] = path.stem
+                atomic_json(path, payload)
+                meta = register(kind, path, meta)
             return self.json_response(json.dumps(meta).encode(), 200 if matches else 201)
         except (ValueError, TypeError, KeyError, OverflowError) as e:
-            return self.fail(400, str(e) or "Invalid equipment file.")
+            return self.fail(400, str(e) or "Invalid saved file.")
         except OSError:
-            return self.fail(500, "Could not save equipment to the server.")
+            return self.fail(500, "Could not save file to the server.")
 
     def blend_neck(self, query):
         if self.headers.get("Content-Type") != "application/octet-stream":
@@ -313,7 +412,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_POST(self):
         query = urllib.parse.urlsplit(self.path)
         if query.path == "/api/equipment":
-            return self.save_equipment()
+            return self.save_record("equipment")
+        if query.path == "/api/projects":
+            return self.save_record("projects")
         if query.path == "/blend-neck":
             return self.blend_neck(query)
         if query.path != "/repair":
@@ -369,6 +470,10 @@ if __name__ == "__main__":
     EQUIPMENT_DIR = args.equipment_dir.expanduser().resolve()
     if not (ROOT / "vendor/three/build/three.module.js").exists():
         parser.error("Run ./setup first.")
+    try:
+        scan_storage()
+    except (OSError, ValueError) as e:
+        parser.error(str(e))
     server = http.server.ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"Poser listening on http://{args.host}:{args.port}", flush=True)
     server.serve_forever()

@@ -419,7 +419,7 @@ $('hair-color').onchange=()=>{
 
 async function changeModel(type,data=null){
  if(loading)return;finishDrag();loading=true;msg('Loading character…');
- const controls=[$('load'),$('import-glb'),$('frame'),...document.querySelectorAll('[data-model]')];
+ const controls=[$('load'),$('save-server-project'),$('import-glb'),$('frame'),...document.querySelectorAll('[data-model]')];
  controls.forEach(b=>b.disabled=true);
  try{
   let next;
@@ -431,7 +431,7 @@ async function changeModel(type,data=null){
   }else next=new ({male:Male,female:Female,child:Child}[type])();
   const rig=type==='makehuman'?await loadShapeRig(next):null;
   if(model){clearDetailPreview();releaseSkin(bodyRig?.skinMaterials);root.remove(model);disposable(model);}
-  root.clear();model=next;kind=type;glbData=data;accessories=[];selected=null;
+  root.clear();model=next;kind=type;glbData=data;accessories=[];selected=null;currentProjectName='';
   root.add(model);model.traverse(o=>{if(o.isMesh){o.material=clay;o.frustumCulled=false;}});
   root.position.set(0,0,0);model.updateMatrixWorld(true);
   const bounds=new T.Box3().setFromObject(model,true),sz=bounds.getSize(new T.Vector3()),center=bounds.getCenter(new T.Vector3());
@@ -1453,7 +1453,7 @@ $('equip-library').onclick=async()=>{
  const {id,mirror}=librarySelection(),current=model,location=slot;if(!id)return;
  const button=$('equip-library');button.disabled=true;
  try{
-  let record=await libraryAPI('/'+id);
+  let record=await libraryAPI('/'+encodeURIComponent(id));
   if(model!==current||slot!==location)return;
   if(record.rig!==rigKey())throw Error('Item is not compatible with this rig.');
   if(mirror)record=mirroredRecord(record);
@@ -1465,7 +1465,7 @@ $('equip-library').onclick=async()=>{
 $('export-library').onclick=async()=>{
  const {id,mirror}=librarySelection();if(!id)return;
  try{
-  let record=await libraryAPI('/'+id);if(mirror)record=mirroredRecord(record);
+  let record=await libraryAPI('/'+encodeURIComponent(id));if(mirror)record=mirroredRecord(record);
   const name=record.item.name.replace(/[^a-z0-9_-]+/gi,'-').replace(/^-+|-+$/g,'')||'equipment';
   download(JSON.stringify(record),name+'.poser-equipment.json','application/json');
  }catch(e){msg(e.message);}
@@ -1473,7 +1473,7 @@ $('export-library').onclick=async()=>{
 $('delete-library').onclick=async()=>{
  const {id}=librarySelection(),entry=libraryItems.find(e=>e.id===id);
  if(!entry||!confirm('Delete saved equipment "'+entry.name+'"? Existing projects keep their copies.'))return;
- try{await libraryAPI('/'+id,{method:'DELETE'});await refreshLibrary();msg('Removed '+entry.name+' from equipment library');}
+ try{await libraryAPI('/'+encodeURIComponent(id),{method:'DELETE'});await refreshLibrary();msg('Removed '+entry.name+' from equipment library');}
  catch(e){msg(e.message);}
 };
 $('import-library').onclick=()=>$('library-file').click();
@@ -1491,12 +1491,72 @@ $('library-file').onchange=async e=>{
  }catch(err){msg(err.message);}
 };
 function download(data,name,type){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([data],{type}));a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
-function saveProject(){
- if(!model||loading)return;joints.forEach(syncJoint);const project={version:1,kind,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,appearance:bodyRig?bodyRig.appearance:undefined,mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
- download(JSON.stringify(project),'poser-project.json','application/json');
+function projectRecord(){
+ if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,appearance:bodyRig?bodyRig.appearance:undefined,mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
 }
+let currentProjectName='';
+function saveProject(){
+ if(!model||loading)return;
+ download(JSON.stringify(projectRecord()),(currentProjectName||'poser-project')+'.json','application/json');
+}
+async function projectAPI(path='',options={}){
+ const response=await fetch('/api/projects'+path,options);
+ if(!response.ok)throw Error(await response.text()||'Project library unavailable.');
+ return response.json();
+}
+$('save-server-project').onclick=()=>{
+ if(!model||loading)return;
+ $('project-name').value=currentProjectName||'';
+ $('project-save-error').textContent='';
+ $('save-project-dialog').showModal();$('project-name').select();
+};
+$('cancel-project-save').onclick=()=>$('save-project-dialog').close();
+$('save-project-form').onsubmit=async e=>{
+ e.preventDefault();const name=$('project-name').value.trim(),button=$('confirm-project-save');
+ if(!name)return;
+ button.disabled=true;$('project-save-error').textContent='';
+ try{
+  const meta=await projectAPI('?name='+encodeURIComponent(name),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(projectRecord())});
+  currentProjectName=meta.name;$('save-project-dialog').close();msg('Saved project '+meta.name);
+ }catch(err){$('project-save-error').textContent=err.message;}
+ finally{button.disabled=false;}
+};
+async function refreshProjects(){
+ const select=$('saved-projects'),prior=select.value;
+ const entries=await projectAPI();
+ select.replaceChildren(...entries.map(e=>new Option(e.name,e.id)));
+ if(!entries.length)select.append(new Option('No saved projects',''));
+ const current=entries.find(e=>e.name===currentProjectName);
+ if(entries.some(e=>e.id===prior))select.value=prior;else if(current)select.value=current.id;
+ select.disabled=!entries.length;
+ $('open-saved-project').disabled=$('delete-project').disabled=!entries.length;
+}
+async function openProjectDialog(){
+ $('project-open-error').textContent='';$('saved-projects').replaceChildren(new Option('Loading…',''));
+ $('open-saved-project').disabled=$('delete-project').disabled=true;
+ $('open-project-dialog').showModal();
+ try{await refreshProjects();}catch(err){$('project-open-error').textContent=err.message;}
+}
+$('cancel-project-open').onclick=()=>$('open-project-dialog').close();
+$('import-project').onclick=()=>{$('open-project-dialog').close();$('project-file').click();};
+$('open-saved-project').onclick=async()=>{
+ const id=$('saved-projects').value,name=$('saved-projects').selectedOptions[0]?.text;
+ if(!id)return;
+ const button=$('open-saved-project');button.disabled=true;$('project-open-error').textContent='';
+ try{const p=await projectAPI('/'+encodeURIComponent(id));await applyProject(p);currentProjectName=name;$('open-project-dialog').close();}
+ catch(err){$('project-open-error').textContent=err.message;}
+ finally{button.disabled=false;}
+};
+$('delete-project').onclick=async()=>{
+ const id=$('saved-projects').value,name=$('saved-projects').selectedOptions[0]?.text;
+ if(!id||!confirm('Delete saved project "'+name+'"?'))return;
+ try{await projectAPI('/'+encodeURIComponent(id),{method:'DELETE'});if(currentProjectName===name)currentProjectName='';await refreshProjects();}
+ catch(err){$('project-open-error').textContent=err.message;}
+};
 async function loadProject(file){
- const p=JSON.parse(await file.text());if(p.version!==1||!Object.hasOwn(names,p.kind))throw Error('Unsupported project.');
+ const p=JSON.parse(await file.text());await applyProject(p);currentProjectName=file.name.replace(/\.json$/i,'');
+}
+async function applyProject(p){if(p.version!==1||!Object.hasOwn(names,p.kind))throw Error('Unsupported project.');
  await changeModel(p.kind,p.glb?unb64(p.glb):null);
  if(bodyRig&&(p.shape||p.detailShape)){
   for(const [id,value] of Object.entries(p.detailShape||{})){
@@ -1639,7 +1699,7 @@ $('frame').onclick=frame;$('preview-detail').onclick=()=>previewDetail();$('qual
 for(const id of ['height','diameter','thickness','base'])$(id).onchange=align;
 $('replace-head').onclick=()=>$('head-file').click();
 $('import-glb').onclick=()=>$('glb-file').click();$('import-stl').onclick=()=>{if(selected)$('stl-file').click();else msg('Choose a joint first');};
-$('load').onclick=()=>$('project-file').click();$('save').onclick=saveProject;$('export').onclick=exportModel;
+$('load').onclick=openProjectDialog;$('save').onclick=saveProject;$('export').onclick=exportModel;
 function fileInput(id,fn){$(id).onchange=async e=>{const f=e.target.files[0];e.target.value='';if(f)try{await fn(f);}catch(err){msg(err.message);console.error(err);}};}
 fileInput('glb-file',async f=>changeModel('glb',await f.arrayBuffer()));
 // Bake rigid equipment formats to the existing STL representation. This

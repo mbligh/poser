@@ -11,12 +11,13 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 from contextlib import contextmanager
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
-def request(port, path="", method="GET", data=None, expected=200):
-    url = f"http://127.0.0.1:{port}/api/equipment{path}"
+def request(port, path="", method="GET", data=None, expected=200, kind="equipment"):
+    url = f"http://127.0.0.1:{port}/api/{kind}" + urllib.parse.quote(path, safe="/?=&%")
     body = None if data is None else json.dumps(data).encode()
     r = urllib.request.Request(url, data=body, method=method,
                                headers={"Content-Type":"application/json"})
@@ -59,68 +60,80 @@ def main():
                 "boneScale":1, "position":[.1,0,0], "rotationQuat":[0,0,0,1],
                 "dimensions":[1,1,1], "figureStretch":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}
         record = {"version":1, "rig":"makehuman", "item":item, "grip":{"finger1-1.R":[0,0,-20]}}
+        root = pathlib.Path(directory)
+        replacement = {**record, "grip": None, "item": {**item, "name": "Head blend", "slot": "Head", "joint": "head", "replacement": "Head", "neckBlend": 4, "neckExtension": 90}}
+        # Simulate the old metadata-header format, including a conflicting name.
+        old_ids = [uuid.uuid4().hex for _ in range(2)]
+        old_records = [replacement, {**replacement, "item": {**replacement["item"], "neckBlend": 2}}]
+        for i, (ident, payload) in enumerate(zip(old_ids, old_records)):
+            path = root / (ident + ".json")
+            meta = {"id":ident, "name":"Head blend", "slot":"Head", "rig":"makehuman","joint":"head","fitted":False,"grip":False}
+            path.write_bytes(json.dumps(meta).encode()+b"\n"+json.dumps(payload).encode())
+            os.utime(path, (10-i, 10-i))
         with server(directory) as port:
-            assert request(port) == []
+            entries = request(port)
+            assert {e["id"] for e in entries} == {"heads/Head blend", "heads/Head blend-2"}
+            assert json.loads((root/"heads/Head blend.json").read_text()) == replacement
+            for ident in old_ids:
+                assert not (root/(ident+".json")).exists()
+                assert (root/".legacy"/(ident+".json")).exists()
             meta = request(port, method="POST", data=record, expected=201)
-            assert meta["name"] == item["name"]
-            assert request(port) == [meta]
+            assert meta["id"] == "right_hand/Reusable prop"
+            assert json.loads((root/"right_hand/Reusable prop.json").read_text()) == record
             assert request(port, "/"+meta["id"]) == record
             request(port, method="POST", data={**record,"grip":{"finger1-1.L":[0,0,-20]}}, expected=400)
             request(port, method="POST", data={**record,"item":{**item,"data":"bad!"}}, expected=400)
-            replacement = {**record, "grip": None, "item": {**item, "name": "Head blend", "slot": "Head", "joint": "head", "replacement": "Head", "neckBlend": 4, "neckExtension": 90}}
-            head = request(port, method="POST", data=replacement, expected=201)
-            assert request(port, "/"+head["id"]) == replacement
             for invalid in (-1, .01, 4.05, "0.5"):
                 request(port, method="POST", data={**replacement, "item": {**replacement["item"], "neckBlend": invalid}}, expected=400)
             for invalid in (-1, 151, "90"):
                 request(port, method="POST", data={**replacement, "item": {**replacement["item"], "neckExtension": invalid}}, expected=400)
-            # Updating the full record must preserve its ID and replace settings.
+            for invalid in ("../escape", "x/y", "x:y", "a[1]", ".hidden", 'a"b'):
+                request(port, method="POST", data={**record, "item": {**item, "name":invalid}}, expected=400)
             updated = {**replacement, "item": {**replacement["item"], "position":[.2,.3,.4], "neckBlend":2.5, "neckExtension":120, "headRepair":.04}}
             request(port, "?create=1", method="POST", data=updated, expected=409)
-            assert request(port, "/"+head["id"]) == replacement
-            new_head = request(port, method="POST", data=updated, expected=200)
-            assert new_head["id"] == head["id"]
-            assert request(port, "/"+head["id"]) == updated
-            assert len(request(port)) == 2
-
-            # Case/whitespace do not create duplicates. Other slots or rigs
-            # remain independent even when they have the same display name.
-            updated["item"]["name"] = "  HEAD BLEND  "
-            assert request(port, method="POST", data=updated, expected=200)["id"] == head["id"]
-            other_slot = {**record, "item": {**item, "name":"Head blend"}}
-            other = request(port, method="POST", data=other_slot, expected=201)
-            other_rig = {**other_slot, "rig":"glb:another"}
-            rig_meta = request(port, method="POST", data=other_rig, expected=201)
-            copy = {**updated, "item": {**updated["item"], "name":"Head variant"}}
-            copy_meta = request(port, method="POST", data=copy, expected=201)
-
-            # Simulate an older release's duplicate. The next explicit save
-            # restores uniqueness and backs up the retired record.
-            legacy_id = uuid.uuid4().hex
-            legacy = pathlib.Path(directory) / (legacy_id + ".json")
-            legacy_meta = {**head, "id":legacy_id}
-            legacy.write_bytes(json.dumps(legacy_meta).encode()+b"\n"+json.dumps(replacement).encode())
-            os.utime(legacy, (1, 1))
-            assert len(request(port)) == 6
-            assert request(port, method="POST", data=updated, expected=200)["id"] == head["id"]
-            assert not legacy.exists()
-            backup = legacy.parent / ".duplicates" / legacy.name
-            assert json.loads(backup.read_bytes().split(b"\n",1)[1]) == replacement
-            assert len(request(port)) == 5
-            assert request(port, "/"+other["id"]) == other_slot
-            assert request(port, "/"+rig_meta["id"]) == other_rig
-            assert request(port, "/"+copy_meta["id"]) == copy
-            for entry in (other, rig_meta, copy_meta):
-                request(port, "/"+entry["id"], "DELETE")
-            request(port, "/"+head["id"], "DELETE")
+            assert request(port, "/heads/Head blend") == replacement
+            assert request(port, method="POST", data=updated, expected=200)["id"] == "heads/Head blend"
+            assert request(port, "/heads/Head blend") == updated
+            variant = {**updated, "item":{**updated["item"],"name":"  HEAD BLEND  "}}
+            assert request(port, method="POST", data=variant, expected=200)["id"] == "heads/Head blend"
+            assert json.loads((root/"heads/Head blend.json").read_text()) == updated
+            other_slot = {**record, "item":{**item,"name":"Head blend"}}
+            assert request(port, method="POST", data=other_slot, expected=201)["id"] == "right_hand/Head blend"
+            request(port, method="POST", data={**other_slot,"rig":"glb:another"}, expected=409)
             request(port, "/..%2Fserve", expected=404)
+            request(port, "/heads/Head blend-2", "DELETE")
+            assert not (root/"heads/Head blend-2.json").exists()
+
+            project = {"version":1,"kind":"makehuman","shape":{"gender":50},"accessories":[updated["item"]]}
+            project_meta = request(port, "?name=human1", "POST", project, 201, kind="projects")
+            assert project_meta["id"] == "projects/human1"
+            assert json.loads((root/"projects/human1.json").read_text()) == project
+            assert request(port, "/"+project_meta["id"], kind="projects") == project
+            project["shape"]["gender"]=80
+            assert request(port, "?name=human1", "POST", project, 200, kind="projects") == project_meta
+            assert request(port, "/"+project_meta["id"], kind="projects") == project
+            request(port, "?name=../evil", "POST", project, 400, kind="projects")
+            request(port, "?name=bad", "POST", {"version":2}, 400, kind="projects")
+            request(port, "?name=elf2", "POST", project, 201, kind="projects")
+
+        # External rename, delete and addition are discovered at restart.
+        (root/"heads/Head blend.json").rename(root/"heads/Renamed head.json")
+        (root/"right_hand/Reusable prop.json").unlink()
+        (root/"right_hand/Added prop.json").write_text(json.dumps(record))
+        (root/"projects/human1.json").rename(root/"projects/human-renamed.json")
+        (root/"projects/elf2.json").unlink()
+        (root/"projects/new.json").write_text(json.dumps(project))
         with server(directory) as port:
-            assert request(port) == [meta]
-            assert request(port, "/"+meta["id"]) == record
-            request(port, "/"+meta["id"], "DELETE")
-            assert request(port) == []
-            request(port, "/"+meta["id"], expected=404)
-    print("Equipment API persistence, validation, same-name overwrite, duplicate recovery, and removal passed.")
+            ids = {e["id"] for e in request(port)}
+            assert ids == {"heads/Renamed head","right_hand/Added prop","right_hand/Head blend"}
+            assert request(port, "/heads/Renamed head")["item"]["name"] == "Renamed head"
+            assert request(port, "/right_hand/Added prop")["item"]["name"] == "Added prop"
+            assert {e["id"] for e in request(port, kind="projects")} == {"projects/human-renamed","projects/new"}
+            assert request(port, "/projects/human-renamed", kind="projects") == project
+            request(port, "/projects/new", "DELETE", kind="projects")
+            assert not (root/"projects/new.json").exists()
+    print("Named equipment and project storage, legacy migration, overwrite, validation and restart rescan passed.")
+
 
 if __name__ == "__main__":
     main()

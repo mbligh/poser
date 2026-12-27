@@ -48,3 +48,5 @@ dialog [hidden]{display:none}
 #appearance input[type=color],#accessory-edit input[type=color]{width:46px;height:28px;background:transparent;border:1px solid var(--line);border-radius:4px;padding:2px;cursor:pointer}
 #skin-preview:not([hidden]){display:flex;align-items:center;gap:8px;color:var(--muted);font-size:11px;overflow-wrap:anywhere}
 #skin-thumb{width:60px;height:60px;object-fit:contain;border-radius:4px;background:#252d38}
+
+.neck-preview-error{color:#ffbaac;background:#382728;border:1px solid #6e4140;padding:8px;border-radius:5px;font-size:12px;overflow-wrap:anywhere}

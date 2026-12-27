@@ -1163,18 +1163,22 @@ function setEquipmentColor(a,color){
  a.mesh.material.color.setHex(color);
  if(a.source){a.source={...a.source,color};}else a.color=color;
 }
+function reportNeckPreview(text,error=false){
+ const status=$('neck-preview-status');if(!status)return;status.textContent=text;status.hidden=!text;status.className=error?'neck-preview-error':'muted';
+}
 function renderAccessory(){
  const box=$('accessory-edit');box.replaceChildren();const a=activeAccessory;if(!a)return;
  if(a.replacement){
   const hint=document.createElement('p');hint.className='muted';hint.textContent='Original head hidden. Adjust the replacement to overlap the neck. Remove this item to restore the original head.';box.append(hint);
   const {el}=slider(box,'Neck blend (mm)',a.neckBlend,0,2,.05,value=>{
    if(value>0&&a.neckBlend===0)$('repair').checked=false;
-   a.neckBlend=value;if(previewPending){clearDetailPreview();msg('Blend setting changed · preview again after the current operation');}
+   a.neckBlend=value;reportNeckPreview('');if(previewPending){clearDetailPreview();msg('Blend setting changed · preview again after the current operation');}
   });
   el.onchange=()=>{if(detailPreview){clearDetailPreview();previewDetail(true);}};
   const preview=document.createElement('button');preview.id='preview-neck';preview.className='wide';preview.textContent='Preview neck blend';preview.disabled=previewPending;
-  preview.onclick=()=>{if(a.neckBlend<=0){msg('Set Neck blend above zero first');return;}previewDetail(true);};box.append(preview);
-  const explanation=document.createElement('p');explanation.className='muted';explanation.textContent='0 = off. Blend only within this distance of the join at print size. Requires overlapping closed meshes and Blender. Keep whole-figure voxel repair off to preserve detail.';box.append(explanation);
+  preview.onclick=()=>{if(a.neckBlend<=0){reportNeckPreview('Set Neck blend above zero first.');msg('Set Neck blend above zero first');return;}previewDetail(true);};box.append(preview);
+  const status=document.createElement('p');status.id='neck-preview-status';status.setAttribute('role','status');status.hidden=true;box.append(status);
+  const explanation=document.createElement('p');explanation.className='muted';explanation.textContent='0 = off. Blend only within this distance of the join at print size. Requires overlapping meshes and Blender; simple open head boundaries are capped automatically. Keep whole-figure voxel repair off to preserve detail.';box.append(explanation);
  }
  const colorLabel=document.createElement('label'),colorInput=document.createElement('input');
  colorLabel.textContent='Colour';colorInput.type='color';colorInput.value='#'+a.mesh.material.color.getHexString();
@@ -1432,7 +1436,7 @@ async function loadProject(file){
 function clearDetailPreview(){
  previewRevision++;
  if(!detailPreview)return;
- scene.remove(detailPreview);disposable(detailPreview);detailPreview=null;
+ scene.remove(detailPreview);disposable(detailPreview);detailPreview=null;reportNeckPreview('');
  root.visible=true;handles.visible=$('markers').checked;
  $('preview-detail').textContent='Preview detail';$('preview-detail').setAttribute('aria-pressed','false');
 }
@@ -1483,7 +1487,8 @@ async function applyNeckBlend(group,settings,head=blendHead(),preview=false){
  const body=raw(bodyMesh),hat=raw(headMesh),payload=new Uint8Array(4+body.length+hat.length);
  new DataView(payload.buffer).setUint32(0,body.length,true);payload.set(body,4);payload.set(hat,4+body.length);
  const response=await fetch('/blend-neck?width='+head.neckBlend,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:payload});
- if(!response.ok)throw Error(await response.text());
+ if(!response.ok){const message=await response.text();throw Error(response.status===404?'Neck blend endpoint unavailable. Update Poser and restart serve.':message);}
+ const caps=Number(response.headers.get('X-Poser-Head-Caps'))||0;
  const geometry=new STLLoader().parse(await response.arrayBuffer());geometry.scale(1/mm,1/mm,1/mm);
  // STL has face normals. Average coincident normals for a smooth clay
  // preview without moving vertices, welding topology or losing detail.
@@ -1500,6 +1505,7 @@ async function applyNeckBlend(group,settings,head=blendHead(),preview=false){
  }
  group.remove(bodyMesh,headMesh);bodyMesh.geometry.dispose();headMesh.geometry.dispose();
  group.add(new T.Mesh(geometry,clay));
+ return caps;
 }
 async function previewDetail(force=false){
  if(loading||busy||previewPending||!model)return;
@@ -1510,15 +1516,16 @@ async function previewDetail(force=false){
  const revision=++previewRevision;
  let group;
  previewPending=true;$('preview-detail').disabled=true;$('export').disabled=true;if($('preview-neck'))$('preview-neck').disabled=true;
- msg(head?'Blending neck preview…':'Building detail preview…');
+ msg(head?'Blending neck preview…':'Building detail preview…');if(head)reportNeckPreview('Blending neck…');
  try{
   group=bakePose(settings.quality,true);
-  if(head)await applyNeckBlend(group,settings,head,true);
+  const caps=head?await applyNeckBlend(group,settings,head,true):0;
   if(revision!==previewRevision)return;
   detailPreview=group;group=null;scene.add(detailPreview);root.visible=false;handles.visible=false;
   $('preview-detail').textContent='Edit pose';$('preview-detail').setAttribute('aria-pressed','true');
+  if(head)reportNeckPreview(caps?'Blend complete · capped '+caps+' open '+(caps===1?'boundary':'boundaries')+'.':'Blend complete · fused clay preview.');
   msg(head?'Neck blend preview · clay geometry · orbit to inspect':'Detail preview · orbit to inspect, or edit pose');
- }catch(e){if(revision===previewRevision){console.error(e);msg('Preview failed: '+e.message);}}
+ }catch(e){if(revision===previewRevision){console.error(e);msg('Preview failed: '+e.message);if(head)reportNeckPreview('Preview failed: '+e.message,true);}}
  finally{if(group)disposable(group);previewPending=false;$('preview-detail').disabled=false;$('export').disabled=false;if($('preview-neck'))$('preview-neck').disabled=false;}
 }
 async function exportModel(){

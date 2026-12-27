@@ -42,11 +42,19 @@ function topology(tris){
  }
  assert([...edges.values()].every(n=>n===2),'Fused STL must be watertight');
 }
-function fixture(level,offset=0){
+function fixture(level,offset=0,open=false){
  const head={mesh:new T.Object3D(),neckBlend:.5};
  const group=new T.Group(),body=new T.Mesh(level?smoothBody(mesh,original,level):g.clone());
  body.userData.sourceMesh=mesh;
- const hat=new T.Mesh(new T.SphereGeometry(2.25/(32/1.7),96,64).translate(0,.708+offset,.06));
+ const headGeometry=new T.SphereGeometry(2.25/(32/1.7),96,64).translate(0,.708+offset,.06);
+ if(open){
+  const pos=headGeometry.attributes.position,idx=headGeometry.index.array,kept=[];
+  for(let i=0;i<idx.length;i+=3){
+   const tri=Array.from(idx.subarray(i,i+3));if(tri.every(j=>pos.getY(j)>.598))kept.push(...tri);
+  }
+  headGeometry.setIndex(kept);
+ }
+ const hat=new T.Mesh(headGeometry);
  hat.userData.sourceMesh=head.mesh;
  const unrelated=new T.Mesh(new T.BoxGeometry(.2,.2,.2));group.add(body,hat,unrelated);
  return {head,group,unrelated};
@@ -63,6 +71,14 @@ try{
   assert(unchanged.every(key=>out.has(key)),'Remote surface vertex coordinates must be identical');
   console.log('Quality',level,'closed union,',unchanged.length,'unchanged distant vertices');
  }
+ const open=fixture(1,0,true);open.head.neckBlend=2;
+ const capped=await blend(open.group,{height:32},open.head);
+ assert.equal(capped,1,'Open neck ring must be capped');
+ const n=input.readUInt32LE(0),body=triangles(input.subarray(4,4+n)),hat=triangles(input.subarray(4+n)),result=triangles(output);
+ topology(result);
+ const distant=[...far(body,y=>y<8),...far(hat,y=>y>14)],out=far(result,y=>y<8||y>14);
+ assert(distant.every(key=>out.has(key)),'Capping and maximum blend preserve distant vertices');
+ console.log('Open head capped and fused at maximum width;',distant.length,'unchanged distant vertices');
  const {head,group}=fixture(0,1);
  await assert.rejects(blend(group,{height:32},head),/No neck intersection/);
  console.log('Disjoint replacement correctly rejected');

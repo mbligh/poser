@@ -17,7 +17,7 @@ def fail(message):
     raise SystemExit(1)
 
 
-def import_solid(path, name, material):
+def import_solid(path, name, material, close_openings=False):
     bpy.ops.object.select_all(action="DESELECT")
     bpy.ops.wm.stl_import(filepath=path)
     objects = [o for o in bpy.context.selected_objects if o.type == "MESH"]
@@ -32,9 +32,32 @@ def import_solid(path, name, material):
     bm = bmesh.new()
     bm.from_mesh(obj.data)
     bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=EPS)
+    if not bm.faces:
+        fail(name + " is empty.")
+    # A sculpted head often has an open neck base. Close simple boundary
+    # rings by adding cap triangles, not by voxel-remeshing its surface.
+    # Reject branching boundaries and edges shared by more than two faces:
+    # those are ambiguous defects that require an explicit mesh repair.
+    invalid = [e for e in bm.edges if len(e.link_faces) not in (1, 2)]
+    if invalid:
+        fail(f"{name} has {len(invalid)} non-manifold edges. Repair that mesh or turn Neck blend off.")
+    boundary = [e for e in bm.edges if e.is_boundary]
+    if boundary and close_openings:
+        ring_degree = {}
+        for edge in boundary:
+            for v in edge.verts:
+                ring_degree[v] = ring_degree.get(v, 0) + 1
+        if any(n != 2 for n in ring_degree.values()):
+            fail(f"{name} has branching open boundaries. Repair that mesh or turn Neck blend off.")
+        caps = bmesh.ops.holes_fill(bm, edges=boundary, sides=0)["faces"]
+        if not caps:
+            fail("Could not cap the replacement head's open boundaries.")
+        count = len(caps)
+        bmesh.ops.triangulate(bm, faces=caps, quad_method="BEAUTY", ngon_method="BEAUTY")
+        print(f"NECK_BLEND_HEAD_CAPS: {count}", flush=True)
     bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
-    if not bm.faces or any(not edge.is_manifold for edge in bm.edges):
-        fail(name + " is not a closed mesh. Repair that mesh or turn Neck blend off.")
+    if any(not edge.is_manifold for edge in bm.edges):
+        fail(name + " is not a closed mesh after capping. Repair that mesh or turn Neck blend off.")
     bm.to_mesh(obj.data)
     bm.free()
     return obj
@@ -69,7 +92,7 @@ def seam_distances(bm):
 bpy.ops.object.select_all(action="SELECT")
 bpy.ops.object.delete(use_global=False)
 body = import_solid(body_path, "Original body", bpy.data.materials.new("Body"))
-head = import_solid(head_path, "Replacement head", bpy.data.materials.new("Head"))
+head = import_solid(head_path, "Replacement head", bpy.data.materials.new("Head"), close_openings=True)
 bpy.context.view_layer.objects.active = body
 body.select_set(True)
 head.select_set(False)

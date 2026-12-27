@@ -13,7 +13,7 @@ sudo ./install-service
 sudo service poser start
 ```
 
-**Debian service:** `install-service` installs the SysV init script, creates `/etc/default/poser` on first installation only, and enables boot startup. It runs as the non-root user who invoked sudo (or the checkout owner when run directly as root; override with `sudo ./install-service mbligh`). Stop any manually running `./serve` before starting the service. The default bind is `0.0.0.0:9789`, with the existing checkout's `.poser-equipment` library; edit `/etc/default/poser` to change the user, checkout, bind address, port or equipment directory. Logs append to `/var/log/poser.log`. The standard commands are:
+**Debian service:** `install-service` installs the SysV init script, creates `/etc/default/poser` on first installation only, and enables boot startup through SysV runlevel links; on systemd hosts the compatibility unit is generated automatically. It runs as the non-root user who invoked sudo (or the checkout owner when run directly as root; override with `sudo ./install-service mbligh`). Stop any manually running `./serve` before starting the service. The default bind is `0.0.0.0:9789`, with the existing checkout's `.poser-equipment` library; edit `/etc/default/poser` to change the user, checkout, bind address, port or equipment directory. Logs append to `/var/log/poser.log`. The standard commands are:
 
 ```sh
 sudo service poser status

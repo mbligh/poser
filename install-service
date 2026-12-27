@@ -37,7 +37,24 @@ fi
 
 install -m 0755 "$checkout/init.d/poser" /etc/init.d/poser
 update-rc.d poser defaults
-update-rc.d poser enable
+# Debian's update-rc.d also tries systemctl enable when systemd is installed.
+# Poser has only a SysV script, so systemd generates its compatibility unit
+# from these runlevel links; enabling that transient unit directly is invalid.
+# This is the same flag used by Debian's systemd-sysv-install helper.
+_SKIP_SYSTEMD_NATIVE=1 update-rc.d poser enable
+for level in 2 3 4 5; do
+    enabled=no
+    for link in /etc/rc"$level".d/S[0-9][0-9]poser; do
+        if [ -L "$link" ] && [ "$link" -ef /etc/init.d/poser ]; then
+            enabled=yes
+            break
+        fi
+    done
+    if [ "$enabled" != yes ]; then
+        echo "Poser boot registration failed for runlevel $level" >&2
+        exit 1
+    fi
+done
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
 fi

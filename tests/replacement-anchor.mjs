@@ -1,0 +1,56 @@
+// Exercise the real HM08 shape morph and attachment code without WebGL.
+import * as T from '../vendor/three/build/three.module.js';
+import {GLTFLoader} from '../vendor/three/examples/jsm/loaders/GLTFLoader.js';
+import {restFrames} from '../equipment.js';
+import {smoothSkinNormals} from '../appearance.js';
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+globalThis.ProgressEvent=class {};
+const app=fs.readFileSync('app.js','utf8');
+const glb=fs.readFileSync('vendor/bundled/MakeHuman.glb');
+const {scene}=await new GLTFLoader().parseAsync(glb.buffer.slice(glb.byteOffset,glb.byteOffset+glb.byteLength),'');
+const binary=fs.readFileSync('vendor/bundled/shapes-v2.bin');
+const functions=new Function('T','restFrames','smoothSkinNormals','binary',`
+ let bodyRig,shapePack,detailPack;
+ const bodyPresets={Human:[50,50,50,50,0,0,0]},root=new T.Group(),joints=[],accessories=[];
+ const fetch=async()=>({ok:true,arrayBuffer:async()=>binary.buffer.slice(binary.byteOffset,binary.byteOffset+binary.byteLength)});
+ const addSkinUV=async(mesh,indices)=>indices,loadDetails=async()=>({}),detailOffsets=(d,v,n)=>new Float32Array(n);
+ const setupSegment=()=>{},align=()=>{},stretchOf=a=>new T.Matrix4().fromArray(a.figureStretch);
+ ${app.slice(app.indexOf('async function loadShapeRig('),app.indexOf('function renderShape('))}
+ ${app.slice(app.indexOf('function updateHeadMask('),app.indexOf('function fitReplacementHead('))}
+ ${app.slice(app.indexOf('function updateAccessory('),app.indexOf('const catalogMaterials='))}
+ return {root,joints,accessories,initialize:async scene=>bodyRig=await loadShapeRig(scene),shapeBody,updateHeadMask,headFitCorrection,updateAccessory};
+`)(T,restFrames,smoothSkinNormals,binary);
+const {root,joints,accessories,initialize,shapeBody,updateHeadMask,headFitCorrection,updateAccessory}=functions;
+const rig=await initialize(scene);root.add(scene);
+const bounds=new T.Box3().setFromObject(scene,true),scale=1.7/bounds.getSize(new T.Vector3()).y;
+scene.scale.multiplyScalar(scale);scene.position.sub(bounds.getCenter(new T.Vector3()).multiplyScalar(scale));root.updateMatrixWorld(true);
+const bone=rig.pivots.find(p=>(p.bone.userData.name||p.bone.name)==='head').bone;
+joints.push({id:'head',target:bone});
+const item={replacement:'Head',joint:'head',position:[.02,.03,.04],rotationQuat:[0,0,0,1],scale:.1,factor:1,dimensions:[1,1,1],figureStretch:new T.Matrix4().toArray(),mesh:new T.Mesh(new T.BoxGeometry())};
+bone.add(item.mesh);accessories.push(item);updateHeadMask();updateAccessory(item);root.updateMatrixWorld(true);
+function relativeToRim(){
+ const center=new T.Vector3(),p=new T.Vector3();
+ for(const id of rig.headMask.rim)center.add(p.fromArray(rig.points,id*3));
+ center.divideScalar(rig.headMask.rim.length).applyMatrix4(rig.mesh.matrixWorld);
+ return item.mesh.getWorldPosition(new T.Vector3()).sub(center);
+}
+const neutral=relativeToRim(),offset=item.position.slice(),q=item.mesh.quaternion.clone();
+assert(headFitCorrection(rig).length()<1e-7);
+for(const gender of [0,100,50,0,50]){
+ shapeBody([gender,50,50,50,0,0,0]);root.updateMatrixWorld(true);
+ const delta=relativeToRim().sub(neutral);
+ console.log('Gender',gender,'neck-relative drift',delta.length());
+ assert(delta.length()<1e-6);assert.deepEqual(item.position,offset);assert(item.mesh.quaternion.equals(q));
+}
+// Height/build/age/heroic morphs also follow the fixed neck landmark.
+for(const values of [[80,80,90,20,40,60,100],[20,25,10,80,0,35,0]]){
+ shapeBody(values);root.updateMatrixWorld(true);assert(relativeToRim().distanceTo(neutral)<1e-6);
+}
+shapeBody([50,50,50,50,0,0,0]);root.updateMatrixWorld(true);
+const before=item.mesh.getWorldPosition(new T.Vector3());
+bone.quaternion.multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0,0,1),.3));
+const posed=bone.quaternion.clone();root.updateMatrixWorld(true);
+assert(item.mesh.getWorldPosition(new T.Vector3()).distanceTo(before)>.001,'Head follows rotation');
+shapeBody([100,50,50,50,0,0,0]);assert(bone.quaternion.angleTo(posed)<1e-6,'Shape morph preserves head pose');
+console.log('Replacement head anchor preserves user offsets, follows actual neck morph and retains bone pose');

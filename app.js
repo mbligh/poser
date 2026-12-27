@@ -241,7 +241,7 @@ async function loadShapeRig(scene){
  const base=Float32Array.from(keys,x=>x/100000),skinIndex=[];
  indices.forEach((id,i)=>skinIndex[id]=i);
  const rig={mesh,skinSupported,appearance:{skin:'',clay:false,eye:'#796047',hair:'#594536'},details:detailPack,detailValues:{},base,points:base.slice(),skinIndex,nearest,tights,original,indices,pivots,deltas,count,baseHeight,heightRatio:1,values:[...bodyPresets.Human]};
- restFrames(rig);return rig;
+ restFrames(rig);rig.neutralHeadFrame=rig.frames.get('head').clone();return rig;
 }
 
 function shapeBody(values){
@@ -301,7 +301,7 @@ function shapeBody(values){
  mesh.skeleton.calculateInverses();
  for(const m of mesh.skeleton.boneInverses)m.multiply(bind);
  restFrames(bodyRig);
- for(const a of accessories)if(a.catalog)refitItem(a);
+ for(const a of accessories){if(a.catalog)refitItem(a);else if(a.replacement==='Head')updateAccessory(a);}
  for(const j of joints)setupSegment(j);
  pivots.forEach((p,i)=>p.bone.quaternion.copy(rotations[i]));
  align();
@@ -771,7 +771,11 @@ function updateHeadMask(){
   }
   // Seal the neck opening. Weld UV seam copies by original HM08 ID when
   // following the cut boundary; reverse the retained-face edge winding.
-  const next=new Map([...edges].filter(([k])=>removed.has(k)).map(([,pair])=>[ids[pair[1]],pair[0]]));
+  const boundary=[...edges].filter(([k])=>removed.has(k)).map(([,pair])=>pair);
+  const next=new Map(boundary.map(pair=>[ids[pair[1]],pair[0]]));
+  // The same unique HM08 vertices define the anatomical attachment
+  // landmark in every body shape, regardless of texture seam duplicates.
+  const rim=[...new Set(boundary.flatMap(pair=>pair.map(v=>ids[v])))];
   const start=kept.length;
   while(next.size){
    const first=next.keys().next().value,loop=[];let id=first;
@@ -804,16 +808,30 @@ function updateHeadMask(){
    kept.push(...cap);
   }
   if(kept.length>start)newGroups.push({start,count:kept.length-start,materialIndex:0});
-  rig.headMask={index,groups,used:new Set(kept)};
+  rig.headMask={index,groups,used:new Set(kept),rim};
   g.setIndex(kept);g.groups=newGroups;
  }
  smoothSkinNormals(g);rig.mesh.boundingBox=null;rig.mesh.boundingSphere=null;
+}
+// Preserve the user's offset relative to the actual neck opening, not
+// to the morphed head pivot (which moves forward as the face changes).
+// The neutral reference is deliberately zero-correction for compatibility
+// with earlier head records aligned against a neutral MakeHuman figure.
+function headFitCorrection(rig){
+ const rim=rig.headMask?.rim;
+ if(!rim?.length)return new T.Vector3();
+ function center(points,frame){
+  const c=new T.Vector3(),p=new T.Vector3();
+  for(const id of rim)c.add(p.fromArray(points,id*3));
+  return c.divideScalar(rim.length).applyMatrix4(frame.clone().invert());
+ }
+ return center(rig.points,rig.frames.get('head')).sub(center(rig.base,rig.neutralHeadFrame));
 }
 function fitReplacementHead(a){
  const rig=bodyRig,box=new T.Box3(),pos=rig.mesh.geometry.attributes.position;
  for(let i=0;i<pos.count;i++)if(rig.original[3*i+1]>.61)box.expandByPoint(new T.Vector3().fromBufferAttribute(pos,i));
  const frame=rig.frames.get('head').clone().invert(),scale=a.mesh.parent.getWorldScale(new T.Vector3()).x;
- const center=box.getCenter(new T.Vector3()).applyMatrix4(frame);
+ const center=box.getCenter(new T.Vector3()).applyMatrix4(frame).sub(headFitCorrection(rig));
  a.position=center.multiplyScalar(scale).toArray();
  const size=box.getSize(new T.Vector3()).multiply(rig.mesh.getWorldScale(new T.Vector3()));
  const imported=a.mesh.geometry.boundingBox.getSize(new T.Vector3());
@@ -838,14 +856,14 @@ function addAccessory(data,name,j,transform=null,replacement=null){
  if(replacement){
   a.replacement=replacement;a.slot=slot='Head';$('anchor').value=j.id;
   a.neckBlend=Number.isFinite(a.neckBlend)?T.MathUtils.clamp(Math.round(a.neckBlend*20)/20,0,2):0;
-  if(!transform)fitReplacementHead(a);
+
  }
- if(Number.isInteger(a.color))setEquipmentColor(a,a.color);a.dimensions=validDimensions(a.dimensions);initAccessoryRotation(a);
+ if(Number.isInteger(a.color))setEquipmentColor(a,a.color);a.dimensions=validDimensions(a.dimensions);
  if(replacement)for(const previous of accessories.filter(item=>item.replacement===replacement)){
   previous.mesh.removeFromParent();previous.mesh.geometry.dispose();if(previous.mesh.userData.equipmentColor)previous.mesh.material.dispose();
   accessories=accessories.filter(item=>item!==previous);
  }
- accessories.push(a);activeAccessory=a;updateAccessory(a);updateHeadMask();renderAccessories();renderAccessory();align();
+ accessories.push(a);activeAccessory=a;updateHeadMask();if(replacement&&!transform)fitReplacementHead(a);initAccessoryRotation(a);updateAccessory(a);renderAccessories();renderAccessory();align();
 }
 function largeOrOne(x){return x||1;}
 // Quaternions store the accumulated rigid item orientation. Keep an Euler
@@ -943,6 +961,7 @@ function updateAccessory(a){
  const j=joints.find(j=>j.id===a.joint),f=j.target.getWorldScale(new T.Vector3()).x;
  a.mesh.position.fromArray(a.position.map(x=>x/f));
  if(a.catalog)a.mesh.position.add(a.mesh.userData.fitPosition);
+ else if(a.replacement==='Head'&&bodyRig)a.mesh.position.add(headFitCorrection(bodyRig));
  a.mesh.quaternion.fromArray(a.rotationQuat);
  const size=a.scale*a.factor;
  a.mesh.scale.fromArray((a.catalog?[1,1,1]:a.dimensions).map(n=>n*size));

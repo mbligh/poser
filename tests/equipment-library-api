@@ -3,6 +3,8 @@
 import base64
 import json
 import pathlib
+import os
+import uuid
 import socket
 import subprocess
 import tempfile
@@ -72,6 +74,44 @@ def main():
                 request(port, method="POST", data={**replacement, "item": {**replacement["item"], "neckBlend": invalid}}, expected=400)
             for invalid in (-1, 151, "90"):
                 request(port, method="POST", data={**replacement, "item": {**replacement["item"], "neckExtension": invalid}}, expected=400)
+            # Updating the full record must preserve its ID and replace settings.
+            updated = {**replacement, "item": {**replacement["item"], "position":[.2,.3,.4], "neckBlend":2.5, "neckExtension":120, "headRepair":.04}}
+            request(port, "?create=1", method="POST", data=updated, expected=409)
+            assert request(port, "/"+head["id"]) == replacement
+            new_head = request(port, method="POST", data=updated, expected=200)
+            assert new_head["id"] == head["id"]
+            assert request(port, "/"+head["id"]) == updated
+            assert len(request(port)) == 2
+
+            # Case/whitespace do not create duplicates. Other slots or rigs
+            # remain independent even when they have the same display name.
+            updated["item"]["name"] = "  HEAD BLEND  "
+            assert request(port, method="POST", data=updated, expected=200)["id"] == head["id"]
+            other_slot = {**record, "item": {**item, "name":"Head blend"}}
+            other = request(port, method="POST", data=other_slot, expected=201)
+            other_rig = {**other_slot, "rig":"glb:another"}
+            rig_meta = request(port, method="POST", data=other_rig, expected=201)
+            copy = {**updated, "item": {**updated["item"], "name":"Head variant"}}
+            copy_meta = request(port, method="POST", data=copy, expected=201)
+
+            # Simulate an older release's duplicate. The next explicit save
+            # restores uniqueness and backs up the retired record.
+            legacy_id = uuid.uuid4().hex
+            legacy = pathlib.Path(directory) / (legacy_id + ".json")
+            legacy_meta = {**head, "id":legacy_id}
+            legacy.write_bytes(json.dumps(legacy_meta).encode()+b"\n"+json.dumps(replacement).encode())
+            os.utime(legacy, (1, 1))
+            assert len(request(port)) == 6
+            assert request(port, method="POST", data=updated, expected=200)["id"] == head["id"]
+            assert not legacy.exists()
+            backup = legacy.parent / ".duplicates" / legacy.name
+            assert json.loads(backup.read_bytes().split(b"\n",1)[1]) == replacement
+            assert len(request(port)) == 5
+            assert request(port, "/"+other["id"]) == other_slot
+            assert request(port, "/"+rig_meta["id"]) == other_rig
+            assert request(port, "/"+copy_meta["id"]) == copy
+            for entry in (other, rig_meta, copy_meta):
+                request(port, "/"+entry["id"], "DELETE")
             request(port, "/"+head["id"], "DELETE")
             request(port, "/..%2Fserve", expected=404)
         with server(directory) as port:
@@ -80,7 +120,7 @@ def main():
             request(port, "/"+meta["id"], "DELETE")
             assert request(port) == []
             request(port, "/"+meta["id"], expected=404)
-    print("Equipment API persistence, input validation and removal passed.")
+    print("Equipment API persistence, validation, same-name overwrite, duplicate recovery, and removal passed.")
 
 if __name__ == "__main__":
     main()

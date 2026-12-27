@@ -1341,7 +1341,7 @@ function librarySelection(){
 }
 async function libraryAPI(path='',options={}){
  const r=await fetch('/api/equipment'+path,options);
- if(!r.ok)throw Error(await r.text()||'Equipment library unavailable.');
+ if(!r.ok){const error=Error(await r.text()||'Equipment library unavailable.');error.status=r.status;throw error;}
  return r.json();
 }
 async function refreshLibrary(report=false){
@@ -1372,7 +1372,7 @@ function applySavedGrip(grip){
 function openEquipmentSave(a){
  saveCandidate={item:a,model};
  const dialog=$('save-equipment-dialog');
- $('equipment-name').value=a.name.replace(/\.(stl|obj|glb|mhclo)$/i,'').slice(0,120);
+ $('equipment-name').value=(typeof a.libraryName==='string'?a.libraryName:a.name.replace(/\.(stl|obj|glb|mhclo)$/i,'')).slice(0,120);
  const grip=captureGrip(a);
  $('equipment-grip-control').hidden=!grip;$('equipment-grip').checked=!!grip;
  $('equipment-save-error').textContent='';dialog.showModal();$('equipment-name').select();
@@ -1388,8 +1388,8 @@ function equipmentRecord(a,name,withGrip){
  }
  return {version:1,rig:rigKey(),item,grip:withGrip?captureGrip(a):null};
 }
-async function saveEquipmentRecord(record){
- const meta=await libraryAPI('',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(record)});
+async function saveEquipmentRecord(record,createOnly=false){
+ const meta=await libraryAPI(createOnly?'?create=1':'',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(record)});
  await refreshLibrary();
  if(slot===meta.slot&&rigKey()===meta.rig)$('library-items').value=meta.id;
  return meta;
@@ -1402,6 +1402,7 @@ $('save-equipment-form').onsubmit=async e=>{
  button.disabled=true;$('equipment-save-error').textContent='';
  try{
   const meta=await saveEquipmentRecord(equipmentRecord(candidate.item,name,$('equipment-grip').checked));
+  candidate.item.libraryName=meta.name;
   $('save-equipment-dialog').close();msg('Saved '+meta.name+' to equipment library');
  }catch(err){$('equipment-save-error').textContent=err.message;}
  finally{button.disabled=false;}
@@ -1431,6 +1432,7 @@ function equipEquipmentRecord(record){
    activeAccessory.savedGrip=record.grip;applySavedGrip(record.grip);renderAccessory();
   }
  }
+ activeAccessory.libraryName=a.name;
  return activeAccessory;
 }
 function mirrorActiveEquipment(a,copy){
@@ -1477,8 +1479,16 @@ $('delete-library').onclick=async()=>{
 $('import-library').onclick=()=>$('library-file').click();
 $('library-file').onchange=async e=>{
  const file=e.target.files[0];e.target.value='';if(!file)return;
- try{const meta=await saveEquipmentRecord(JSON.parse(await file.text()));msg('Imported '+meta.name+' to equipment library');}
- catch(err){msg(err.message);}
+ try{
+  const record=JSON.parse(await file.text());let meta;
+  try{meta=await saveEquipmentRecord(record,true);}
+  catch(err){
+   if(err.status!==409)throw err;
+   if(!confirm('Replace saved equipment "'+record.item.name+'"?'))return;
+   meta=await saveEquipmentRecord(record);
+  }
+  msg('Imported '+meta.name+' to equipment library');
+ }catch(err){msg(err.message);}
 };
 function download(data,name,type){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([data],{type}));a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
 function saveProject(){

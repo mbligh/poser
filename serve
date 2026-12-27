@@ -77,6 +77,27 @@ def validate_equipment(payload):
             "joint":item.get("joint"), "fitted":"source" in item, "grip":bool(grip)}
 
 
+def equipment_key(meta):
+    """Names are unique within the same compatible rig and equipment slot."""
+    return meta["rig"], meta["slot"], meta["name"].strip().casefold()
+
+
+def matching_equipment(meta):
+    key = equipment_key(meta)
+    matches = []
+    for path in EQUIPMENT_DIR.glob("*.json"):
+        if not ITEM_ID.fullmatch(path.stem):
+            continue
+        try:
+            with path.open("rb") as f:
+                existing = json.loads(f.readline(8192))
+            if equipment_key(existing) == key:
+                matches.append((path.stat().st_mtime_ns, path))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return [path for _, path in sorted(matches, reverse=True)]
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
@@ -187,9 +208,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 raise ValueError("Incomplete equipment file.")
             payload = json.loads(data)
             meta = validate_equipment(payload)
-            meta["id"] = uuid.uuid4().hex
             with EQUIPMENT_LOCK:
                 EQUIPMENT_DIR.mkdir(parents=True, exist_ok=True)
+                matches = matching_equipment(meta)
+                create_only = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("create") == ["1"]
+                if matches and create_only:
+                    return self.fail(409, "Equipment with this name already exists in this slot.")
+                # Keep the newest existing ID so the selected library item
+                # remains stable. A different name or slot is a new record.
+                meta["id"] = matches[0].stem if matches else uuid.uuid4().hex
+                if len(matches) > 1:
+                    archive = EQUIPMENT_DIR / ".duplicates"
+                    archive.mkdir(exist_ok=True)
                 with tempfile.NamedTemporaryFile(dir=EQUIPMENT_DIR, prefix=".save-", delete=False) as f:
                     temp = pathlib.Path(f.name)
                     try:
@@ -200,7 +230,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                         temp.replace(EQUIPMENT_DIR / (meta["id"] + ".json"))
                     finally:
                         temp.unlink(missing_ok=True)
-            return self.json_response(json.dumps(meta).encode(), 201)
+                # Older versions of Poser allowed indistinguishable duplicates.
+                # Retire those on the next explicit same-name save, but retain
+                # their files outside the active library for manual recovery.
+                for duplicate in matches[1:]:
+                    target = archive / duplicate.name
+                    if target.exists():
+                        target = archive / (uuid.uuid4().hex + ".json")
+                    duplicate.replace(target)
+            return self.json_response(json.dumps(meta).encode(), 200 if matches else 201)
         except (ValueError, TypeError, KeyError, OverflowError) as e:
             return self.fail(400, str(e) or "Invalid equipment file.")
         except OSError:

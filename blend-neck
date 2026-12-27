@@ -6,6 +6,8 @@ import heapq
 import math
 import sys
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
+from array import array
 
 body_path, head_path, destination, width_text, *repair_args = sys.argv[sys.argv.index("--") + 1:]
 repair_voxel = float(repair_args[0]) if repair_args else 0
@@ -164,15 +166,19 @@ def import_solid(path, name, material, close_openings=False):
     return obj
 
 
+def seam_vertices(bm):
+    return {v for e in bm.edges if len(e.link_faces) == 2
+            and e.link_faces[0].material_index != e.link_faces[1].material_index
+            for v in e.verts}
+
+
 def seam_distances(bm):
     """Geodesic distance along the mesh from the body/head Boolean seam."""
     bm.verts.index_update()
     bm.verts.ensure_lookup_table()
-    seam = {v for e in bm.edges if len(e.link_faces) == 2
-            and e.link_faces[0].material_index != e.link_faces[1].material_index
-            for v in e.verts}
+    seam = seam_vertices(bm)
     if not seam:
-        fail("No neck intersection. Move the replacement head into the neck so the solids overlap.")
+        fail("Neck blend lost the intersection seam during refinement. Try a smaller blend width.")
     distances = {v: 0.0 for v in seam}
     queue = [(0., v.index) for v in seam]
     heapq.heapify(queue)
@@ -192,24 +198,76 @@ def seam_distances(bm):
 
 bpy.ops.object.select_all(action="SELECT")
 bpy.ops.object.delete(use_global=False)
-body = import_solid(body_path, "Original body", bpy.data.materials.new("Body"))
-head = import_solid(head_path, "Replacement head", bpy.data.materials.new("Head"), close_openings=True)
-bpy.context.view_layer.objects.active = body
-body.select_set(True)
-head.select_set(False)
-modifier = body.modifiers.new("Neck union", "BOOLEAN")
-modifier.operation = "UNION"
-modifier.solver = "EXACT"
-modifier.material_mode = "TRANSFER"
-modifier.object = head
-bpy.ops.object.modifier_apply(modifier=modifier.name)
-bpy.data.objects.remove(head, do_unlink=True)
+body_material = bpy.data.materials.new("Body")
+head_material = bpy.data.materials.new("Head")
+body = import_solid(body_path, "Original body", body_material)
+head = import_solid(head_path, "Replacement head", head_material, close_openings=True)
 
-bm = bmesh.new()
-bm.from_mesh(body.data)
-bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=EPS)
-if not bm.faces or any(not e.is_manifold for e in bm.edges):
-    fail("Neck union was not manifold. Check the head is closed and overlaps the neck.")
+# Assign surface provenance explicitly, *after* any voxel remesh. Both
+# operands use identical material slots, avoiding implicit material-transfer
+# remapping in Blender's Boolean modifier (including across versions).
+for obj, index in ((body, 0), (head, 1)):
+    obj.data.materials.clear()
+    obj.data.materials.append(body_material)
+    obj.data.materials.append(head_material)
+    obj.data.polygons.foreach_set("material_index", array("i", [index]) * len(obj.data.polygons))
+
+
+def union(target, operand, tolerant=False):
+    bpy.ops.object.select_all(action="DESELECT")
+    target.select_set(True)
+    bpy.context.view_layer.objects.active = target
+    modifier = target.modifiers.new("Neck union", "BOOLEAN")
+    modifier.operation = "UNION"
+    modifier.solver = "EXACT"
+    modifier.material_mode = "INDEX"
+    modifier.use_hole_tolerant = tolerant
+    modifier.object = operand
+    bpy.ops.object.modifier_apply(modifier=modifier.name)
+    bm = bmesh.new()
+    bm.from_mesh(target.data)
+    bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=EPS)
+    return bm
+
+
+def closed_with_seam(bm):
+    return bool(bm.faces) and all(e.is_manifold for e in bm.edges) and bool(seam_vertices(bm))
+
+
+def surface_tree(mesh):
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    tree = BVHTree.FromBMesh(bm)
+    bm.free()
+    return tree
+
+
+# Save the source mesh for a narrowly targeted retry if Blender returns no
+# shared seam. Reversing the Boolean operands changes numerical evaluation
+# without moving or remeshing either source surface.
+source_body = body.data.copy()
+bm = union(body, head)
+if not closed_with_seam(bm):
+    had_seam = bool(seam_vertices(bm))
+    bm.free()
+    intersects = bool(surface_tree(source_body).overlap(surface_tree(head.data)))
+    if not intersects and not had_seam:
+        fail("No neck intersection after head repair. The closed surfaces do not cross; move the head slightly into the neck or adjust Neck extension.")
+    # Both imported STLs use the same print coordinate frame. Restore the
+    # untouched body and try the union with the head as the target instead.
+    failed_mesh = body.data
+    body.data = source_body
+    bpy.data.meshes.remove(failed_mesh)
+    bm = union(head, body, tolerant=True)
+    if not closed_with_seam(bm):
+        bm.free()
+        fail("The neck and head surfaces intersect, but Blender could not create a watertight shared seam. Try a slightly different alignment, neck extension, or head repair voxel size.")
+    print("NECK_BLEND_REVERSED_UNION: 1", flush=True)
+    bpy.data.objects.remove(body, do_unlink=True)
+    body = head
+else:
+    bpy.data.meshes.remove(source_body)
+    bpy.data.objects.remove(head, do_unlink=True)
 # Subdivide only edges wholly within the blend band, allowing a smooth
 # transition on relatively coarse neck meshes without remeshing the figure.
 for _ in range(2):

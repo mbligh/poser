@@ -17,7 +17,7 @@ let mesh;gltf.scene.traverse(o=>{if(o.isSkinnedMesh)mesh=o;});
 gltf.scene.updateMatrixWorld(true);
 const g=mesh.geometry,original=g.attributes.position.array.slice(),lookup=new Map(),indices=[];
 for(let i=0;i<original.length;i+=3){const key=original.slice(i,i+3).join(',');if(!lookup.has(key))lookup.set(key,lookup.size);indices.push(lookup.get(key));}
-const bodyRig={mesh,original,indices},accessories=[{replacement:'Head'}],app=fs.readFileSync('app.js','utf8'),clay=new T.MeshStandardMaterial();
+const bodyRig={mesh,original,indices},accessories=[{replacement:'Head',neckExtension:Number(process.env.POSER_TEST_NECK_EXTENSION??90)}],app=fs.readFileSync('app.js','utf8'),clay=new T.MeshStandardMaterial();
 const updateHeadMask=new Function('T','bodyRig','accessories','smoothSkinNormals',app.slice(app.indexOf('function updateHeadMask(){'),app.indexOf('function fitReplacementHead(a){'))+';return updateHeadMask;')(T,bodyRig,accessories,smoothSkinNormals);
 updateHeadMask();
 const port=await new Promise(resolve=>{const s=net.createServer();s.listen(0,'127.0.0.1',()=>{const port=s.address().port;s.close(()=>resolve(port));});});
@@ -109,13 +109,14 @@ try{
  }
  if(process.env.POSER_TEST_HEAD){
   // Optional user-supplied mesh; never check personal assets into git.
-  const sample=fixture(0),data=fs.readFileSync(process.env.POSER_TEST_HEAD);
+  const sample=fixture(Number(process.env.POSER_TEST_QUALITY??0)),data=fs.readFileSync(process.env.POSER_TEST_HEAD);
   const geo=new STLLoader().parse(data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength));
   geo.rotateX(-Math.PI/2);geo.center();geo.computeBoundingBox();
   const size=geo.boundingBox.getSize(new T.Vector3()),scale=5.5/(32/1.7)/size.y;
-  geo.scale(scale,scale,scale);geo.translate(0,.72,.035);
+  geo.scale(scale,scale,scale);geo.translate(...(process.env.POSER_TEST_HEAD_POSITION??'0,.72,.035').split(',').map(Number));
   sample.group.children[1].geometry.dispose();sample.group.children[1].geometry=geo;
   sample.head.headRepair=Number(process.env.POSER_TEST_HEAD_REPAIR??.04);
+  sample.head.neckBlend=Number(process.env.POSER_TEST_NECK_BLEND??.5);
   const repaired=await blend(sample.group,{height:32},sample.head);
   if(sample.head.headRepair)assert.equal(repaired.repair,sample.head.headRepair);else assert(repaired.local>0,'Defective triangles must be repaired locally');
   topology(triangles(output));

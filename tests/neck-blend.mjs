@@ -44,7 +44,7 @@ function topology(tris){
 }
 function fixture(level,offset=0,open=false){
  const head={mesh:new T.Object3D(),neckBlend:.5};
- const group=new T.Group(),body=new T.Mesh(level?smoothBody(mesh,original,level):g.clone());
+ const group=new T.Group(),body=new T.Mesh(level?smoothBody(mesh,g.attributes.position.array,level):g.clone());
  body.userData.sourceMesh=mesh;
  const headGeometry=new T.SphereGeometry(2.25/(32/1.7),96,64).translate(0,.708+offset,.06);
  if(open){
@@ -96,6 +96,13 @@ try{
  const untouched=far(repairedBody,y=>y<9),out2=far(triangles(output),y=>y<9);
  assert([...untouched].every(key=>out2.has(key)),'Head repair must preserve distant body vertices');
  console.log('Non-manifold head repaired;',untouched.size,'unchanged distant body vertices');
+ const high=fixture(0,.04,true);
+ // Lift the trimmed head clear of the old .61 cut; only the extension overlaps.
+ high.group.children[1].geometry.translate(0,.04,0);
+ const minY=Math.min(...Array.from(high.group.children[1].geometry.index.array,i=>high.group.children[1].geometry.attributes.position.getY(i)));
+ assert(minY>.61);
+ await blend(high.group,{height:32},high.head);topology(triangles(output));
+ console.log('Raised head fuses with extended neck');
  const {head,group}=fixture(0,1);
  await assert.rejects(blend(group,{height:32},head),/No neck intersection/);
  console.log('Disjoint replacement correctly rejected');

@@ -13,11 +13,12 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
      const mask=bodyRig.headMask;
      const edgeCounts=new Map();
      for(let i=0;i<g.index.count;i+=3)for(let j=0;j<3;j++){
-      const x=bodyRig.indices[g.index.getX(i+j)],y=bodyRig.indices[g.index.getX(i+(j+1)%3)],k=[x,y].sort((a,b)=>a-b).join(':');
+      const id=i=>bodyRig.indices[i]??bodyRig.count+i;
+      const x=id(g.index.getX(i+j)),y=id(g.index.getX(i+(j+1)%3)),k=[x,y].sort((a,b)=>a-b).join(':');
       const prev=edgeCounts.get(k)||[0,0];prev[0]++;prev[1]+=x<y?1:-1;edgeCounts.set(k,prev);
      }
      return {triangles:g.index.count/3,mask:!!mask,items:accessories.length,head:a?.name,parent:a?.mesh.parent===joints.find(j=>j.id==='head').target,
-       pose:a?.mesh.matrixWorld.toArray(),top:mask?Math.max(...[...mask.used].map(i=>bodyRig.original[i*3+1])):null,
+       pose:a?.mesh.matrixWorld.toArray(),top:mask?Math.max(...[...mask.used].map(i=>g.attributes.position.getY(i))):null,
        boundary:[...edgeCounts.values()].filter(([n])=>n===1).length,badWinding:[...edgeCounts.values()].filter(([n,w])=>n===2&&w!==0).length};
     };
    `});
@@ -33,9 +34,12 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await page.waitForFunction(()=>window.headState().mask);
   const a=await page.evaluate(()=>window.headState());
   console.log({bare,a});
-  assert(a.triangles<bare.triangles&&a.top<=.611&&a.parent);
+  assert(a.triangles<bare.triangles&&a.top>.68&&a.top<.71&&a.parent);
   assert(a.boundary<=bare.boundary,'Neck cut should not introduce an open boundary');
   assert(a.badWinding<=bare.badWinding,'Neck cap winding must be consistent');
+  const extension=page.getByRole('slider',{name:'Neck extension (model mm)'});
+  await extension.fill('0');assert((await page.evaluate(()=>window.headState())).top<.612);
+  await extension.fill('120');assert((await page.evaluate(()=>window.headState())).top>.71);
   await page.getByRole('button',{name:'Head',exact:true}).click();
   await page.locator('#sliders input').first().fill('30');
   assert.notDeepEqual((await page.evaluate(()=>window.headState())).pose,a.pose);
@@ -50,11 +54,11 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await page.click('[data-slot="Head"]');await page.locator('#accessories button').click();
   await page.getByRole('button',{name:'Save to equipment library'}).click();await page.fill('#equipment-name','Replacement regression test');await page.click('#confirm-equipment');
   await page.waitForFunction(()=>!document.querySelector('#save-equipment-dialog').open);
-  const saved=JSON.parse(await download('#save'));assert.equal(saved.accessories[0].replacement,'Head');
+  const saved=JSON.parse(await download('#save'));assert.equal(saved.accessories[0].replacement,'Head');assert.equal(saved.accessories[0].neckExtension,120);
   await page.getByRole('button',{name:'Remove item'}).click();assert.equal((await page.evaluate(()=>window.headState())).triangles,bare.triangles);
-  await page.click('#equip-library');await page.waitForFunction(()=>window.headState().mask);
+  await page.click('#equip-library');await page.waitForFunction(()=>window.headState().mask);assert.equal(await extension.inputValue(),'120');
   await page.setInputFiles('#head-file',file('next.obj',obj));await page.waitForFunction(()=>window.headState().head==='next.obj');assert.equal((await page.evaluate(()=>window.headState())).items,1);
-  await page.setInputFiles('#project-file',file('project.json',JSON.stringify(saved)));await page.waitForFunction(()=>document.querySelector('#status').textContent==='Project loaded');assert.equal((await page.evaluate(()=>window.headState())).head,'test.obj');
+  await page.setInputFiles('#project-file',file('project.json',JSON.stringify(saved)));await page.waitForFunction(()=>document.querySelector('#status').textContent==='Project loaded');assert.equal((await page.evaluate(()=>window.headState())).head,'test.obj');assert.equal(await extension.inputValue(),'120');
   assert.deepEqual(errors,[]);
   console.log('Replacement head mask, cap, pose, morph, preview, export, library and project roundtrip passed');
  }finally{await browser.close();}

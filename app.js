@@ -281,6 +281,7 @@ function shapeBody(values){
   deform(point.fromArray(original,i*3),indices[i]);
   pos.setXYZ(i,point.x,point.y,point.z);
  }
+ updateNeckExtension(bodyRig);
  pos.needsUpdate=true;smoothSkinNormals(g);g.computeBoundingBox();g.computeBoundingSphere();
  for(let i=0;i<count;i++)deform(point.fromArray(bodyRig.base,i*3),i).toArray(bodyRig.points,i*3);
  for(const a of accessories)if(a.source)a.mesh.userData.fit(a.clearance,a.thickness);
@@ -747,11 +748,24 @@ const validDimensions=value=>Array.isArray(value)&&value.length===3&&value.every
 // Use original positions so shaping and posing never change the cut topology.
 function updateHeadMask(){
  const rig=bodyRig;if(!rig)return;
- const g=rig.mesh.geometry,enabled=accessories.some(a=>a.replacement==='Head');
- if(enabled===!!rig.headMask)return;
- if(!enabled){
-  const {index,groups}=rig.headMask;g.setIndex(index);g.groups=groups;rig.headMask=null;
- }else{
+ const g=rig.mesh.geometry,head=accessories.find(a=>a.replacement==='Head');
+ const length=head?(Number.isFinite(head.neckExtension)?head.neckExtension:90):0;
+ if(!head&&!rig.headMask)return;
+ if(head&&rig.headMask&&!!length===!!rig.headMask.length){
+  if(rig.headMask.length===length)return;
+  rig.headMask.length=length;updateNeckExtension(rig);smoothSkinNormals(g);
+  rig.mesh.boundingBox=null;rig.mesh.boundingSphere=null;return;
+ }
+ if(rig.headMask){
+  const {index,groups,originalCount}=rig.headMask;
+  if(g.attributes.position.count!==originalCount){
+   g.dispose();
+   for(const [name,a] of Object.entries(g.attributes))
+    g.setAttribute(name,new T.BufferAttribute(a.array.slice(0,originalCount*a.itemSize),a.itemSize,a.normalized));
+  }
+  g.setIndex(index);g.groups=groups;rig.headMask=null;
+ }
+ if(head){
   const index=g.index,groups=g.groups.map(gr=>({...gr})),kept=[],newGroups=[],edges=new Map(),removed=new Set();
   const ids=rig.indices,original=rig.original;
   const key=(a,b)=>ids[a]<ids[b]?ids[a]+':'+ids[b]:ids[b]+':'+ids[a];
@@ -776,7 +790,7 @@ function updateHeadMask(){
   // The same unique HM08 vertices define the anatomical attachment
   // landmark in every body shape, regardless of texture seam duplicates.
   const rim=[...new Set(boundary.flatMap(pair=>pair.map(v=>ids[v])))];
-  const start=kept.length;
+  const start=kept.length,originalCount=g.attributes.position.count,extension=[],newSources=[];
   while(next.size){
    const first=next.keys().next().value,loop=[];let id=first;
    do{
@@ -784,6 +798,22 @@ function updateHeadMask(){
     next.delete(id);loop.push(vertex);id=ids[vertex];
    }while(id!==first);
    if(id!==first||loop.length<3)continue;
+   if(length>0){
+    // Extend the welded contour as a single, connected, tapered surface.
+    // Two intermediate rings preserve the rounded shoulder/neck transition.
+    let lower=loop;
+    const rings=[];
+    for(const [t,radius] of [[.35,.78],[.72,.38]]){
+     const upper=loop.map(source=>{const id=originalCount+newSources.length;newSources.push(source);return id;});
+     for(let i=0;i<loop.length;i++){
+      const j=(i+1)%loop.length;kept.push(lower[i],lower[j],upper[j],lower[i],upper[j],upper[i]);
+     }
+     rings.push({ids:upper,t,radius});lower=upper;
+    }
+    const tip=originalCount+newSources.length;newSources.push(loop[0]);
+    for(let i=0;i<loop.length;i++)kept.push(lower[i],lower[(i+1)%loop.length],tip);
+    extension.push({loop,rings,tip});continue;
+   }
    // The projected neck contour may admit several triangulations.
    // Avoid diagonals already used by retained skin faces: duplicating such
    // an edge creates four incident triangles (a non-manifold neck cap).
@@ -808,10 +838,53 @@ function updateHeadMask(){
    kept.push(...cap);
   }
   if(kept.length>start)newGroups.push({start,count:kept.length-start,materialIndex:0});
-  rig.headMask={index,groups,used:new Set(kept),rim};
+  if(newSources.length){
+   // Append only temporary vertices. Original skin IDs, morph targets,
+   // UV seam references and anatomical landmarks retain their indices.
+   g.dispose();
+   for(const [name,a] of Object.entries(g.attributes)){
+    const data=new a.array.constructor((originalCount+newSources.length)*a.itemSize);data.set(a.array);
+    newSources.forEach((source,i)=>data.set(a.array.subarray(source*a.itemSize,(source+1)*a.itemSize),(originalCount+i)*a.itemSize));
+    g.setAttribute(name,new T.BufferAttribute(data,a.itemSize,a.normalized));
+   }
+  }
+  rig.headMask={index,groups,used:new Set(kept),rim,originalCount,extension,length};
   g.setIndex(kept);g.groups=newGroups;
+  updateNeckExtension(rig);
  }
  smoothSkinNormals(g);rig.mesh.boundingBox=null;rig.mesh.boundingSphere=null;
+}
+// Rebuild the temporary neck from the *morphed* rim. The base shares the
+// retained body's exact vertices/weights. The tip is fully head-weighted.
+function updateNeckExtension(rig){
+ const mask=rig.headMask;if(!mask?.extension.length)return;
+ const {mesh}=rig,g=mesh.geometry,p=g.attributes.position,si=g.attributes.skinIndex,sw=g.attributes.skinWeight;
+ const head=mesh.skeleton.bones.findIndex(b=>(b.userData.name||b.name)==='head');
+ const height=mask.length/1000;
+ function weights(id,source,t){
+  const w=new Map([[head,t]]);
+  for(let j=0;j<4;j++){
+   const bone=si.getComponent(source,j),value=sw.getComponent(source,j)*(1-t);
+   if(value>0)w.set(bone,(w.get(bone)||0)+value);
+  }
+  const top=[...w].sort((a,b)=>b[1]-a[1]).slice(0,4),sum=top.reduce((n,e)=>n+e[1],0);
+  while(top.length<4)top.push([head,0]);
+  si.setXYZW(id,...top.map(e=>e[0]));sw.setXYZW(id,...top.map(e=>e[1]/sum));
+ }
+ for(const {loop,rings,tip} of mask.extension){
+  const box=new T.Box3(),q=new T.Vector3();
+  for(const id of loop)box.expandByPoint(q.fromBufferAttribute(p,id));
+  const c=box.getCenter(new T.Vector3());
+  // Slight posterior bias puts the tapered tip inside the head, behind
+  // the jaw rather than extending toward the face.
+  for(const {ids,t,radius} of rings)ids.forEach((id,i)=>{
+   const source=loop[i];q.fromBufferAttribute(p,source).sub(c).multiplyScalar(radius).add(c);
+   q.y+=height*t;q.z-=height*.13*t;p.setXYZ(id,q.x,q.y,q.z);
+   weights(id,source,t);
+  });
+  p.setXYZ(tip,c.x,c.y+height,c.z-height*.13);weights(tip,loop[0],1);
+ }
+ p.needsUpdate=true;si.needsUpdate=true;sw.needsUpdate=true;
 }
 // Preserve the user's offset relative to the actual neck opening, not
 // to the morphed head pivot (which moves forward as the face changes).
@@ -855,6 +928,7 @@ function addAccessory(data,name,j,transform=null,replacement=null){
  }
  if(replacement){
   a.replacement=replacement;a.slot=slot='Head';$('anchor').value=j.id;
+  a.neckExtension=Number.isFinite(a.neckExtension)?T.MathUtils.clamp(Math.round(a.neckExtension/5)*5,0,150):90;
   a.neckBlend=Number.isFinite(a.neckBlend)?T.MathUtils.clamp(Math.round(a.neckBlend*20)/20,0,4):0;
   a.headRepair=Number.isFinite(a.headRepair)?T.MathUtils.clamp(Math.round(a.headRepair*50)/50,0,.2):0;
  }
@@ -1169,7 +1243,11 @@ function reportNeckPreview(text,error=false){
 function renderAccessory(){
  const box=$('accessory-edit');box.replaceChildren();const a=activeAccessory;if(!a)return;
  if(a.replacement){
-  const hint=document.createElement('p');hint.className='muted';hint.textContent='Original head hidden. Adjust the replacement to overlap the neck. Remove this item to restore the original head.';box.append(hint);
+  const hint=document.createElement('p');hint.className='muted';hint.textContent='Original head hidden. Neck extension tapers into the imported head (90 model mm by default, 0 = flat cut). Adjust the replacement to overlap it. Remove this item to restore the original head.';box.append(hint);
+  slider(box,'Neck extension (model mm)',a.neckExtension,0,150,5,value=>{
+   a.neckExtension=value;updateHeadMask();align();
+   reportNeckPreview('');if(previewPending)msg('Neck extension changed · preview again after the current operation');
+  });
   const {el}=slider(box,'Neck blend (mm)',a.neckBlend,0,4,.05,value=>{
    if(value>0&&a.neckBlend===0)$('repair').checked=false;
    a.neckBlend=value;reportNeckPreview('');if(previewPending){clearDetailPreview();msg('Blend setting changed · preview again after the current operation');}
@@ -1306,7 +1384,7 @@ function equipmentRecord(a,name,withGrip){
   const j=joints.find(j=>j.id===a.joint);
   if(!j)throw Error('Attachment joint no longer exists.');
   Object.assign(item,{joint:a.joint,scale:a.scale,factor:a.factor,position:a.position.slice(),rotation:a.rotation.slice(),rotationQuat:a.rotationQuat.slice(),dimensions:a.dimensions.slice(),figureStretch:a.figureStretch.slice(),boneScale:j.target.getWorldScale(new T.Vector3()).x,mirrored:a.mirrored===true});
-  if(a.catalog)item.catalog=a.catalog;else item.data=b64(a.data);if(a.replacement){item.replacement=a.replacement;item.neckBlend=a.neckBlend;item.headRepair=a.headRepair;}
+  if(a.catalog)item.catalog=a.catalog;else item.data=b64(a.data);if(a.replacement){item.replacement=a.replacement;item.neckExtension=a.neckExtension;item.neckBlend=a.neckBlend;item.headRepair=a.headRepair;}
  }
  return {version:1,rig:rigKey(),item,grip:withGrip?captureGrip(a):null};
 }
@@ -1342,7 +1420,7 @@ function equipEquipmentRecord(record){
  else{
   const j=joints.find(j=>j.id===a.joint);if(!j)throw Error('Attachment joint is unavailable.');
   // Imported items have a fixed physical size at the normalized figure scale.
-  const transform=Object.fromEntries(['name','slot','joint','scale','factor','position','rotation','rotationQuat','dimensions','figureStretch','mirrored','color','replacement','neckBlend','headRepair'].filter(k=>Object.hasOwn(a,k)).map(k=>[k,a[k]]));
+  const transform=Object.fromEntries(['name','slot','joint','scale','factor','position','rotation','rotationQuat','dimensions','figureStretch','mirrored','color','replacement','neckExtension','neckBlend','headRepair'].filter(k=>Object.hasOwn(a,k)).map(k=>[k,a[k]]));
   if(a.catalog)addCatalog(a.catalog,a.slot,transform);
   else{
    transform.scale=a.scale*a.boneScale/j.target.getWorldScale(new T.Vector3()).x;

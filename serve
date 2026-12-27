@@ -58,6 +58,8 @@ def validate_equipment(payload):
             raise ValueError("Invalid catalog item.")
     if "replacement" in item and (item["replacement"] != "Head" or rig != "makehuman" or item["slot"] != "Head" or item.get("joint") != "head" or "data" not in item):
         raise ValueError("Invalid replacement head.")
+    if "neckExtension" in item and ("replacement" not in item or type(item["neckExtension"]) not in (int, float) or not 0 <= item["neckExtension"] <= 150):
+        raise ValueError("Invalid neck extension length.")
     if "neckBlend" in item and ("replacement" not in item or type(item["neckBlend"]) not in (int, float) or not (item["neckBlend"] == 0 or .05 <= item["neckBlend"] <= 4)):
         raise ValueError("Invalid neck blend width.")
     if "headRepair" in item and ("replacement" not in item or type(item["headRepair"]) not in (int, float) or not (item["headRepair"] == 0 or .02 <= item["headRepair"] <= .2)):

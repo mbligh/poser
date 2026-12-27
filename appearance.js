@@ -60,7 +60,7 @@ export function smoothSkinNormals(g){
  const p=g.attributes.position,idx=g.index.array,a=new T.Vector3(),b=new T.Vector3(),c=new T.Vector3();
  for(let i=0;i<idx.length;i+=3){
   a.fromBufferAttribute(p,idx[i]);b.fromBufferAttribute(p,idx[i+1]).sub(a);c.fromBufferAttribute(p,idx[i+2]).sub(a);b.cross(c);
-  for(let j=i;j<i+3;j++){const k=3*refs[idx[j]];acc[k]+=b.x;acc[k+1]+=b.y;acc[k+2]+=b.z;}
+  for(let j=i;j<i+3;j++){const ref=refs[idx[j]];if(ref===undefined)continue;const k=3*ref;acc[k]+=b.x;acc[k+1]+=b.y;acc[k+2]+=b.z;}
  }
  for(let i=0;i<refs.length;i++){a.fromArray(acc,refs[i]*3).normalize();normal.setXYZ(i,a.x,a.y,a.z);}
  normal.needsUpdate=true;

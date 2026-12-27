@@ -72,12 +72,12 @@ try{
   assert(unchanged.every(key=>out.has(key)),'Remote surface vertex coordinates must be identical');
   console.log('Quality',level,'closed union,',unchanged.length,'unchanged distant vertices');
  }
- const open=fixture(1,0,true);open.head.neckBlend=2;
+ const open=fixture(1,0,true);open.head.neckBlend=4;
  const capped=await blend(open.group,{height:32},open.head);
  assert.equal(capped.caps,1,'Open neck ring must be capped');
  const n=input.readUInt32LE(0),body=triangles(input.subarray(4,4+n)),hat=triangles(input.subarray(4+n)),result=triangles(output);
  topology(result);
- const distant=[...far(body,y=>y<8),...far(hat,y=>y>14)],out=far(result,y=>y<8||y>14);
+ const distant=[...far(body,y=>y<6),...far(hat,y=>y>16)],out=far(result,y=>y<6||y>16);
  assert(distant.every(key=>out.has(key)),'Capping and maximum blend preserve distant vertices');
  console.log('Open head capped and fused at maximum width;',distant.length,'unchanged distant vertices');
  // Add an extra triangular fin sharing a surface edge with two existing faces.

@@ -855,7 +855,7 @@ function addAccessory(data,name,j,transform=null,replacement=null){
  }
  if(replacement){
   a.replacement=replacement;a.slot=slot='Head';$('anchor').value=j.id;
-  a.neckBlend=Number.isFinite(a.neckBlend)?T.MathUtils.clamp(Math.round(a.neckBlend*20)/20,0,2):0;
+  a.neckBlend=Number.isFinite(a.neckBlend)?T.MathUtils.clamp(Math.round(a.neckBlend*20)/20,0,4):0;
   a.headRepair=Number.isFinite(a.headRepair)?T.MathUtils.clamp(Math.round(a.headRepair*50)/50,0,.2):0;
  }
  if(Number.isInteger(a.color))setEquipmentColor(a,a.color);a.dimensions=validDimensions(a.dimensions);
@@ -1170,7 +1170,7 @@ function renderAccessory(){
  const box=$('accessory-edit');box.replaceChildren();const a=activeAccessory;if(!a)return;
  if(a.replacement){
   const hint=document.createElement('p');hint.className='muted';hint.textContent='Original head hidden. Adjust the replacement to overlap the neck. Remove this item to restore the original head.';box.append(hint);
-  const {el}=slider(box,'Neck blend (mm)',a.neckBlend,0,2,.05,value=>{
+  const {el}=slider(box,'Neck blend (mm)',a.neckBlend,0,4,.05,value=>{
    if(value>0&&a.neckBlend===0)$('repair').checked=false;
    a.neckBlend=value;reportNeckPreview('');if(previewPending){clearDetailPreview();msg('Blend setting changed · preview again after the current operation');}
   });

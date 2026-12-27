@@ -26,7 +26,6 @@ jobs:
       MH_COMMIT: "1f508f6083b2f823dab15de924b3bde72e08d77c"
       ARCH: ${{ matrix.arch }}
       MIN_OS: ${{ matrix.min_os }}
-      UV_PYTHON_INSTALL_DIR: ${{ runner.temp }}/mh-python
     steps:
       - name: Set up relocatable Python
         uses: astral-sh/setup-uv@v6
@@ -37,6 +36,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          export UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/mh-python"
           test "$(uname -m)" = "$ARCH"
           work="$RUNNER_TEMP/makehuman-build"
           stage="$work/stage"

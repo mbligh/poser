@@ -1,3 +1,4 @@
+import { detectRigAdapter, adaptedRotation } from './rig-adapter.js';
 import { createShoulderAssist, createShoulderSurface } from './shoulder-assist.js';
 import { loadSkins, addSkinUV, smoothSkinNormals, skinMaterial, eyeMaterial, releaseSkin } from './appearance.js';
 import { catalog, itemsFor, restFrames, buildItem, oppositeBone, mirrorFrame, reflectGeometry, mirrorAttachment, mirrorGrip } from './equipment.js?v=20261226-mirror';
@@ -51,7 +52,7 @@ const cesiumNames={Skeleton_torso_joint_1:'Hips',Skeleton_torso_joint_2:'Spine',
  Skeleton_arm_joint_R:'Right shoulder',Skeleton_arm_joint_R__2_:'Right elbow',Skeleton_arm_joint_R__3_:'Right wrist',Skeleton_arm_joint_L__4_:'Left shoulder',Skeleton_arm_joint_L__3_:'Left elbow',Skeleton_arm_joint_L__2_:'Left wrist',
  leg_joint_R_1:'Right hip',leg_joint_R_2:'Right knee',leg_joint_R_3:'Right ankle',leg_joint_R_5:'Right foot',leg_joint_L_1:'Left hip',leg_joint_L_2:'Left knee',leg_joint_L_3:'Left ankle',leg_joint_L_5:'Left foot'};
 let drag=null,detailPreview=null,previewRevision=0,previewPending=false;
-let shoulderAssist=null,shoulderSurface=null;
+let shoulderAssist=null,shoulderSurface=null,rigAdapter=null;
 let glbAppearance={clay:false,relief:.15},glbMaterials=new Map(),glbHeightCache=new WeakMap();
 let model,kind='makehuman',joints=[],selected=null,accessories=[],activeAccessory=null,glbData=null,busy=false,loading=false;
 const rad=T.MathUtils.degToRad, v=new T.Vector3();
@@ -111,7 +112,20 @@ function select(j){
  updateHandles();
 }
 function renderJoints(){
- $('joints').replaceChildren(...joints.map(j=>{const b=document.createElement('button');b.textContent=partName(j);b.title=j.label;b.setAttribute('aria-label',j.label===partName(j)?j.label:partName(j)+' ('+j.label+')');if(partName(j)!==j.label){const detail=document.createElement('small');detail.textContent=j.label.split(' ').slice(1).join(' ');b.append(detail);}b.classList.toggle('active',j===selected);b.onclick=()=>select(j);return b;}));
+ const list=$('joints'),wasOpen=list.querySelector('details')?.open;
+ function button(j){
+  const b=document.createElement('button');b.textContent=partName(j);b.title=j.label;b.setAttribute('aria-label',j.label===partName(j)?j.label:partName(j)+' ('+j.label+')');
+  if(partName(j)!==j.label){const detail=document.createElement('small');detail.textContent=j.label.split(' ').slice(1).join(' ');b.append(detail);}
+  b.classList.toggle('active',j===selected);b.onclick=()=>select(j);return b;
+ }
+ if(!rigAdapter){list.replaceChildren(...joints.map(button));return;}
+ list.replaceChildren(...joints.filter(j=>j.adapterFrame).map(button));
+ const extras=joints.filter(j=>!j.adapterFrame);
+ if(extras.length){
+  const details=document.createElement('details'),summary=document.createElement('summary'),group=document.createElement('div');
+  summary.textContent='Additional bones';group.className='extra-joints';group.append(...extras.map(button));
+  details.open=!!wasOpen||extras.includes(selected);details.append(summary,group);list.append(details);
+ }
 }
 const handleGeo=new T.SphereGeometry(.025,16,12);
 const handleMat=new T.MeshBasicMaterial({color:0xe0b67e,depthTest:false,transparent:true,opacity:.8});
@@ -148,7 +162,7 @@ function setupSegment(j){
 }
 function updateHandles(){
  handles.visible=$('markers').checked&&!detailPreview;
- for(const p of handles.children){p.position.copy(segmentPoint(p.userData.joint));p.material=p.userData.joint===selected?activeMat:handleMat;p.visible=p.userData.joint===selected||(!p.userData.joint.id.endsWith('fingers')&&(kind!=='makehuman'||!p.userData.joint.id.startsWith('finger')));}
+ for(const p of handles.children){p.position.copy(segmentPoint(p.userData.joint));p.material=p.userData.joint===selected?activeMat:handleMat;p.visible=p.userData.joint===selected||(!p.userData.joint.id.endsWith('fingers')&&(kind!=='makehuman'&&!rigAdapter||!p.userData.joint.id.startsWith('finger'))&&(!rigAdapter||p.userData.joint.adapterFrame));}
 }
 function slider(container,label,value,min,max,step,fn){
  const row=document.createElement('div');row.className='joint-row';const l=document.createElement('span'),out=document.createElement('output');l.textContent=label;out.textContent=Number(value).toFixed(step<1?2:0);row.append(l,out);
@@ -163,7 +177,11 @@ function renderSliders(){
 }
 function apply(j){
  if(j.mannequin){const prior=snapshot(j);j.axes.forEach((axis,i)=>{j.object[axis]=angleLimit(j,i,j.values[i]);});if(!constrainMannequinAngles(j))restore(prior);syncJoint(j);}
- else if(!shoulderAssist?.apply(j,$('shoulder-assist').checked))j.object.quaternion.copy(j.rest).multiply(new T.Quaternion().setFromEuler(new T.Euler(...j.values.map(rad),'XYZ')));
+ else if(!shoulderAssist?.apply(j,$('shoulder-assist').checked)){
+  const delta=new T.Quaternion().setFromEuler(new T.Euler(...j.values.map(rad),'XYZ'));
+  if(j.adapterFrame)j.object.quaternion.copy(adaptedRotation(j.rest,j.adapterFrame,delta));
+  else j.object.quaternion.copy(j.rest).multiply(delta);
+ }
 }
 // The upstream joint setters rotate about anatomical axes, changing Euler order.
 // Keep the actual orientation for drag trials and reset; do not reapply all axes per trial.
@@ -186,14 +204,23 @@ function refreshSliders(){
  selected.values.forEach((value,i)=>{if(inputs[i])inputs[i].value=value;if(outputs[i])outputs[i].textContent=Math.round(value);});
 }
 function resetJoint(j){j.values=[...j.initial];if(j.mannequin){restore(j.initialRotation);syncJoint(j);}else apply(j);}
-function setupJoints(){
+function setupJoints(adapter){
+ rigAdapter=adapter;
  if(kind==='male'||kind==='female'||kind==='child'){
   joints=mannequinJoints.map(([id,label,axes])=>{let object=model[id];axes=axes.split(' ');const values=axes.map(a=>Number(object[a])||0);return {id,label,object,target:id.endsWith('fingers')?model[id[0]+'_wrist']:object,axes,values,initial:[...values],mannequin:true};});
  }else{
-  joints=[];model.traverse(o=>{if(o.isBone&&(kind!=='makehuman'||Object.hasOwn(humanNames,o.userData.name||o.name))){joints.push({id:(kind==='makehuman'?o.userData.name:o.name)||'bone-'+joints.length,label:(kind==='makehuman'?humanNames[o.userData.name||o.name]:cesiumNames[o.name])||o.name||'Bone '+(joints.length+1),object:o,target:o,axes:['X rotation','Y rotation','Z rotation'],values:[0,0,0],initial:[0,0,0],rest:o.quaternion.clone()});}});
+  joints=[];model.traverse(o=>{if(o.isBone&&(kind!=='makehuman'||Object.hasOwn(humanNames,o.userData.name||o.name))){
+   const mapped=rigAdapter?.byBone.get(o),id=mapped?.id||(kind==='makehuman'?o.userData.name:o.name)||'bone-'+joints.length;
+   const label=mapped?(humanNames[id]||({ 'toe.L':'Left toes','toe.R':'Right toes' })[id]):(kind==='makehuman'?humanNames[o.userData.name||o.name]:cesiumNames[o.name]);
+   joints.push({id,label:label||o.name||'Bone '+(joints.length+1),object:o,target:o,axes:['X rotation','Y rotation','Z rotation'],values:[0,0,0],initial:[0,0,0],rest:o.quaternion.clone(),adapterFrame:mapped?.frame});
+  }});
  }
  for(const j of joints)if(j.mannequin)j.initialRotation=snapshot(j);
- if(kind==='makehuman')joints.sort((a,b)=>Object.values(humanNames).indexOf(a.label)-Object.values(humanNames).indexOf(b.label));
+ if(kind==='makehuman'||rigAdapter){
+  const order=[...Object.values(humanNames),'Left toes','Right toes'];
+  const rank=j=>order.includes(j.label)?order.indexOf(j.label):order.length;
+  joints.sort((a,b)=>rank(a)-rank(b));
+ }
  shoulderAssist=bodyRig?createShoulderAssist(bodyRig,joints):null;
  shoulderSurface=bodyRig?createShoulderSurface(bodyRig,smoothSkinNormals):null;
  $('shoulder-assist-label').hidden=!shoulderAssist;
@@ -475,7 +502,7 @@ $('hair-color').onchange=()=>{
 // All GLB entry points use the decoder shipped with our pinned local Three.js.
 function gltfLoader(){return new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);}
 
-async function changeModel(type,data=null){
+async function changeModel(type,data=null,adapterMode='auto'){
  if(loading)return;finishDrag();loading=true;msg('Loading character…');
  const controls=[$('load'),$('save-server-project'),$('import-glb'),$('frame'),$('export-glb'),...document.querySelectorAll('[data-model]')];
  controls.forEach(b=>b.disabled=true);
@@ -487,6 +514,8 @@ async function changeModel(type,data=null){
    next=gltf.scene;let count=0;next.traverse(o=>{if(o.isBone)count++;});
    if(!count)throw Error('This GLB has no skeleton. Import a rigged GLB or attach an STL component.');
   }else next=new ({male:Male,female:Female,child:Child}[type])();
+  const adapter=type==='glb'&&adapterMode!=='native-v1'?detectRigAdapter(next):null;
+  if(adapterMode==='biped-v1'&&!adapter)throw Error('Saved Biped rig mapping is unavailable for this GLB.');
   const rig=type==='makehuman'?await loadShapeRig(next):null;
   if(model){clearDetailPreview();releaseSkin(bodyRig?.skinMaterials);root.remove(model);disposable(model);releaseGLBMaterials();}
   root.clear();model=next;kind=type;glbData=data;accessories=[];selected=null;currentProjectName=currentProjectFolder='';
@@ -497,10 +526,10 @@ async function changeModel(type,data=null){
   const bounds=new T.Box3().setFromObject(model,true),sz=bounds.getSize(new T.Vector3()),center=bounds.getCenter(new T.Vector3());
   if(!Number.isFinite(sz.y)||sz.y<=0)throw Error('Invalid character dimensions.');
   const scale=1.7/sz.y;model.scale.multiplyScalar(scale);model.position.sub(center.multiplyScalar(scale));
-  bodyRig=rig;setupJoints();renderShape();await renderAppearance();align();frame();
+  bodyRig=rig;setupJoints(adapter);renderShape();await renderAppearance();align();frame();
   $('figure-name').textContent=names[kind];document.querySelectorAll('[data-model]').forEach(b=>b.classList.toggle('active',b.dataset.model===kind));
   syncPoseButtons();
-  renderAccessories();msg(joints.length+' pose controls');
+  renderAccessories();msg(joints.length+' pose controls'+(rigAdapter?' · Biped anatomical mapping':''));
  }catch(e){console.error(e);msg(e.message);throw e;}finally{loading=false;controls.forEach(b=>b.disabled=false);}
 }
 // HM08 bone rotations use local XYZ, not the mannequin's anatomical getters.
@@ -528,9 +557,15 @@ const anatomicalPoses={
   'head':[0,12,0]
  }
 };
+// Biped starts in an A-pose with less elbow and knee flexion than HM08.
+const bipedPoses={
+ ready:{...anatomicalPoses.ready,'lowerarm01.L':[0,0,-45],'lowerarm01.R':[0,0,-50]},
+ stride:{...anatomicalPoses.stride},
+ wave:{...anatomicalPoses.wave,'lowerarm01.R':[0,0,-55]}
+};
 const mannequinPoses={ready:{l_arm:{raise:35,straddle:20},r_arm:{raise:25,straddle:15},l_elbow:{bend:65},r_elbow:{bend:75},l_leg:{raise:12},r_leg:{raise:-12},l_knee:{bend:15}},stride:{l_leg:{raise:30},r_leg:{raise:-25},l_knee:{bend:15},r_knee:{bend:32},l_arm:{raise:-25},r_arm:{raise:30},r_elbow:{bend:30}},wave:{r_arm:{raise:90,straddle:45},r_elbow:{bend:75},head:{turn:15}}};
 function syncPoseButtons(){
- const available=kind==='makehuman'||joints[0]?.mannequin;
+ const available=kind==='makehuman'||!!rigAdapter||joints[0]?.mannequin;
  document.querySelectorAll('[data-pose]').forEach(b=>{
   b.disabled=b.dataset.pose!=='neutral'&&!available;
   b.title=b.disabled?'Pose presets are unavailable for this rig':'';
@@ -538,12 +573,12 @@ function syncPoseButtons(){
 }
 function preset(name){
  if(loading||!model)return;
- const mannequin=joints[0]?.mannequin,pose=(mannequin?mannequinPoses:kind==='makehuman'?anatomicalPoses:{})[name];
+ const mannequin=joints[0]?.mannequin,pose=(mannequin?mannequinPoses:kind==='makehuman'?anatomicalPoses:rigAdapter?bipedPoses:{})[name];
  if(name!=='neutral'&&!pose)return;
  finishDrag();
  // Keep the grip on already equipped hand props when applying a body pose.
  // Reset remains a full neutral pose, as before.
- const held=new Set(name==='neutral'?[]:accessories.filter(a=>a.savedGrip||a.catalog&&catalog[a.catalog]?.hands).map(a=>a.joint.split('.').at(-1)));
+ const held=new Set(name==='neutral'?[]:accessories.filter(a=>a.savedGrip||a.catalog&&catalog[a.catalog]?.hands||rigAdapter&&/^wrist\.[LR]$/.test(a.joint)).map(a=>a.joint.split('.').at(-1)));
  for(const j of joints){
   if(j.id.startsWith('finger')&&held.has(j.id.split('.').at(-1)))continue;
   resetJoint(j);
@@ -616,7 +651,7 @@ function chainFor(j,axis='auto'){
   // The girdle is driven automatically in assisted mode. Manual controls
   // remain available, but don't add redundant solver degrees of freedom.
   if(shoulderAssist&&$('shoulder-assist').checked&&p.id.startsWith('shoulder01.'))continue;
-  if(dragBusy.has(p.label))break;
+  if(dragBusy.has(p.label)||rigAdapter&&p.label==='Neck'&&/^(Left|Right) /.test(j.label))break;
   result.push(p);
  }
  return result;
@@ -1125,11 +1160,11 @@ function refitItem(a){
 const handSide=a=>a.joint.endsWith('.L')?'L':a.joint.endsWith('.R')?'R':a.slot==='Left hand'?'L':'R';
 // 0 = open, 50 = the original equipment grip, 100 = closed fist.
 // Thumb opposition mirrors across the body; local Z flexion does not.
-function handPoseAngles(side,f,n,curl){
+function handPoseAngles(side,f,n,curl,adapted=false){
  const mirror=side==='L'?1:-1;
- const grip=f===1?[[5*mirror,30*mirror,-5],[0,0,-35],[0,0,-40]]:
+ const grip=adapted&&f===1?[[0,-10*mirror,-5],[0,0,-25],[0,0,-25]]:f===1?[[5*mirror,30*mirror,-5],[0,0,-35],[0,0,-40]]:
   [[0,0,-(f===5?50:60)],[0,0,-80],[0,0,-45]];
- const fist=f===1?[[10*mirror,45*mirror,-15],[0,0,-55],[0,0,-60]]:
+ const fist=adapted&&f===1?[[10*mirror,-20*mirror,-10],[0,0,-35],[0,0,-35]]:f===1?[[10*mirror,45*mirror,-15],[0,0,-55],[0,0,-60]]:
   [[0,0,-85],[0,0,-100],[0,0,-75]];
  const t=Math.max(0,Math.min(100,curl))/50;
  return grip[n-1].map((v,i)=>t<=1?v*t:v+(fist[n-1][i]-v)*(t-1));
@@ -1144,7 +1179,7 @@ function handJoints(side){
 }
 function setHandCurl(side,curl){
  for(const {j,f,n} of handJoints(side)){
-  j.values=handPoseAngles(side,f,n,curl).map((v,i)=>angleLimit(j,i,v));apply(j);
+  j.values=handPoseAngles(side,f,n,curl,!!j.adapterFrame).map((v,i)=>angleLimit(j,i,v));apply(j);
  }
 }
 function gripHand(a){setHandCurl(handSide(a),50);}
@@ -1155,7 +1190,7 @@ function currentHandCurl(side,records=handJoints(side)){
  for(const start of [0,50]){
   let dot=0,length=0;
   const vectors=records.flatMap(({j,f,n})=>{
-   const a=handPoseAngles(side,f,n,start),b=handPoseAngles(side,f,n,start+50);
+   const a=handPoseAngles(side,f,n,start,!!j.adapterFrame),b=handPoseAngles(side,f,n,start+50,!!j.adapterFrame);
    return j.values.map((v,i)=>[v-a[i],b[i]-a[i]]);
   });
   for(const [v,d] of vectors){dot+=v*d;length+=d*d;}
@@ -1166,7 +1201,8 @@ function currentHandCurl(side,records=handJoints(side)){
  return best;
 }
 function selectedHandSide(){
- return bodyRig&&slot==='Left hand'?'L':bodyRig&&slot==='Right hand'?'R':null;
+ if(!bodyRig&&!joints.some(j=>j.adapterFrame))return null;
+ return slot==='Left hand'?'L':slot==='Right hand'?'R':null;
 }
 function refreshHandControls(){
  const side=selectedHandSide(),box=$('hand-controls');
@@ -1406,7 +1442,7 @@ function renderAccessory(){
  const reset=document.createElement('button');reset.className='wide';reset.textContent='Reset rotation';
  reset.onclick=()=>{resetAccessoryRotation(a);renderAccessory();};box.append(reset);
  }
- if(a.savedGrip||a.catalog&&catalog[a.catalog].hands){
+ if(a.savedGrip||a.catalog&&catalog[a.catalog].hands||rigAdapter&&/^wrist\.[LR]$/.test(a.joint)&&handJoints(handSide(a)).length===15){
   const grip=document.createElement('button');grip.className='wide';grip.textContent='Grip item';
   grip.onclick=()=>{if(a.savedGrip)applySavedGrip(a.savedGrip);else{gripHand(a);refreshSliders();align();}};box.append(grip);
  }
@@ -1427,7 +1463,7 @@ function rigKey(){
  // Imported rigs require matching joint IDs and bind orientations; never
  // silently reinterpret a saved local transform on an unrelated skeleton.
  let hash=2166136261;
- const signature=JSON.stringify(joints.map(j=>[j.id,j.object.parent?.name,j.rest?.toArray()]));
+ const signature=(rigAdapter?.id||'')+JSON.stringify(joints.map(j=>[j.id,j.object.parent?.name,j.rest?.toArray()]));
  for(let i=0;i<signature.length;i++)hash=Math.imul(hash^signature.charCodeAt(i),16777619);
  return 'glb:'+ (hash>>>0).toString(16);
 }
@@ -1471,7 +1507,7 @@ async function refreshLibrary(report=false){
  }catch(e){if(request===libraryRequest&&report)msg(e.message);}
 }
 function captureGrip(a){
- if(!bodyRig||!/^wrist\.[LR]$/.test(a.joint||''))return null;
+ if(!(bodyRig||rigAdapter)||!/^wrist\.[LR]$/.test(a.joint||'')||handJoints(handSide(a)).length!==15)return null;
  const side=a.joint.at(-1),grip={};
  for(const j of joints)if(/^finger[1-5]-[1-3]\.[LR]$/.test(j.id)&&j.id.endsWith('.'+side)){
   syncJoint(j);grip[j.id]=j.values.slice();
@@ -1612,7 +1648,7 @@ $('library-file').onchange=async e=>{
 };
 function download(data,name,type){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([data],{type}));a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
 function projectRecord(){
- if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
+ if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,rigAdapter:kind==='glb'?(rigAdapter?.id||'native-v1'):undefined,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
 }
 let currentProjectName='',currentProjectFolder='';
 function saveProject(){
@@ -1678,7 +1714,9 @@ async function loadProject(file){
  const p=JSON.parse(await file.text());await applyProject(p);currentProjectName=file.name.replace(/\.json$/i,'');
 }
 async function applyProject(p){if(p.version!==1||!Object.hasOwn(names,p.kind))throw Error('Unsupported project.');
- await changeModel(p.kind,p.glb?unb64(p.glb):null);
+ // Old projects use raw GLB joint IDs and Euler axes. Do not reinterpret
+ // their existing rotations or equipment attachment transforms.
+ await changeModel(p.kind,p.glb?unb64(p.glb):null,p.kind==='glb'?(p.rigAdapter==='biped-v1'?'biped-v1':'native-v1'):'auto');
  if(kind==='glb'){
   glbAppearance.clay=p.glbAppearance?.clay===true;
   // Old projects retain their original undisplaced STL by default.

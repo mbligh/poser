@@ -11,6 +11,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { posedPoints, posedGeometry, snapshotGLB, disposeGLBSnapshot, encodeGLB } from './glb-export.js';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 
 const $ = id => document.getElementById(id);
@@ -476,7 +477,7 @@ function gltfLoader(){return new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 
 async function changeModel(type,data=null){
  if(loading)return;finishDrag();loading=true;msg('Loading character…');
- const controls=[$('load'),$('save-server-project'),$('import-glb'),$('frame'),...document.querySelectorAll('[data-model]')];
+ const controls=[$('load'),$('save-server-project'),$('import-glb'),$('frame'),$('export-glb'),...document.querySelectorAll('[data-model]')];
  controls.forEach(b=>b.disabled=true);
  try{
   let next;
@@ -1804,7 +1805,7 @@ async function previewDetail(force=false){
  finishDrag();
  const revision=++previewRevision;
  let group;
- previewPending=true;$('preview-detail').disabled=true;$('export').disabled=true;if($('preview-neck'))$('preview-neck').disabled=true;
+ previewPending=true;$('preview-detail').disabled=true;$('export').disabled=$('export-glb').disabled=true;if($('preview-neck'))$('preview-neck').disabled=true;
  msg(head?'Blending neck preview…':'Building detail preview…');if(head)reportNeckPreview('Blending neck…');
  try{
   group=bakePose(settings.quality,true);
@@ -1815,10 +1816,10 @@ async function previewDetail(force=false){
   if(head)reportNeckPreview(repair?'Blend complete · head repaired at '+repair+' mm voxel size.':local?'Blend complete · repaired '+local+' defective head triangles locally.':caps?'Blend complete · capped '+caps+' open '+(caps===1?'boundary':'boundaries')+'.':'Blend complete · fused clay preview.');
   msg(head?'Neck blend preview · clay geometry · orbit to inspect':'Detail preview · orbit to inspect, or edit pose');
  }catch(e){if(revision===previewRevision){console.error(e);msg('Preview failed: '+e.message);if(head)reportNeckPreview('Preview failed: '+e.message,true);}}
- finally{if(group)disposable(group);previewPending=false;$('preview-detail').disabled=false;$('export').disabled=false;if($('preview-neck'))$('preview-neck').disabled=false;}
+ finally{if(group)disposable(group);previewPending=false;$('preview-detail').disabled=false;$('export').disabled=$('export-glb').disabled=false;if($('preview-neck'))$('preview-neck').disabled=false;}
 }
 async function exportModel(){
- if(busy||previewPending||!model||loading)return;busy=true;$('export').disabled=true;msg('Baking posed mesh…');
+ if(busy||previewPending||!model||loading)return;busy=true;$('export').disabled=$('export-glb').disabled=true;msg('Baking posed mesh…');
  let group;
  try{
   align();const exportKind=kind,s=printSettings(),convert=new T.Matrix4().makeRotationX(Math.PI/2),scale=new T.Matrix4().makeScale(s.height/1.7,s.height/1.7,s.height/1.7);convert.premultiply(scale);
@@ -1829,7 +1830,43 @@ async function exportModel(){
   const raw=new STLExporter().parse(group,{binary:true});disposable(group);group=null;
   let result=raw;if(s.repair){msg('Blender is repairing mesh…');const response=await fetch('/repair?voxel='+s.voxel,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:raw});if(!response.ok)throw Error(await response.text());result=await response.arrayBuffer();}
   download(result,'poser-'+exportKind+'-'+s.height+'mm.stl','model/stl');msg('STL exported');
- }catch(e){msg('Export failed: '+e.message);console.error(e);}finally{if(group)disposable(group);busy=false;$('export').disabled=false;}
+ }catch(e){msg('Export failed: '+e.message);console.error(e);}finally{if(group)disposable(group);busy=false;$('export').disabled=$('export-glb').disabled=false;}
+}
+// GLB preserves project materials instead of transient clay/selection
+// overrides. Use native imported topology and texture detail; print-only
+// relief/Boolean/voxel operations are deliberately not applied to GLB.
+async function exportGLB(){
+ if(busy||previewPending||!model||loading)return;
+ finishDrag();busy=true;$('export').disabled=$('export-glb').disabled=true;msg('Baking GLB…');
+ let group;
+ try{
+  const s=printSettings(),pose=Object.fromEntries(joints.map(j=>[j.id,j.values]));
+  const bottom=bound().min.y,wasVisible=root.visible;
+  // The editable root is hidden only while the orbitable preview is open.
+  // Export it without dismissing that preview or changing the viewport.
+  root.visible=true;
+  try{group=snapshotGLB(root,s.base?base:null,{
+   scale:s.height/1700,
+   materialFor:o=>glbMaterials.get(o)?.original||
+    (o===bodyRig?.mesh&&bodyRig.skinMaterials?bodyRig.skinMaterials:o.material===selectedClay?clay:o.material),
+   geometryFor:o=>{
+    const points=posedPoints(o),a=accessories.find(a=>a.mesh===o&&a.source);
+    if(s.quality&&o===bodyRig?.mesh)return smoothBody(o,points,s.quality,!!o.geometry.attributes.uv,shoulderSurface?.reference(o));
+    if(s.quality&&a&&o.userData.detailSurface)return detailedGarment(o,points,s.quality,a.source.cut,a.folds,pose,o.getWorldScale(new T.Vector3()).x);
+    return posedGeometry(o,points);
+   }
+  });}finally{root.visible=wasVisible;}
+  // Keep the same sole/base contact as the refined print snapshot without
+  // moving the base itself. All snapshot positions are in world coordinates.
+  if(s.quality){
+   const box=new T.Box3();
+   for(const o of group.children)if(o.name!=='Print base'){o.geometry.computeBoundingBox();box.union(o.geometry.boundingBox);}
+   if(Number.isFinite(box.min.y))for(const o of group.children)if(o.name!=='Print base')o.geometry.translate(0,bottom-box.min.y,0);
+  }
+  const data=await encodeGLB(group);
+  download(data,(currentProjectName||'poser-'+kind)+'.glb','model/gltf-binary');msg('GLB exported');
+ }catch(e){msg('GLB export failed: '+e.message);console.error(e);}
+ finally{if(group)disposeGLBSnapshot(group);busy=false;$('export').disabled=$('export-glb').disabled=false;}
 }
 document.querySelectorAll('[data-model]').forEach(b=>b.onclick=()=>changeModel(b.dataset.model).catch(()=>{}));
 document.querySelectorAll('[data-pose]').forEach(b=>b.onclick=()=>preset(b.dataset.pose));
@@ -1840,7 +1877,7 @@ $('frame').onclick=frame;$('preview-detail').onclick=()=>previewDetail();$('qual
 for(const id of ['height','diameter','thickness','base'])$(id).onchange=align;
 $('replace-head').onclick=()=>$('head-file').click();
 $('import-glb').onclick=()=>$('glb-file').click();$('import-stl').onclick=()=>{if(joints.some(j=>j.id===$('anchor').value))$('stl-file').click();else msg('Choose a joint first');};
-$('load').onclick=openProjectDialog;$('save').onclick=saveProject;$('export').onclick=exportModel;
+$('load').onclick=openProjectDialog;$('save').onclick=saveProject;$('export').onclick=exportModel;$('export-glb').onclick=exportGLB;
 function fileInput(id,fn){$(id).onchange=async e=>{const f=e.target.files[0];e.target.value='';if(f)try{await fn(f);}catch(err){msg(err.message);console.error(err);}};}
 fileInput('glb-file',async f=>changeModel('glb',await f.arrayBuffer()));
 // Bake rigid equipment formats to the existing STL representation. This
@@ -1878,4 +1915,5 @@ fileInput('stl-file',f=>importRigid(f));
 fileInput('head-file',f=>importRigid(f,'Head'));
 fileInput('project-file',loadProject);
 changeModel('makehuman').then(()=>refreshLibrary()).catch(()=>{});
+
 

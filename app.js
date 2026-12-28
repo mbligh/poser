@@ -1,3 +1,5 @@
+import { clippedTrousers, fitTrousers } from './garment-extract.js';
+import { applyGarmentMask, restoreGarmentMask } from './garment-mask.js';
 import { detectRigAdapter, adaptedRotation } from './rig-adapter.js';
 import { createShoulderAssist, createShoulderSurface } from './shoulder-assist.js';
 import { loadSkins, addSkinUV, smoothSkinNormals, skinMaterial, eyeMaterial, releaseSkin } from './appearance.js';
@@ -60,13 +62,13 @@ const msg=x=>$('status').textContent=x;
 function disposable(o){o.traverse(n=>{if(n.isMesh)n.geometry.dispose()});}
 function bound(){
  root.updateMatrixWorld(true);
- if(!bodyRig?.headMask)return new T.Box3().setFromObject(root,true);
+ if(!bodyRig?.headMask&&!bodyRig?.garmentMask)return new T.Box3().setFromObject(root,true);
  // The masked skin retains its original vertex IDs for morphing and UVs.
- // Exclude unused head vertices from bounds (and therefore framing).
+ // Exclude unused masked vertices from bounds (and therefore framing).
  const box=new T.Box3(),point=new T.Vector3();
  root.traverse(o=>{
   if(!o.isMesh)return;
-  const ids=o===bodyRig.mesh?bodyRig.headMask.used:null;
+  const ids=o===bodyRig.mesh?(bodyRig.garmentMask||bodyRig.headMask).used:null;
   if(ids){for(const i of ids)box.expandByPoint(o.getVertexPosition(i,point).applyMatrix4(o.matrixWorld));}
   else for(let i=0;i<o.geometry.attributes.position.count;i++)box.expandByPoint(o.getVertexPosition(i,point).applyMatrix4(o.matrixWorld));
  });
@@ -284,7 +286,7 @@ async function loadShapeRig(scene){
  detailPack ||= await loadDetails(count,bones.length);
  const base=Float32Array.from(keys,x=>x/100000),skinIndex=[];
  indices.forEach((id,i)=>skinIndex[id]=i);
- const rig={mesh,skinSupported,appearance:{skin:'',clay:false,eye:'#796047',hair:'#594536'},details:detailPack,detailValues:{},base,points:base.slice(),skinIndex,nearest,tights,original,indices,pivots,deltas,count,baseHeight,heightRatio:1,values:[...bodyPresets.Human]};
+ const rig={mesh,skinSupported,appearance:{skin:'',clay:false,eye:'#796047',hair:'#594536'},details:detailPack,detailValues:{},base,points:base.slice(),skinIndex,nearest,tights,original,indices,restIndex:mesh.geometry.index,pivots,deltas,count,baseHeight,heightRatio:1,values:[...bodyPresets.Human]};
  restFrames(rig);rig.neutralHeadFrame=rig.frames.get('head').clone();return rig;
 }
 
@@ -845,6 +847,20 @@ const validDimensions=value=>Array.isArray(value)&&value.length===3&&value.every
 // triangles above the upper neck, not just vertices weighted to the head:
 // that also removes the eyes, teeth and other separately weighted surfaces.
 // Use original positions so shaping and posing never change the cut topology.
+function refreshBodyMasks(){
+ const rig=bodyRig;if(!rig)return;
+ shoulderSurface?.restore(rig.mesh);
+ restoreGarmentMask(rig);
+ updateHeadMask();
+ const masked=accessories.filter(a=>a.source?.bodyMask&&a.source.hideBody!==false);
+ if(!masked.length)return;
+ try{applyGarmentMask(rig,masked.map(a=>a.source.bodyMask));}
+ catch(err){
+  // A bad crop must not leave the user with missing or uncapped anatomy.
+  for(const a of masked)a.source={...a.source,hideBody:false};
+  msg('Body masking disabled: '+err.message);console.warn(err);
+ }
+}
 function updateHeadMask(){
  const rig=bodyRig;if(!rig)return;
  shoulderSurface?.restore(rig.mesh);
@@ -1037,7 +1053,7 @@ function addAccessory(data,name,j,transform=null,replacement=null){
   previous.mesh.removeFromParent();previous.mesh.geometry.dispose();if(previous.mesh.userData.equipmentColor)previous.mesh.material.dispose();
   accessories=accessories.filter(item=>item!==previous);
  }
- accessories.push(a);activeAccessory=a;updateHeadMask();if(replacement&&!transform)fitReplacementHead(a);initAccessoryRotation(a);updateAccessory(a);renderAccessories();renderAccessory();align();
+ accessories.push(a);activeAccessory=a;refreshBodyMasks();if(replacement&&!transform)fitReplacementHead(a);initAccessoryRotation(a);updateAccessory(a);renderAccessories();renderAccessory();align();
 }
 function largeOrOne(x){return x||1;}
 // Quaternions store the accumulated rigid item orientation. Keep an Euler
@@ -1338,7 +1354,7 @@ function addClothing({name,slot:location,source,clearance=.012,thickness,folds,l
  slot=location;activeAccessory={name,slot,source,clearance,thickness,mesh,libraryName,libraryFolder};
  if(spec?.hair){bodyRig.appearance.hair="#"+mesh.material.color.getHexString();$("hair-color").value=bodyRig.appearance.hair;}
  if(hasFolds(source.cut))activeAccessory.folds=foldSettings(folds);
- accessories.push(activeAccessory);renderAccessories();renderAccessory();align();
+ accessories.push(activeAccessory);refreshBodyMasks();renderAccessories();renderAccessory();align();
 }
 $('clothes-file').onchange=async e=>{
  const files=[...e.target.files],rig=bodyRig,location=slot;
@@ -1355,6 +1371,31 @@ $('clothes-file').onchange=async e=>{
  }catch(err){msg(err.message);}
 };
 $('import-clothes').onclick=()=>$('clothes-file').click();
+// Source is parsed as a temporary independent scene; current body, pose and
+// other equipment stay in place, and only the resulting mapping is saved.
+$('extract-trousers').onclick=()=>$('trousers-file').click();
+$('trousers-file').onchange=async e=>{
+ const file=e.target.files[0],rig=bodyRig,button=$('extract-trousers');
+ e.target.value='';if(!file||!rig)return;
+ button.disabled=true;msg('Extracting sculpted trousers…');
+ let imported;
+ try{
+  const waist=$('trousers-waist').valueAsNumber,hem=$('trousers-hem').valueAsNumber;
+  imported=(await gltfLoader().parseAsync(await file.arrayBuffer(),'')).scene;
+  if(rig!==bodyRig)return;
+  const extracted=clippedTrousers(imported,{waist,hem}),source=fitTrousers(extracted,rig);
+  const name=file.name.replace(/\.glb$/i,'').replace(/[^a-zA-Z0-9 _-]+/g,'_').replace(/^[ _-]+/,'').trim().slice(0,105)||'Imported';
+  addClothing({name:name+' trousers',slot:'Legs',source,clearance:.004,thickness:.018});
+  msg('Extracted '+extracted.triangles.length+' outer triangles'+(activeAccessory.source.hideBody?' · body masked':' · body mask disabled'));
+ }catch(err){msg(err.message);console.error(err);}
+ finally{
+  if(imported){const materials=new Set(),textures=new Set();imported.traverse(o=>{
+   if(o.isMesh){o.geometry.dispose();for(const m of Array.isArray(o.material)?o.material:[o.material])materials.add(m);}
+  });for(const m of materials){for(const k of Object.keys(m))if(m[k]?.isTexture)textures.add(m[k]);m.dispose();}for(const t of textures)t.dispose();}
+  button.disabled=false;
+ }
+};
+
 const fittedAssetCache=new Map();
 $('equip-catalog').onclick=async()=>{
  const id=$('catalog-items').value,spec=catalog[id],location=slot,rig=bodyRig;
@@ -1397,7 +1438,7 @@ function renderAccessory(){
  if(a.replacement){
   const hint=document.createElement('p');hint.className='muted';hint.textContent='Original head hidden. Neck extension tapers into the imported head (90 model mm by default, 0 = flat cut). Adjust the replacement to overlap it. Remove this item to restore the original head.';box.append(hint);
   slider(box,'Neck extension (model mm)',a.neckExtension,0,150,5,value=>{
-   a.neckExtension=value;updateHeadMask();align();
+   a.neckExtension=value;refreshBodyMasks();align();
    reportNeckPreview('');if(previewPending)msg('Neck extension changed · preview again after the current operation');
   });
   const {el}=slider(box,'Neck blend (mm)',a.neckBlend,0,4,.05,value=>{
@@ -1418,6 +1459,12 @@ function renderAccessory(){
  colorInput.onchange=()=>{setEquipmentColor(a,parseInt(colorInput.value.slice(1),16));if(bodyRig&&catalog[a.source?.asset]?.hair){bodyRig.appearance.hair=colorInput.value;$('hair-color').value=colorInput.value;}align();};
  colorLabel.append(colorInput);box.append(colorLabel);
  if(a.source){
+  if(a.source.bodyMask){
+   const label=document.createElement('label'),toggle=document.createElement('input');
+   label.className='toggle';toggle.type='checkbox';toggle.checked=a.source.hideBody!==false;
+   label.append(toggle,' Hide body under garment');box.append(label);
+   toggle.onchange=()=>{a.source={...a.source,hideBody:toggle.checked};refreshBodyMasks();align();toggle.checked=a.source.hideBody!==false;};
+  }
   slider(box,'Clearance (model mm)',a.clearance*1000,0,60,1,val=>{a.clearance=val/1000;shoulderSurface?.restore(a.mesh);a.mesh.userData.fit(a.clearance,a.thickness);align();});
   slider(box,'Thickness (model mm)',a.thickness*1000,2,60,1,val=>{a.thickness=val/1000;shoulderSurface?.restore(a.mesh);a.mesh.userData.fit(a.clearance,a.thickness);align();});
   if(a.folds){
@@ -1453,7 +1500,7 @@ function renderAccessory(){
   move.onclick=()=>mirrorActiveEquipment(a,false);copy.onclick=()=>mirrorActiveEquipment(a,true);box.append(move,copy);
  }
  const save=document.createElement('button');save.className='wide';save.textContent='Save to equipment library';save.onclick=()=>openEquipmentSave(a);box.append(save);
- const remove=document.createElement('button');remove.className='wide danger';remove.textContent='Remove item';remove.onclick=()=>{a.mesh.removeFromParent();a.mesh.geometry.dispose();accessories=accessories.filter(x=>x!==a);if(a.mesh.userData.equipmentColor)a.mesh.material.dispose();activeAccessory=null;updateHeadMask();align();renderAccessories();renderAccessory();};box.append(remove);
+ const remove=document.createElement('button');remove.className='wide danger';remove.textContent='Remove item';remove.onclick=()=>{a.mesh.removeFromParent();a.mesh.geometry.dispose();accessories=accessories.filter(x=>x!==a);if(a.mesh.userData.equipmentColor)a.mesh.material.dispose();activeAccessory=null;refreshBodyMasks();align();renderAccessories();renderAccessory();};box.append(remove);
 }
 // Server-persistent, portable equipment records. The user's current pose is
 // never baked into the rigid mesh: keep the attachment transform in bone space.

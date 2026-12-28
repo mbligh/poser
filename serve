@@ -35,7 +35,7 @@ RECORDS = {"equipment": {}, "projects": {}}
 PUBLIC_FILES = frozenset({
     "/index.html", "/style.css", "/favicon.ico", "/app.js",
     "/appearance.js", "/clothing.js", "/detail-shapes.js", "/equipment.js",
-    "/surface-detail.js", "/shoulder-assist.js", "/glb-export.js", "/rig-adapter.js",
+    "/surface-detail.js", "/shoulder-assist.js", "/glb-export.js", "/rig-adapter.js", "/garment-extract.js", "/garment-mask.js",
 })
 
 

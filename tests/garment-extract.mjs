@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import * as T from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
+import {clippedTrousers,fitTrousers} from '../garment-extract.js';
+import {garment} from '../clothing.js';
+import {applyGarmentMask,restoreGarmentMask} from '../garment-mask.js';
+import {addSkinUV,smoothSkinNormals} from '../appearance.js';
+import {smoothBody,detailedGarment} from '../surface-detail.js';
+globalThis.ProgressEvent=class {};
+globalThis.self=globalThis;
+globalThis.Image=class {height=1;set src(v){queueMicrotask(()=>this.onload());}};
+globalThis.createImageBitmap=async()=>({width:1,height:1,close(){}});
+async function load(path){
+ const data=fs.readFileSync(path);
+ return (await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength),'')).scene;
+}
+assert.throws(()=>clippedTrousers(new T.Group()),/Biped/);
+const target=await load('vendor/bundled/MakeHuman.glb');target.updateMatrixWorld(true);
+let mesh;target.traverse(o=>{if(o.isSkinnedMesh)mesh=o;});
+const pack=fs.readFileSync('vendor/bundled/shapes-v2.bin'),offset=pack.readUInt32LE(0);
+const {count,skin,nearest,tights}=JSON.parse(pack.subarray(4,4+offset));
+const keys=new Int32Array(pack.buffer,pack.byteOffset+4+offset,count*3),lookup=new Map();
+for(const i of skin)lookup.set(keys.subarray(i*3,i*3+3).join(','),i);
+const base=Float32Array.from(keys,x=>x/100000),skinIndex=[];let indices=[];
+let pos=mesh.geometry.attributes.position;
+for(let i=0;i<pos.count;i++){
+ const id=lookup.get(new T.Vector3().fromBufferAttribute(pos,i).toArray().map(x=>Math.round(x*100000)).join(','));
+ assert.notEqual(id,undefined);skinIndex[id]=i;indices.push(id);
+}
+// Exercise the actual browser UV-split mesh, including material groups.
+const realFetch=globalThis.fetch;
+globalThis.fetch=async url=>url==='./vendor/bundled/skins/hm08-uv.json.gz'?new Response(fs.readFileSync('vendor/bundled/skins/hm08-uv.json.gz')):realFetch(url);
+indices=await addSkinUV(mesh,indices);globalThis.fetch=realFetch;pos=mesh.geometry.attributes.position;
+indices.forEach((id,i)=>skinIndex[id]=i);
+const rig={mesh,base,points:base.slice(),skinIndex,nearest,tights,count,indices,original:pos.array.slice(),restIndex:mesh.geometry.index,pivots:mesh.skeleton.bones.map(bone=>({bone,world:bone.getWorldPosition(new T.Vector3())}))};
+const bodyIndex=mesh.geometry.index,bodyGroups=mesh.geometry.groups.map(group=>({...group}));
+function counts(index){
+ const edges=new Map();
+ for(let i=0;i<index.count;i+=3)for(let j=0;j<3;j++){
+  const a=indices[index.getX(i+j)],b=indices[index.getX(i+(j+1)%3)],k=[a,b].sort((a,b)=>a-b).join(':');
+  edges.set(k,(edges.get(k)||0)+1);
+ }
+ return [...edges.values()].filter(n=>n!==2).length;
+}
+const baseline=counts(bodyIndex);
+const dropped=applyGarmentMask(rig,[{minY:-.67,maxY:.09}]);assert(dropped>0);
+assert(mesh.geometry.index.count<bodyIndex.count);
+assert(counts(mesh.geometry.index)<=baseline,'body masking must not add boundary/nonmanifold edges');
+restoreGarmentMask(rig);assert.equal(mesh.geometry.index,bodyIndex);assert.deepEqual(mesh.geometry.groups,bodyGroups);
+console.log('Body mask removed',dropped,'triangles and restored original topology');
+// Rebuild a head replacement and trouser mask in both orders without
+// altering the head extension or losing the original body topology.
+const app=fs.readFileSync('app.js','utf8'),accessories=[];
+const refresh=new Function('T','bodyRig','accessories','smoothSkinNormals','applyGarmentMask','restoreGarmentMask',`
+ const shoulderSurface=null,msg=message=>{throw Error(message);};
+ ${app.slice(app.indexOf('function refreshBodyMasks(){'),app.indexOf('function headFitCorrection('))}
+ return refreshBodyMasks;
+`)(T,rig,accessories,smoothSkinNormals,applyGarmentMask,restoreGarmentMask);
+const maskItem={source:{bodyMask:{minY:-.67,maxY:.09}}},headItem={replacement:'Head',neckExtension:90};
+accessories.push(maskItem);refresh();assert(rig.garmentMask);
+accessories.push(headItem);refresh();assert(rig.headMask&&rig.garmentMask);
+const headIndex=rig.garmentMask.index,headCount=mesh.geometry.attributes.position.count;
+accessories.shift();refresh();assert.equal(rig.garmentMask,null);assert.equal(mesh.geometry.index,headIndex);
+assert.equal(mesh.geometry.attributes.position.count,headCount);
+accessories.push(maskItem);refresh();assert(rig.garmentMask);
+accessories.shift();refresh();assert.equal(rig.headMask,null);assert(rig.garmentMask);
+accessories.pop();refresh();assert.equal(mesh.geometry.index,bodyIndex);
+pos=mesh.geometry.attributes.position;
+assert.equal(pos.count,rig.original.length/3);
+console.log('Head and garment masks compose and restore independently');
+
+if(!process.argv[2]){console.log('Unknown rig rejected. Pass a Biped GLB to test actual extraction.');process.exit(0);}
+const source=await load(process.argv[2]),extracted=clippedTrousers(source);
+const {vertices,triangles}=extracted;
+assert(vertices.length>100&&triangles.length>100);
+assert(vertices.every(p=>p.y>=extracted.bottom-1e-6&&p.y<=extracted.top+1e-6));
+const fitted=fitTrousers(extracted,rig),copy=JSON.parse(JSON.stringify(fitted));
+const clothes=garment(rig,copy);clothes.userData.fit(.004,.018);
+const g=clothes.geometry,geometry=g.attributes.position,outer=clothes.userData.detailSurface.n;
+assert.equal(outer,vertices.length);assert(geometry.count===2*outer);
+assert(geometry.array.every(Number.isFinite));
+const edgeCounts=new Map();
+for(let i=0;i<g.index.count;i+=3)for(let j=0;j<3;j++){
+ const a=g.index.getX(i+j),b=g.index.getX(i+(j+1)%3),k=[a,b].sort((a,b)=>a-b).join(':');
+ edgeCounts.set(k,(edgeCounts.get(k)||0)+1);
+}
+console.log('geometry',vertices.length,triangles.length,'lined',g.index.count/3,'nonmanifold edges',[...edgeCounts.values()].filter(n=>n!==2).length,'bounds',g.boundingBox.min.toArray(),g.boundingBox.max.toArray());
+assert([...edgeCounts.values()].every(n=>n===2),'lining should be manifold by edge incidence');
+const actualDropped=applyGarmentMask(rig,[fitted.bodyMask]);assert(actualDropped>0);
+const masked=Array.from(mesh.geometry.index.array);
+assert(counts(mesh.geometry.index)<=baseline);
+const smooth=smoothBody(mesh,rig.original,1,true);assert(smooth.index===null&&smooth.attributes.position.count>0);smooth.dispose();
+restoreGarmentMask(rig);assert.equal(mesh.geometry.index,bodyIndex);
+const detail=detailedGarment(clothes,geometry.array,1,undefined,undefined,{},1);
+assert(detail.attributes.position.array.every(Number.isFinite));detail.dispose();
+const initial=geometry.array.slice();
+rig.points=Float32Array.from(base,(x,i)=>i%3===0?x*1.15:x);
+clothes.userData.fit(.004,.018);assert.notDeepEqual(geometry.array,initial);
+rig.points=base.slice();clothes.userData.fit(.004,.018);
+assert.deepEqual(geometry.array,initial);
+mesh.add(clothes);target.updateMatrixWorld(true);
+const bone=mesh.skeleton.bones.find(b=>(b.userData.name||b.name)==='upperleg01.L');
+bone.rotateZ(.4);target.updateMatrixWorld(true);
+assert(Array.from({length:outer},(_,i)=>clothes.getVertexPosition(i,new T.Vector3())).some((p,i)=>p.distanceTo(new T.Vector3().fromArray(initial,i*3))>.03));
+if(process.env.DUMP_GARMENT){
+ fs.writeFileSync(process.env.DUMP_GARMENT,JSON.stringify({body:{p:Array.from(pos.array),index:Array.from(rig.restIndex.array),masked},clothes:{p:Array.from(initial),index:Array.from(g.index.array)},mask:fitted.bodyMask}));
+}
+console.log('Actual Biped garment: clipping, welded surface, portable mapping, liner, body morph and skeletal deformation passed');

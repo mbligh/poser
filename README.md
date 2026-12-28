@@ -126,3 +126,8 @@ Run `./tests/service` as a non-root user to test the service lifecycle without m
 Run `node tests/meshopt.cjs [optional-rigged-compressed.glb]` with the app running to test a generated Meshopt-compressed rig, project reload, STL export and GLB equipment/head imports. Pass a local GLB path to repeat the checks on an external model.
 
 Run `node tests/glb-relief-math.mjs` after linking local Three.js under node_modules to check wave reconstruction, tangent handedness, physical scale and conforming UV seam refinement. Run `node tests/glb-relief.cjs [optional-textured-rigged.glb]` with the app running to check material retention, clay mode, actual displacement, preview/STL agreement and project roundtrip.
+
+
+### Extract a uniform garment from a clothed GLB (experimental)
+
+Select MakeHuman, expand **Extract sculpted clothing**, and click **+ Extract trousers from GLB**. Choose a neutral standing Biped GLB such as the Sports Female model. Start with Waist 97 and Hem −4 (percentages along the source ankle-to-hip span). Adjust these cuts and retry if the extraction includes the shirt or shoes. The new fitted item appears in Legs; its colour, clearance and thickness are editable, and **Hide body under garment** toggles the reversible capped body mask. Use **Save to equipment library** to reuse it on any MakeHuman figure. Draft preserves the fitted geometry; Smooth/Fine subdivide it. This extracts physical sculpting only, not colour or normal-map detail, and keeps the largest connected surface. Extreme body shapes and poses may require clearance/repair. Restart the Python server after updating to load the added modules.

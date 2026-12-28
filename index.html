@@ -82,6 +82,14 @@
 <div id="cuts"></div>
 <button id="import-clothes" class="wide">+ Fitted clothing</button>
 <p class="muted">Select a matching .mhclo and .obj together. Clothing follows the whole body.</p>
+<details id="extract-clothing">
+<summary>Extract sculpted clothing</summary>
+<label>Waist cut (% ankle to hip) <input type="number" id="trousers-waist" min="75" max="120" step="1" value="97"></label>
+<label>Hem cut (% ankle to hip) <input type="number" id="trousers-hem" min="-10" max="30" step="1" value="-4"></label>
+<button id="extract-trousers" class="wide">+ Extract trousers from GLB</button>
+<input hidden type="file" id="trousers-file" accept=".glb">
+<p class="muted">Experimental: select a neutral standing Biped model. 0 = ankle, 100 = hip. Remove and retry with different cuts if needed.</p>
+</details>
 </div>
 <p class="muted" id="clothing-hint">Choose MakeHuman for fitted clothing.</p>
 <input hidden type="file" id="clothes-file" multiple accept=".mhclo,.obj">
@@ -128,7 +136,7 @@
 <div class="library-actions"><button id="cancel-project-open" type="button">Cancel</button></div>
 </dialog>
 <script type="module">
-import('./app.js?v=20261228-startup').catch(error=>{
+import('./app.js?v=20261228-trouser-extract').catch(error=>{
   document.getElementById('status').textContent='Studio failed to load: '+error.message+'. Check the browser console; restart the Poser server after updating.';
   console.error('Poser startup failed:',error);
 });

@@ -30,6 +30,14 @@ PROJECT_KINDS = {"male", "female", "child", "cesium", "makehuman", "glb"}
 MAX_PROJECT_BYTES = 256 * 1024 * 1024
 RECORDS = {"equipment": {}, "projects": {}}
 
+# Keep the public allowlist and cache policy in one place. Do not expose
+# arbitrary checkout files just to serve newly added frontend modules.
+PUBLIC_FILES = frozenset({
+    "/index.html", "/style.css", "/favicon.ico", "/app.js",
+    "/appearance.js", "/clothing.js", "/detail-shapes.js", "/equipment.js",
+    "/surface-detail.js", "/shoulder-assist.js", "/glb-export.js", "/rig-adapter.js",
+})
+
 
 def validate_equipment(payload):
     def vector(value, length):
@@ -252,15 +260,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         parts = pathlib.PurePosixPath(rel).parts
         if ".." in parts or any(p.startswith(".") for p in parts):
             return str(ROOT / "__not_found__")
-        if rel not in ("/index.html", "/style.css", "/app.js", "/appearance.js", "/clothing.js", "/detail-shapes.js", "/equipment.js", "/favicon.ico", "/surface-detail.js", "/shoulder-assist.js") and not rel.startswith("/vendor/"):
+        if rel not in PUBLIC_FILES and not rel.startswith("/vendor/"):
             return str(ROOT / "__not_found__")
         return super().translate_path(rel)
 
     def end_headers(self):
         # Small application files must be fetched fresh after a git pull.
         # Bundled character assets are larger; allow conditional revalidation.
-        path = urllib.parse.urlsplit(self.path).path
-        if path in ("/", "/index.html", "/style.css", "/app.js", "/appearance.js", "/clothing.js", "/detail-shapes.js", "/equipment.js", "/favicon.ico", "/surface-detail.js", "/shoulder-assist.js"):
+        path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+        if path in PUBLIC_FILES or path == "/":
             self.send_header("Cache-Control", "no-store")
         elif path.startswith(("/api/equipment", "/api/projects")):
             self.send_header("Cache-Control", "no-store")

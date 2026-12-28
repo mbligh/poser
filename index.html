@@ -44,7 +44,7 @@
 <h2>Pose <span id="joint-name"></span></h2>
 <label>Drag axis <select id="drag-axis" title="A for automatic, X/Y/Z for local axis. In automatic mode, right-drag locks X and middle-drag locks Y."><option value="auto">Automatic (A)</option><option value="x">X axis</option><option value="y">Y axis</option><option value="z">Z axis</option></select></label>
 <label class="toggle"><input type="checkbox" id="ik"> Inverse kinematics (Automatic only)</label>
-<div id="shoulder-assist-label" hidden><label class="toggle" title="Gradually raise the clavicle and shoulder girdle when the upper arm is lifted."><input type="checkbox" id="shoulder-assist" checked> Automatic shoulder movement</label></div>
+<div id="shoulder-assist-label" hidden><label class="toggle" title="Raise the shoulder girdle and correct the upper shoulder contour as the arm is lifted."><input type="checkbox" id="shoulder-assist" checked> Automatic shoulder movement</label></div>
 <p id="axis-hint" class="muted"></p>
 <div id="sliders"></div>
 <button id="reset-joint" class="wide">Reset part</button>
@@ -118,6 +118,6 @@
 <div class="library-actions"><button id="import-project" type="button">Open JSON file</button><button id="delete-project" type="button">Delete</button><button id="open-saved-project" class="primary" type="button">Open</button></div>
 <div class="library-actions"><button id="cancel-project-open" type="button">Cancel</button></div>
 </dialog>
-<script type="module" src="app.js?v=20261227-shoulder-assist"></script>
+<script type="module" src="app.js?v=20261227-shoulder-surface"></script>
 </body></html>
 

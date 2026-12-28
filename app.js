@@ -1,4 +1,4 @@
-import { createShoulderAssist } from './shoulder-assist.js';
+import { createShoulderAssist, createShoulderSurface } from './shoulder-assist.js';
 import { loadSkins, addSkinUV, smoothSkinNormals, skinMaterial, eyeMaterial, releaseSkin } from './appearance.js';
 import { catalog, itemsFor, restFrames, buildItem, oppositeBone, mirrorFrame, reflectGeometry, mirrorAttachment, mirrorGrip } from './equipment.js?v=20261226-mirror';
 import { loadDetails, detailOffsets } from './detail-shapes.js';
@@ -49,7 +49,7 @@ const cesiumNames={Skeleton_torso_joint_1:'Hips',Skeleton_torso_joint_2:'Spine',
  Skeleton_arm_joint_R:'Right shoulder',Skeleton_arm_joint_R__2_:'Right elbow',Skeleton_arm_joint_R__3_:'Right wrist',Skeleton_arm_joint_L__4_:'Left shoulder',Skeleton_arm_joint_L__3_:'Left elbow',Skeleton_arm_joint_L__2_:'Left wrist',
  leg_joint_R_1:'Right hip',leg_joint_R_2:'Right knee',leg_joint_R_3:'Right ankle',leg_joint_R_5:'Right foot',leg_joint_L_1:'Left hip',leg_joint_L_2:'Left knee',leg_joint_L_3:'Left ankle',leg_joint_L_5:'Left foot'};
 let drag=null,detailPreview=null,previewRevision=0,previewPending=false;
-let shoulderAssist=null;
+let shoulderAssist=null,shoulderSurface=null;
 let model,kind='makehuman',joints=[],selected=null,accessories=[],activeAccessory=null,glbData=null,busy=false,loading=false;
 const rad=T.MathUtils.degToRad, v=new T.Vector3();
 const msg=x=>$('status').textContent=x;
@@ -70,8 +70,15 @@ function bound(){
 }
 function num(id){const e=$(id);return Math.max(Number(e.min),Math.min(Number(e.max),Number(e.value)||Number(e.min)));}
 function printSettings(){return {height:num('height'),diameter:num('diameter'),thickness:num('thickness'),base:$('base').checked,repair:$('repair').checked,voxel:num('voxel'),quality:Number($('quality').value)};}
+function shoulderMeshes(){return bodyRig?[bodyRig.mesh,...accessories.filter(a=>a.source).map(a=>a.mesh)]:[];}
+function refreshShoulderSurface(){
+ if(!shoulderSurface)return;
+ root.updateMatrixWorld(true);
+ shoulderSurface.update(shoulderMeshes(),$('shoulder-assist').checked);
+}
 function align(){
  if(!model)return;
+ refreshShoulderSurface();
  clearDetailPreview();
  const s=printSettings(),k=1.7/s.height;
  if(bodyRig)$('standing-height').textContent='Standing height without base: '+(s.height*bodyRig.heightRatio).toFixed(1)+' mm';
@@ -185,6 +192,7 @@ function setupJoints(){
  for(const j of joints)if(j.mannequin)j.initialRotation=snapshot(j);
  if(kind==='makehuman')joints.sort((a,b)=>Object.values(humanNames).indexOf(a.label)-Object.values(humanNames).indexOf(b.label));
  shoulderAssist=bodyRig?createShoulderAssist(bodyRig,joints):null;
+ shoulderSurface=bodyRig?createShoulderSurface(bodyRig,smoothSkinNormals):null;
  $('shoulder-assist-label').hidden=!shoulderAssist;
  $('shoulder-assist').checked=true;
  root.updateMatrixWorld(true);
@@ -251,6 +259,7 @@ async function loadShapeRig(scene){
 }
 
 function shapeBody(values){
+ for(const mesh of shoulderMeshes())shoulderSurface?.restore(mesh);
  const {mesh,original,indices,pivots,deltas,count}=bodyRig;
  bodyRig.values=values.slice();
  const [gender,build,muscle,stature,age,hero,ears]=values.map(x=>x/100);
@@ -677,7 +686,7 @@ function solveDrag(){
   if(error<2)break;
  }
  d.stalled=initialError-error<.001||error<2;
- root.updateMatrixWorld(true);for(const j of d.chain)syncJoint(j);updateHandles();refreshSliders();
+ root.updateMatrixWorld(true);refreshShoulderSurface();for(const j of d.chain)syncJoint(j);updateHandles();refreshSliders();
 }
 // Explicit axes act on the chosen part only. Use the projected tangent of its
 // grabbed point for directional dragging. If a rotation is almost edge-on, a
@@ -699,7 +708,7 @@ function rotatePart(d,delta){
   const amount=length>.2?delta.dot(tangent)/Math.max(length*length,.3):fallback;
   setDragAngle(j,i,old+amount);
  }
- root.updateMatrixWorld(true);syncJoint(j);updateHandles();refreshSliders();
+ root.updateMatrixWorld(true);refreshShoulderSurface();syncJoint(j);updateHandles();refreshSliders();
 }
 function configureDrag(d,axis){
  if(!dragAxes(d.joint,axis).length)return false;
@@ -760,6 +769,7 @@ const validDimensions=value=>Array.isArray(value)&&value.length===3&&value.every
 // Use original positions so shaping and posing never change the cut topology.
 function updateHeadMask(){
  const rig=bodyRig;if(!rig)return;
+ shoulderSurface?.restore(rig.mesh);
  const g=rig.mesh.geometry,head=accessories.find(a=>a.replacement==='Head');
  const length=head?(Number.isFinite(head.neckExtension)?head.neckExtension:90):0;
  if(!head&&!rig.headMask)return;
@@ -1329,8 +1339,8 @@ function renderAccessory(){
  colorInput.onchange=()=>{setEquipmentColor(a,parseInt(colorInput.value.slice(1),16));if(bodyRig&&catalog[a.source?.asset]?.hair){bodyRig.appearance.hair=colorInput.value;$('hair-color').value=colorInput.value;}align();};
  colorLabel.append(colorInput);box.append(colorLabel);
  if(a.source){
-  slider(box,'Clearance (model mm)',a.clearance*1000,0,60,1,val=>{a.clearance=val/1000;a.mesh.userData.fit(a.clearance,a.thickness);align();});
-  slider(box,'Thickness (model mm)',a.thickness*1000,2,60,1,val=>{a.thickness=val/1000;a.mesh.userData.fit(a.clearance,a.thickness);align();});
+  slider(box,'Clearance (model mm)',a.clearance*1000,0,60,1,val=>{a.clearance=val/1000;shoulderSurface?.restore(a.mesh);a.mesh.userData.fit(a.clearance,a.thickness);align();});
+  slider(box,'Thickness (model mm)',a.thickness*1000,2,60,1,val=>{a.thickness=val/1000;shoulderSurface?.restore(a.mesh);a.mesh.userData.fit(a.clearance,a.thickness);align();});
   if(a.folds){
    const controls=document.createElement('details');controls.open=true;
    const title=document.createElement('summary');title.textContent='Fabric detail';controls.append(title);box.append(controls);
@@ -1673,7 +1683,7 @@ function bakePose(level,preview=false){
    const count=o.geometry.attributes.position.count,points=new Float32Array(count*3);
    for(let i=0;i<count;i++){o.getVertexPosition(i,v);v.applyMatrix4(o.matrixWorld).toArray(points,i*3);}
    const a=accessories.find(a=>a.mesh===o&&a.source);let g;
-   if(level&&o===bodyRig?.mesh)g=smoothBody(o,points,level,preview&&Array.isArray(o.material)&&!blendHead());
+   if(level&&o===bodyRig?.mesh)g=smoothBody(o,points,level,preview&&Array.isArray(o.material)&&!blendHead(),shoulderSurface?.reference(o));
    else if(level&&a&&o.userData.detailSurface)g=detailedGarment(o,points,level,a.source.cut,a.folds,pose,o.getWorldScale(new T.Vector3()).x);
    else{
     g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(points,3));

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as T from '../vendor/three/build/three.module.js';
-import {createShoulderAssist} from '../shoulder-assist.js';
+import {createShoulderAssist,createShoulderSurface} from '../shoulder-assist.js';
 
 const glb=fs.readFileSync(new URL('../vendor/bundled/MakeHuman.glb',import.meta.url));
 assert.equal(glb.readUInt32LE(0),0x46546c67);
@@ -81,7 +81,9 @@ function accessor(i){
  return new T.BufferAttribute(new C(glb.buffer,glb.byteOffset+offset,a.count*size).slice(),size,a.normalized);
 }
 const geo=new T.BufferGeometry(),pr=gltf.meshes[0].primitives[0];
+geo.setIndex(accessor(pr.indices));
 for(const [name,key] of [['position','POSITION'],['skinIndex','JOINTS_0'],['skinWeight','WEIGHTS_0']])geo.setAttribute(name,accessor(pr.attributes[key]));
+geo.computeVertexNormals();
 const skin=gltf.skins[0],inv=accessor(skin.inverseBindMatrices);
 const inverses=Array.from({length:inv.count},(_,i)=>new T.Matrix4().fromArray(inv.array,i*16));
 const mesh=new T.SkinnedMesh(geo);
@@ -106,3 +108,98 @@ for(let i=0;i<assisted.length;i++){
 assert(changedShoulder>100&&unchangedLegs>100);
 assist.applyAll(false);vertices().forEach((p,i)=>equalP(p,original[i]));
 console.log('Baked skin vertices: neutral/toggle reversible,',changedShoulder,'shoulder vertices adjusted,',unchangedLegs,'lower-body vertices unchanged.');
+
+// Reproduce the reported Wave preset with neutral (50%) and 100% masculine macro
+// target weights. Use the exact bundled skin topology and shape-pack pivots.
+const restPositions=geo.attributes.position.array.slice(),restNodeQuats=gltf.nodes.map(n=>new T.Quaternion().fromArray(n.rotation||[0,0,0,1]));
+const restNodePositions=nodes.map(n=>n.position.clone());
+const shape=fs.readFileSync(new URL('../vendor/bundled/shapes-v2.bin',import.meta.url));
+const header=shape.readUInt32LE(0),meta=JSON.parse(shape.subarray(4,4+header).toString());
+const keyStart=4+header,keyBytes=meta.count*12,len=(meta.count+meta.bones.length)*3;
+const keys=new Int32Array(shape.buffer,shape.byteOffset+keyStart,meta.count*3);
+const delta=new Int16Array(shape.buffer,shape.byteOffset+keyStart+keyBytes+meta.targets.indexOf('maleyoung')*len*2,len);
+const lookup=new Map(meta.skin.map(i=>[keys.subarray(i*3,i*3+3).join(','),i]));
+const key=i=>Array.from(restPositions.subarray(i*3,i*3+3),v=>Math.round(v*100000)).join(',');
+
+// Measure the actual upper silhouette from intersected triangle edges,
+// independent of the corrective module's internal sampling/algorithm.
+function silhouette(points,rest,pivot,x){
+ const width=Math.abs(pivot.x),posX=-x*width;let high=-Infinity;
+ const eligible=i=>-rest[3*i]/width>.18&&-rest[3*i]/width<1.7&&(rest[3*i+1]-pivot.y)/width>-.6&&(rest[3*i+1]-pivot.y)/width<.85;
+ const idx=geo.index.array;
+ for(let i=0;i<idx.length;i+=3){
+  const ids=[idx[i],idx[i+1],idx[i+2]];if(!ids.every(eligible))continue;
+  for(let j=0;j<3;j++){
+   const a=points[ids[j]],b=points[ids[(j+1)%3]],f=(posX-a.x)/(b.x-a.x);
+   if(f>=0&&f<=1)high=Math.max(high,T.MathUtils.lerp(a.y,b.y,f));
+  }
+ }
+ return high;
+}
+function dent(points,rest,pivot,medial,lateral){
+ return Math.max(...Array.from({length:35},(_,i)=>{
+  const x=.57+i*.40/34,t=(x-.48)/(1.12-.48);
+  return T.MathUtils.lerp(medial,lateral,t)-silhouette(points,rest,pivot,x);
+ }));
+}
+for(const masculine of [0,1]){
+ nodes.forEach((n,i)=>{n.position.copy(restNodePositions[i]);n.quaternion.copy(restNodeQuats[i]);});
+ joints.forEach(j=>j.values=[0,0,0]);root.updateMatrixWorld(true);
+ const shifts=new Map(nodes.map(b=>{
+  const i=meta.bones.indexOf(b.name);
+  return [b,i<0?new T.Vector3():new T.Vector3().fromArray(delta,(meta.count+i)*3).multiplyScalar(.00001*masculine)];
+ }));
+ // Capture all parent matrices before changing any pivot.
+ const parents=nodes.map(b=>b.parent?new T.Matrix3().setFromMatrix4(b.parent.matrixWorld.clone().invert()):new T.Matrix3());
+ nodes.forEach((b,i)=>{
+  const shift=shifts.get(b).clone();
+  if(shifts.has(b.parent))shift.sub(shifts.get(b.parent));
+  b.position.add(shift.applyMatrix3(parents[i]));
+ });
+ for(let i=0;i<geo.attributes.position.count;i++){
+  const id=lookup.get(key(i));assert.notEqual(id,undefined);
+  geo.attributes.position.setXYZ(i,...Array.from(restPositions.subarray(3*i,3*i+3),(v,k)=>v+masculine*delta[id*3+k]*.00001));
+ }
+ geo.computeVertexNormals();const rest=geo.attributes.position.array.slice();
+ root.updateMatrixWorld(true);mesh.skeleton.calculateInverses();
+ const shapeFrames=new Map(nodes.map(b=>[b.name,b.matrixWorld.clone()]));
+ const localRig={mesh,frames:shapeFrames},girdle=createShoulderAssist(localRig,joints),surface=createShoulderSurface(localRig);
+ const base=vertices();surface.update([mesh],true);vertices().forEach((p,i)=>equalP(p,base[i]));
+ find('upperarm01.R').values=[-5,65,-55];find('upperarm01.L').values=[-30,35,0];girdle.applyAll(true);
+ for(const [name,z] of [['lowerarm01.R',-25],['lowerarm01.L',40]])nodes.find(b=>b.name===name).quaternion.multiply(new T.Quaternion().setFromEuler(new T.Euler(0,0,T.MathUtils.degToRad(z))));
+ root.updateMatrixWorld(true);
+ const before=vertices(),pivot=new T.Vector3().setFromMatrixPosition(shapeFrames.get('upperarm01.R'));
+ const medial=silhouette(before,rest,pivot,.48),lateral=silhouette(before,rest,pivot,1.12);
+ const oldDent=dent(before,rest,pivot,medial,lateral);
+ surface.update([mesh],true);assert.deepEqual(surface.reference(mesh).array,rest);const after=vertices(),newDent=dent(after,rest,pivot,medial,lateral);
+ console.log('Wave masculine',(50+masculine*50)+'%: dent (model mm)',(oldDent*1000).toFixed(1),'→',(newDent*1000).toFixed(1));
+ assert(oldDent>.005&&newDent<oldDent*.6,'Actual Wave shoulder contour must improve by at least 40%');
+ for(let i=0;i<after.length;i++){
+  assert(after[i].toArray().every(Number.isFinite));
+  // The opposite shoulder, hands, head, and lower torso must not move.
+  if(rest[3*i]>=0||rest[3*i+1]<.35||rest[3*i+1]>.72||rest[3*i]<-.30)equalP(after[i],before[i]);
+ }
+ surface.update([mesh],true);vertices().forEach((p,i)=>equalP(p,after[i]));
+ // The same correction follows a transformed root, not global vertical.
+ root.position.set(.3,-.15,.42);root.rotation.set(.2,-.4,.3);root.scale.setScalar(1.3);root.updateMatrixWorld(true);
+ surface.update([mesh],true);vertices().forEach((p,i)=>equalP(p,after[i]));
+ root.position.set(0,0,0);root.rotation.set(0,0,0);root.scale.setScalar(1);root.updateMatrixWorld(true);
+ surface.update([mesh],false);vertices().forEach((p,i)=>equalP(p,before[i]));
+ assert.deepEqual(geo.attributes.position.array,rest);
+ // A fitted garment's two walls get the same correction, keeping thickness.
+ const src=geo.attributes,ids=Array.from({length:src.position.count},(_,i)=>i).filter(i=>rest[3*i]<-.08&&rest[3*i]>-.24&&rest[3*i+1]>pivot.y-.03&&rest[3*i+1]<pivot.y+.09);
+ const shellGeometry=new T.BufferGeometry(),count=ids.length;
+ for(const name of ['position','skinIndex','skinWeight','normal']){
+  const a=src[name],values=[];
+  for(let layer=0;layer<2;layer++)for(const i of ids)for(let k=0;k<a.itemSize;k++)values.push(a.getComponent(i,k)+(name==='position'&&k===2?layer*.003:0));
+  shellGeometry.setAttribute(name,new T.BufferAttribute(new a.array.constructor(values),a.itemSize));
+ }
+ shellGeometry.setIndex([0,count].flatMap(start=>Array.from({length:Math.floor(count/3)*3},(_,i)=>start+i)));
+ const garment=new T.SkinnedMesh(shellGeometry);garment.bind(mesh.skeleton,mesh.bindMatrix);garment.userData.detailSurface={n:count};root.add(garment);root.updateMatrixWorld(true);
+ const sampleGarment=()=>Array.from({length:2*count},(_,i)=>garment.getVertexPosition(i,new T.Vector3()));
+ const garmentBefore=sampleGarment();surface.update([mesh,garment],true);const garmentAfter=sampleGarment();
+ assert(garmentAfter.some((p,i)=>p.distanceTo(garmentBefore[i])>.001));
+ for(let i=0;i<count;i++)equalP(garmentAfter[i].clone().sub(garmentBefore[i]),garmentAfter[i+count].clone().sub(garmentBefore[i+count]));
+ surface.update([mesh,garment],false);sampleGarment().forEach((p,i)=>equalP(p,garmentBefore[i]));root.remove(garment);
+}
+console.log('Wave shoulder surface: masculine morph, localized geometry, reversible correction, garment shell thickness checks passed.');

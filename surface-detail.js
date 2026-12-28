@@ -65,9 +65,9 @@ function subdivide(layers,triangles,levels,cornerUV=null){
 
 // Weld duplicated UV/normal seam vertices using their rest coordinates,
 // not the posed surface (which can contain unrelated, touching body parts).
-export function smoothBody(mesh,posed,level,withUV=false){
+export function smoothBody(mesh,posed,level,withUV=false,reference=null){
  if(!level)return geometry(posed,mesh.geometry.index?.array||Array.from({length:posed.length/3},(_,i)=>i));
- const ref=mesh.geometry.attributes.position,n=ref.count,remap=new Uint32Array(n),lookup=new Map(),points=[];
+ const ref=reference||mesh.geometry.attributes.position,n=ref.count,remap=new Uint32Array(n),lookup=new Map(),points=[];
  const input=mesh.geometry.index?.array||remap.map((_,i)=>i);
  const used=new Set(input);
  for(let i=0;i<n;i++){
@@ -184,3 +184,4 @@ export function detailedGarment(mesh,posed,level,cut,settings,pose,worldScale){
  for(const [a,b] of edges.values())all.push(b,a,a+count,b,a+count,b+count);
  return geometry(points,all);
 }
+

@@ -1383,10 +1383,10 @@ $('trousers-file').onchange=async e=>{
   const waist=$('trousers-waist').valueAsNumber,hem=$('trousers-hem').valueAsNumber;
   imported=(await gltfLoader().parseAsync(await file.arrayBuffer(),'')).scene;
   if(rig!==bodyRig)return;
-  const extracted=clippedTrousers(imported,{waist,hem}),source=fitTrousers(extracted,rig);
+  const extracted=clippedTrousers(imported,{waist,hem,relief:$('trousers-relief').valueAsNumber}),source=fitTrousers(extracted,rig,{waistAllowance:$('trousers-allowance').valueAsNumber});
   const name=file.name.replace(/\.glb$/i,'').replace(/[^a-zA-Z0-9 _-]+/g,'_').replace(/^[ _-]+/,'').trim().slice(0,105)||'Imported';
-  addClothing({name:name+' trousers',slot:'Legs',source,clearance:.004,thickness:.018});
-  msg('Extracted '+extracted.triangles.length+' outer triangles'+(activeAccessory.source.hideBody?' · body masked':' · body mask disabled'));
+  addClothing({name:name+' trousers',slot:'Legs',source,clearance:.001,thickness:.012});
+  msg('Extracted '+extracted.triangles.length+' outer triangles'+(extracted.hasRelief?' · texture relief baked':' · geometry only')+(activeAccessory.source.hideBody?' · body masked':' · body mask disabled'));
  }catch(err){msg(err.message);console.error(err);}
  finally{
   if(imported){const materials=new Set(),textures=new Set();imported.traverse(o=>{
@@ -1828,7 +1828,7 @@ function bakePose(level,preview=false){
    }else if(glb&&preview){
     g=o.geometry.clone();g.setAttribute('position',new T.BufferAttribute(points,3));g.computeVertexNormals();g.deleteAttribute('tangent');
    }else if(level&&o===bodyRig?.mesh)g=smoothBody(o,points,level,preview&&Array.isArray(o.material)&&!blendHead(),shoulderSurface?.reference(o));
-   else if(level&&a&&o.userData.detailSurface)g=detailedGarment(o,points,level,a.source.cut,a.folds,pose,o.getWorldScale(new T.Vector3()).x);
+   else if(level&&a&&!a.source.preserveDetail&&o.userData.detailSurface)g=detailedGarment(o,points,level,a.source.cut,a.folds,pose,o.getWorldScale(new T.Vector3()).x);
    else{
     g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(points,3));
     if(o.geometry.index)g.setIndex(o.geometry.index.clone());g.computeVertexNormals();
@@ -1937,7 +1937,7 @@ async function exportGLB(){
    geometryFor:o=>{
     const points=posedPoints(o),a=accessories.find(a=>a.mesh===o&&a.source);
     if(s.quality&&o===bodyRig?.mesh)return smoothBody(o,points,s.quality,!!o.geometry.attributes.uv,shoulderSurface?.reference(o));
-    if(s.quality&&a&&o.userData.detailSurface)return detailedGarment(o,points,s.quality,a.source.cut,a.folds,pose,o.getWorldScale(new T.Vector3()).x);
+    if(s.quality&&a&&!a.source.preserveDetail&&o.userData.detailSurface)return detailedGarment(o,points,s.quality,a.source.cut,a.folds,pose,o.getWorldScale(new T.Vector3()).x);
     return posedGeometry(o,points);
    }
   });}finally{root.visible=wasVisible;}

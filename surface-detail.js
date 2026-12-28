@@ -192,16 +192,21 @@ export function detailedGarment(mesh,posed,level,cut,settings,pose,worldScale){
 export function supportsRelief(mesh,material=mesh.material){
  return !!mesh.geometry.attributes.uv&&(Array.isArray(material)?material:[material]).some(m=>m?.normalMap?.image&&m.normalMap.channel===0&&m.normalMapType===T.TangentSpaceNormalMap);
 }
-function normalTexture(material,cache){
+export function normalTexture(material,cache){
  const tex=material?.normalMap;
  if(!tex?.image||tex.channel!==0||material.normalMapType!==T.TangentSpaceNormalMap)return null;
  const image=tex.image,sx=material.normalScale?.x??1,sy=material.normalScale?.y??1;
  let entries=cache.get(tex);if(!entries){entries=new Map();cache.set(tex,entries);}
  const key=sx+','+sy;if(entries.has(key))return entries.get(key);
  const ratio=Math.min(1,2048/Math.max(image.width,image.height)),w=Math.max(1,Math.round(image.width*ratio)),h=Math.max(1,Math.round(image.height*ratio));
- const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
- const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(image,0,0,w,h);
- const pixels=ctx.getImageData(0,0,w,h).data,slopes=new Float32Array(w*h*2);
+ let pixels;
+ if(image.data&&image.data.length===w*h*4&&image.width===w&&image.height===h)pixels=image.data;
+ else{
+  const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(image,0,0,w,h);
+  pixels=ctx.getImageData(0,0,w,h).data;
+ }
+ const slopes=new Float32Array(w*h*2);
  for(let i=0;i<w*h;i++){
   const p=i*4,x=pixels[p]/127.5-1,y=pixels[p+1]/127.5-1,z=pixels[p+2]/127.5-1;
   if(z<.1||pixels[p+3]<128)continue;

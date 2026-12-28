@@ -86,6 +86,8 @@
 <summary>Extract sculpted clothing</summary>
 <label>Waist cut (% ankle to hip) <input type="number" id="trousers-waist" min="75" max="120" step="1" value="97"></label>
 <label>Hem cut (% ankle to hip) <input type="number" id="trousers-hem" min="-10" max="30" step="1" value="-4"></label>
+<label>Waist allowance (model mm) <input type="number" id="trousers-allowance" min="2" max="40" step="1" value="5"></label>
+<label>Texture relief (model mm) <input type="number" id="trousers-relief" min="0" max="20" step="1" value="8"></label>
 <button id="extract-trousers" class="wide">+ Extract trousers from GLB</button>
 <input hidden type="file" id="trousers-file" accept=".glb">
 <p class="muted">Experimental: select a neutral standing Biped model. 0 = ankle, 100 = hip. Remove and retry with different cuts if needed.</p>

@@ -3,6 +3,7 @@
 // Source geometry stays in the browser; no model or texture is bundled.
 import * as T from 'three';
 import {detectRigAdapter} from './rig-adapter.js';
+import {normalTexture,refineReliefUV,surfaceHeights} from './surface-detail.js';
 
 const lerp=T.MathUtils.lerp, clamp=T.MathUtils.clamp;
 function average(a,b){return a.clone().add(b).multiplyScalar(.5);}
@@ -24,13 +25,13 @@ function mid(l,key){return average(l.L[key],l.R[key]);}
 function clip(poly,axis,value,sign){
  const out=[];
  for(let i=0;i<poly.length;i++){
-  const a=poly[i],b=poly[(i+1)%poly.length],da=sign*(a[axis]-value),db=sign*(b[axis]-value);
+  const a=poly[i],b=poly[(i+1)%poly.length],da=sign*(a.p[axis]-value),db=sign*(b.p[axis]-value);
   if(da>=0)out.push(a);
-  if((da<0&&db>0)||(da>0&&db<0))out.push(a.clone().lerp(b,da/(da-db)));
+  if((da<0&&db>0)||(da>0&&db<0)){const t=da/(da-db);out.push({p:a.p.clone().lerp(b.p,t),uv:a.uv.clone().lerp(b.uv,t)});}
  }
  return out;
 }
-export function clippedTrousers(model,{waist=97,hem=-4}={}){
+export function clippedTrousers(model,{waist=97,hem=-4,relief=8,textureCache=new Map()}={}){
  if(!Number.isFinite(waist)||!Number.isFinite(hem)||waist<75||waist>120||hem< -10||hem>30)throw Error('Invalid trouser cut limits.');
  model.updateMatrixWorld(true);
  const adapter=detectRigAdapter(model);
@@ -44,6 +45,8 @@ export function clippedTrousers(model,{waist=97,hem=-4}={}){
  // source legs. In the neutral pose the trouser surface is near the hips.
  const center=hip.x,width=Math.max(Math.abs(l.L.hip.x-center),Math.abs(l.R.hip.x-center),Math.abs(l.L.ankle.x-center),Math.abs(l.R.ankle.x-center))+span*.17;
  // Weld positional seams at a model-relative tolerance.
+ if(!Number.isFinite(relief)||relief<0||relief>20)throw Error('Relief must be between 0 and 20 mm.');
+ const materials=[],maps=[],faceUV=[],faceMaterials=[];
  const points=[],faces=[],ids=new Map(),seen=new Set(),tol=span*1e-5;
  const vertex=p=>{
   const key=p.toArray().map(v=>Math.round(v/tol)).join(',');
@@ -65,12 +68,15 @@ export function clippedTrousers(model,{waist=97,hem=-4}={}){
   for(let i=0;i<index.length;i+=3){
    const tri=[index[i],index[i+1],index[i+2]];
    if(!tri.some(v=>influence(v)>.2))continue;
-   let p=tri.map(v=>raw[v]);
+   const material=Array.isArray(mesh.material)?mesh.material[g.groups.find(group=>i>=group.start&&i<group.start+group.count)?.materialIndex??0]:mesh.material;
+   let mat=materials.indexOf(material);
+   if(mat<0){mat=materials.length;materials.push(material);maps.push(relief&&g.attributes.uv&&material?.normalMap?.image?.width>1?normalTexture(material,textureCache):null);}
+   let p=tri.map(v=>({p:raw[v],uv:g.attributes.uv?new T.Vector2().fromBufferAttribute(g.attributes.uv,v):new T.Vector2()}));
    p=clip(clip(clip(clip(p,'y',bottom,1),'y',top,-1),'x',center-width,1),'x',center+width,-1);
    for(let k=2;k<p.length;k++){
-    if(new T.Triangle(p[0],p[k-1],p[k]).getArea()<tol*tol)continue;
-    const f=[vertex(p[0]),vertex(p[k-1]),vertex(p[k])],key=f.slice().sort((a,b)=>a-b).join(',');
-    if(new Set(f).size===3&&!seen.has(key)){seen.add(key);faces.push(f);}
+    if(new T.Triangle(p[0].p,p[k-1].p,p[k].p).getArea()<tol*tol)continue;
+    const f=[vertex(p[0].p),vertex(p[k-1].p),vertex(p[k].p)],key=f.slice().sort((a,b)=>a-b).join(',');
+    if(new Set(f).size===3&&!seen.has(key)){seen.add(key);faces.push(f);faceUV.push([p[0],p[k-1],p[k]].flatMap(v=>v.uv.toArray()));faceMaterials.push(mat);}
    }
   }
  });
@@ -82,30 +88,39 @@ export function clippedTrousers(model,{waist=97,hem=-4}={}){
  for(const [a,b,c] of faces){parent[find(b)]=find(a);parent[find(c)]=find(a);}
  const counts=new Map();
  for(const f of faces){const root=find(f[0]);counts.set(root,(counts.get(root)||0)+1);}
- const main=[...counts].sort((a,b)=>b[1]-a[1])[0][0],kept=faces.filter(f=>find(f[0])===main);
- const remap=new Map(),vertices=[];
- let triangles=kept.map(f=>f.map(i=>{if(!remap.has(i)){remap.set(i,vertices.length);vertices.push(points[i]);}return remap.get(i);}));
- // One conforming linear refinement for coarse sources: preserve the
- // existing sculpt exactly while adding samples for nonlinear fitting.
+ const main=[...counts].sort((a,b)=>b[1]-a[1])[0][0],kept=faces.map((f,i)=>({f,i})).filter(({f})=>find(f[0])===main);
+ const remap=new Map(),vertices=[],uv=[],groups=[];
+ let triangles=kept.map(({f,i})=>{
+  const mat=faceMaterials[i],last=groups.at(-1);
+  if(last&&last.materialIndex===mat)last.count+=3;else groups.push({start:uv.length/2,count:3,materialIndex:mat});
+  uv.push(...faceUV[i]);
+  return f.map(j=>{if(!remap.has(j)){remap.set(j,vertices.length);vertices.push(points[j]);}return remap.get(j);});
+ });
+ // Linear, conforming refinement retains the native sculpt and UV seams.
+ // Sample the texture on additional vertices without smoothing away pockets.
+ let data={positions:Float32Array.from(vertices.flatMap(p=>p.toArray())),triangles:Uint32Array.from(triangles.flat()),uv:Float32Array.from(uv),groups};
+ const hasRelief=maps.some(Boolean);
  if(triangles.length<5000){
-  const midpoints=new Map(),midpoint=(a,b)=>{
-   const k=Math.min(a,b)+':'+Math.max(a,b);
-   if(!midpoints.has(k)){midpoints.set(k,vertices.length);vertices.push(average(vertices[a],vertices[b]));}
-   return midpoints.get(k);
-  };
-  triangles=triangles.flatMap(([a,b,c])=>{
-   const ab=midpoint(a,b),bc=midpoint(b,c),ca=midpoint(c,a);
-   return [[a,ab,ca],[ab,b,bc],[ca,bc,c],[ab,bc,ca]];
-  });
+  // A dummy map and negative threshold mark every edge (even without UVs).
+  const uniform=maps.map(()=>({tex:new T.Texture(),w:1,h:1}));
+  data=refineReliefUV(data,uniform,triangles.length*4,-1);
  }
+ if(hasRelief){
+  const budget=Math.max(data.triangles.length/3,Math.min(64000,triangles.length*64));
+  for(let pass=0;pass<3;pass++)data=refineReliefUV(data,maps,budget,2);
+ }
+ const heights=hasRelief?surfaceHeights(data.positions,data.triangles,data.uv,data.groups,maps,3,null):null;
+ const refined=Array.from({length:data.positions.length/3},(_,i)=>new T.Vector3().fromArray(data.positions,i*3));
+ triangles=Array.from({length:data.triangles.length/3},(_,i)=>Array.from(data.triangles.subarray(i*3,i*3+3)));
  if(triangles.length<40)throw Error('The extracted garment is too small.');
- return {vertices,triangles,legs:l,top,bottom,span,hip,knee,ankle};
+ return {vertices:refined,triangles,legs:l,top,bottom,span,hip,knee,ankle,heights,relief,hasRelief};
 }
 
 // Match the source knee and crotch heights, not just total body height.
 // Separate stance correction for each leg is blended out above the crotch,
 // so the connected pelvis does not split down the middle.
-export function fitTrousers(extracted,rig){
+export function fitTrousers(extracted,rig,{waistAllowance=5}={}){
+ if(!Number.isFinite(waistAllowance)||waistAllowance<2||waistAllowance>40)throw Error('Waist allowance must be between 2 and 40 mm.');
  const {vertices,triangles,legs:from,top,bottom,span,hip,knee}=extracted;
  const pivot=id=>{
   const p=rig.pivots.find(p=>(p.bone.userData.name||p.bone.name)===id);
@@ -134,7 +149,7 @@ export function fitTrousers(extracted,rig){
   body.push({tri,ids:f.map(i=>ids[i]),min,max,normal:tri.getNormal(new T.Vector3())});
  }
  if(!body.length)throw Error('No matching MakeHuman body surface.');
- const pos=[],maps=[],nearest=new T.Vector3(),q=new T.Vector3(),bary=new T.Vector3(),delta=new T.Vector3();
+ const pos=[],maps=[],anchors=[],nearest=new T.Vector3(),q=new T.Vector3(),bary=new T.Vector3(),delta=new T.Vector3();
  const ray=new T.Ray(),hit=new T.Vector3();
  for(const p of vertices){
   const side=p.x>=hip.x?'L':'R',y=piecewise(p.y,sourceY,targetY),a=section(from[side],p.y),b=section(to[side],y);
@@ -154,8 +169,14 @@ export function fitTrousers(extracted,rig){
      if(y<face.min||y>face.max||face.normal.dot(ray.direction)<1e-6)continue;
      if(ray.intersectTriangle(face.tri.a,face.tri.b,face.tri.c,false,hit))exit=Math.min(exit,hit.distanceTo(center));
     }
-    const gap=y>targetCrotch+.035?.018:.012;
-    if(exit<.24&&radius<exit+gap)fitted.copy(center).addScaledVector(ray.direction,exit+gap);
+    const waistBlend=T.MathUtils.smoothstep(y,waistY-.135,waistY-.012);
+    const gap=y>targetCrotch+.035?lerp(.012,waistAllowance*.001,waistBlend):.009;
+    if(exit<.24){
+     // Pull the opening inward as well as outward. Fade this correction
+     // down the upper hip so the original cargo pocket shape is retained.
+     const r=lerp(Math.max(radius,exit+gap),exit+gap,waistBlend);
+     fitted.copy(center).addScaledVector(ray.direction,r);
+    }
    }
   }
   let best=null,dist=Infinity;
@@ -170,17 +191,39 @@ export function fitTrousers(extracted,rig){
   // sculpted pocket and fold volumes. Morph/skin weights borrow the closest
   // neutral skin triangle, not unrelated bones or source joint indices.
   const signed=delta.subVectors(fitted,nearest).dot(best.normal);
-  if(signed<.004)fitted.addScaledVector(best.normal,.004-signed);
+  if(signed<.003)fitted.addScaledVector(best.normal,.003-signed);
   best.tri.getBarycoord(nearest,bary);
-  delta.subVectors(fitted,nearest).multiplyScalar(10);
-  maps.push([...best.ids,...bary.toArray(),...delta.toArray()]);
+  anchors.push({ids:best.ids,bary:bary.toArray(),point:nearest.clone(),normal:best.normal});
   pos.push(fitted);
+ }
+ // Apply the recovered texture relief AFTER collision fitting. Otherwise
+ // the skin collision step would flatten recessed creases. Fade at the
+ // cut edges so the waistband and hems remain clean and snug.
+ const {heights,relief}=extracted;
+ if(heights){
+  const g=new T.BufferGeometry();
+  g.setAttribute('position',new T.Float32BufferAttribute(pos.flatMap(p=>p.toArray()),3));g.setIndex(triangles.flat());g.computeVertexNormals();
+  const normal=g.attributes.normal,dir=new T.Vector3();
+  for(let i=0;i<pos.length;i++){
+   const p=pos[i],a=anchors[i];
+   const edge=T.MathUtils.smoothstep(Math.min(p.y-hemY,waistY-p.y),0,.016);
+   const h=clamp(heights[i]*scaleY*3,-relief*.001,relief*.001)*edge;
+   dir.fromBufferAttribute(normal,i);p.addScaledVector(dir,h);
+   // Keep the underlying cloth surface clear of skin.
+   const signed=delta.subVectors(p,a.point).dot(a.normal);
+   if(signed<.001)p.addScaledVector(a.normal,.001-signed);
+  }
+  g.dispose();
+ }
+ for(let i=0;i<pos.length;i++){
+  const a=anchors[i];delta.subVectors(pos[i],a.point).multiplyScalar(10);
+  maps.push([...a.ids,...a.bary,...delta.toArray()]);
  }
  // Existing garment loader creates a matching lining and closes cut edges.
  // OBJ coordinates are kept in the usual MakeHuman decimetre convention.
  const fmt=x=>Number(x.toFixed(7));
  const mapping=['basemesh hm08','verts',...maps.map(m=>m.map(fmt).join(' '))].join('\n');
  const obj=[...pos.map(p=>'v '+p.toArray().map(x=>fmt(x*10)).join(' ')),...triangles.map(f=>'f '+f.map(i=>i+1).join(' '))].join('\n');
- return {mapping,obj,extracted:'biped-trousers-v1',color:0x555b60,
+ return {mapping,obj,extracted:'biped-trousers-v2',preserveDetail:true,color:0x555b60,
   bodyMask:{minY:hemY+.035,maxY:waistY-.018},hideBody:true};
 }

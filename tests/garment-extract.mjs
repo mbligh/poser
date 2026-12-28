@@ -72,12 +72,34 @@ assert.equal(pos.count,rig.original.length/3);
 console.log('Head and garment masks compose and restore independently');
 
 if(!process.argv[2]){console.log('Unknown rig rejected. Pass a Biped GLB to test actual extraction.');process.exit(0);}
-const source=await load(process.argv[2]),extracted=clippedTrousers(source);
+const source=await load(process.argv[2]);
+// The optional real decoded RGBA normal map avoids a browser canvas in Node.
+// With no supplied map use a patterned synthetic map to test UV integration.
+const textures=new Set();
+source.traverse(o=>{
+ if(!o.isMesh)return;
+ for(const m of [o.material].flat())if(m?.normalMap&&!textures.has(m.normalMap)){
+  textures.add(m.normalMap);
+  const real=process.env.SOURCE_NORMAL_RGBA&&m.name==='f013_body';
+  const w=real?1024:64,h=w;
+  const pixels=real?fs.readFileSync(process.env.SOURCE_NORMAL_RGBA):new Uint8Array(w*h*4);
+  if(!real)for(let i=0;i<w*h;i++)pixels.set([128+Math.round(75*Math.sin(i%w*Math.PI/5)),128,235,255],i*4);
+  m.normalMap.image={width:w,height:h,data:pixels};
+ }
+});
+const extracted=clippedTrousers(source);
+const native=clippedTrousers(source,{relief:0});
+if(textures.size){
+ assert(extracted.hasRelief&&extracted.triangles.length>native.triangles.length);
+ const peak=extracted.heights.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+ assert(peak>1e-5,'UV normal integration must produce nonzero geometric heights');
+ console.log('Normal relief peak before amplification (source units)',peak,'triangles',extracted.triangles.length);
+}
 const {vertices,triangles}=extracted;
 assert(vertices.length>100&&triangles.length>100);
 assert(vertices.every(p=>p.y>=extracted.bottom-1e-6&&p.y<=extracted.top+1e-6));
 const fitted=fitTrousers(extracted,rig),copy=JSON.parse(JSON.stringify(fitted));
-const clothes=garment(rig,copy);clothes.userData.fit(.004,.018);
+const clothes=garment(rig,copy);clothes.userData.fit(.001,.012);
 const g=clothes.geometry,geometry=g.attributes.position,outer=clothes.userData.detailSurface.n;
 assert.equal(outer,vertices.length);assert(geometry.count===2*outer);
 assert(geometry.array.every(Number.isFinite));
@@ -93,12 +115,25 @@ const masked=Array.from(mesh.geometry.index.array);
 assert(counts(mesh.geometry.index)<=baseline);
 const smooth=smoothBody(mesh,rig.original,1,true);assert(smooth.index===null&&smooth.attributes.position.count>0);smooth.dispose();
 restoreGarmentMask(rig);assert.equal(mesh.geometry.index,bodyIndex);
-const detail=detailedGarment(clothes,geometry.array,1,undefined,undefined,{},1);
-assert(detail.attributes.position.array.every(Number.isFinite));detail.dispose();
+assert(fitted.preserveDetail,'baked relief must bypass smoothing');
+const rim=vertices.map((p,i)=>({p,i})).filter(({p})=>Math.abs(p.y-extracted.top)<1e-6);
+const bodyFaces=[];for(let i=0;i<bodyIndex.count;i+=3){
+ const a=bodyIndex.getX(i),b=bodyIndex.getX(i+1),c=bodyIndex.getX(i+2);
+ const points=[a,b,c].map(j=>new T.Vector3().fromArray(rig.original,j*3));
+ if(points.every(p=>Math.abs(p.x)<.34))bodyFaces.push(new T.Triangle(...points));
+}
+const closest=new T.Vector3(),rimDistances=rim.map(({i})=>{
+ const p=new T.Vector3().fromBufferAttribute(geometry,i);
+ return Math.sqrt(bodyFaces.reduce((min,t)=>Math.min(min,t.closestPointToPoint(p,closest).distanceToSquared(p)),Infinity));
+});
+const rimMax=Math.max(...rimDistances);
+console.log('Waist edge surface gap max (mm):',rimMax*1000);
+assert(rimMax<.013,'The waistband must hug the body within 13 mm of the surface');
+
 const initial=geometry.array.slice();
 rig.points=Float32Array.from(base,(x,i)=>i%3===0?x*1.15:x);
-clothes.userData.fit(.004,.018);assert.notDeepEqual(geometry.array,initial);
-rig.points=base.slice();clothes.userData.fit(.004,.018);
+clothes.userData.fit(.001,.012);assert.notDeepEqual(geometry.array,initial);
+rig.points=base.slice();clothes.userData.fit(.001,.012);
 assert.deepEqual(geometry.array,initial);
 mesh.add(clothes);target.updateMatrixWorld(true);
 const bone=mesh.skeleton.bones.find(b=>(b.userData.name||b.name)==='upperleg01.L');

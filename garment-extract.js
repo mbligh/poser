@@ -20,6 +20,145 @@ function legs(points){
 }
 function mid(l,key){return average(l.L[key],l.R[key]);}
 
+// Align a manually morphed HM08 reference to the standing source. Vertical
+// bone landmarks are matched piecewise; each leg follows its own stance.
+// The inverse is used for extracting offsets in HM08 anatomical coordinates,
+// so fitting the proxy by hand does not also bake its body shape into clothes.
+export function referenceAlignment(model,rig){
+ model.updateMatrixWorld(true);
+ const adapter=detectRigAdapter(model);
+ if(!adapter)throw Error('A supported neutral Biped source is required.');
+ const bones=new Map([...adapter.byBone].map(([b,j])=>[j.id,b]));
+ const source=id=>bones.get(id).getWorldPosition(new T.Vector3());
+ const target=id=>{
+  const p=rig.pivots.find(p=>(p.bone.userData.name||p.bone.name)===id);
+  return (p.morphed||p.world).clone();
+ };
+ const from=legs(target),to=legs(source),fh=mid(from,'hip'),th=mid(to,'hip'),fa=mid(from,'ankle'),ta=mid(to,'ankle');
+ const neutral=legs(id=>rig.pivots.find(p=>(p.bone.userData.name||p.bone.name)===id).world.clone());
+ const scale=(th.y-ta.y)/(mid(neutral,'hip').y-mid(neutral,'ankle').y);
+ const fy=[fa.y,mid(from,'knee').y,fh.y,target('neck01').y],ty=[ta.y,mid(to,'knee').y,th.y,source('neck01').y];
+ if(!(scale>0)||fy.some((y,i)=>i&&y<=fy[i-1])||ty.some((y,i)=>i&&y<=ty[i-1]))throw Error('Use a neutral standing model and plausible body dimensions.');
+ const blend=y=>1-T.MathUtils.smoothstep(y,fh.y-.27*(fh.y-fa.y),fh.y-.12*(fh.y-fa.y));
+ function centers(y,z,side){
+  const split=blend(y);
+  return [fh.clone().lerp(section(from[side],y),split),th.clone().lerp(section(to[side],z),split)];
+ }
+ function forward(p){
+  const y=piecewise(p.y,fy,ty),[a,b]=centers(p.y,y,p.x>=fh.x?'L':'R');
+  return new T.Vector3(b.x+(p.x-a.x)*scale,y,b.z+(p.z-a.z)*scale);
+ }
+ function inverse(p,side=p.x>=th.x?'L':'R'){
+  const y=piecewise(p.y,ty,fy),[a,b]=centers(y,p.y,side);
+  return new T.Vector3(a.x+(p.x-b.x)/scale,y,a.z+(p.z-b.z)/scale);
+ }
+ const positions=rig.indices.map(i=>forward(new T.Vector3().fromArray(rig.points,i*3)));
+ const lower=rig.indices.map(i=>Math.abs(rig.base[3*i])<.32&&rig.base[3*i+1]<.25);
+ return {positions,scale,forward,inverse,sourceHip:th,sourceAnkle:ta,lower};
+}
+
+// Y-binned surface index. Exact nearest triangle, expanding beyond the
+// current best distance when needed (no nearest-vertex approximation).
+function surfaceIndex(positions,triangles,cell=.04){
+ const bins=new Map(),all=[];
+ for(const ids of triangles){
+  const tri=new T.Triangle(...ids.map(i=>positions[i]));
+  if(tri.getArea()<1e-12)continue;
+  const lo=Math.floor(Math.min(tri.a.y,tri.b.y,tri.c.y)/cell),hi=Math.floor(Math.max(tri.a.y,tri.b.y,tri.c.y)/cell);
+  const face={tri,ids,normal:tri.getNormal(new T.Vector3())};all.push(face);
+  for(let y=lo;y<=hi;y++){if(!bins.has(y))bins.set(y,[]);bins.get(y).push(face);}
+ }
+ return p=>{
+  const nearest=new T.Vector3(),candidate=new T.Vector3(),visited=new Set();let distance=Infinity,best;
+  const check=face=>{
+   if(visited.has(face))return;visited.add(face);
+   face.tri.closestPointToPoint(p,candidate);
+   const d=p.distanceToSquared(candidate);if(d<distance){distance=d;nearest.copy(candidate);best=face;}
+  };
+  const mid=Math.floor(p.y/cell);
+  for(let radius=0;radius<=5;radius++){
+   for(const k of radius?[mid-radius,mid+radius]:[mid])for(const f of bins.get(k)||[])check(f);
+   const limit=Math.min(p.y-(mid-radius)*cell,(mid+radius+1)*cell-p.y);
+   if(best&&distance<=limit*limit)break;
+   if(radius===5)for(const f of all)check(f);
+  }
+  if(!best)throw Error('No usable surface triangles.');
+  return {face:best,point:nearest,distance:Math.sqrt(distance),signed:p.clone().sub(nearest).dot(best.normal)};
+ };
+}
+function rigFaces(rig){
+ const idx=rig.restIndex||rig.mesh.geometry.index;
+ return Array.from({length:idx.count/3},(_,i)=>[idx.getX(i*3),idx.getX(i*3+1),idx.getX(i*3+2)]);
+}
+export function referenceClearance(extracted,alignment,minimum=2){
+ const nearest=surfaceIndex(extracted.vertices,extracted.triangles),gap=minimum*.001*alignment.scale;
+ // Positive signed distance is outside the source garment. Test only the
+ // cut region and avoid falsely marking the open rim or feet.
+ return alignment.positions.map((p,i)=>{
+  if(!alignment.lower[i]||p.y<extracted.bottom+.012*alignment.scale||p.y>extracted.top-.012*alignment.scale)return false;
+  return nearest(p).signed> -gap;
+ });
+}
+export function cutSegments(extracted){
+ const out=[],edges=new Set(),eps=extracted.span*1e-5;
+ for(const f of extracted.triangles)for(let j=0;j<3;j++){
+  const a=f[j],b=f[(j+1)%3],p=extracted.vertices[a],q=extracted.vertices[b],k=Math.min(a,b)+':'+Math.max(a,b);
+  if(edges.has(k))continue;
+  if([extracted.top,extracted.bottom].some(y=>Math.abs(p.y-y)<eps&&Math.abs(q.y-y)<eps)){
+   out.push(...p.toArray(),...q.toArray());edges.add(k);
+  }
+ }
+ return out;
+}
+
+// Preserve the sculpted outer surface, measuring its offsets from the
+// user's proxy rather than from an arbitrarily shaped neutral mannequin.
+// The ordinary HM08 garment mapping remains portable to other bodies.
+export function fitReferenceTrousers(extracted,rig,alignment,{minimum=2}={}){
+ if(!Number.isFinite(minimum)||minimum<0||minimum>30)throw Error('Minimum layer must be between 0 and 30 mm.');
+ const nearest=surfaceIndex(alignment.positions,rigFaces(rig).filter(f=>f.every(i=>alignment.lower[i]))),pos=[],maps=[],anchors=[];
+ let corrected=0;
+ const clearance=minimum*.001*alignment.scale;
+ for(const raw of extracted.vertices){
+  const query=nearest(raw),{face,point,signed}=query;
+  const p=raw.clone();
+  if(signed<clearance){p.addScaledVector(face.normal,clearance-signed);corrected++;}
+  const weights=face.tri.getBarycoord(point,new T.Vector3()).toArray();
+  const ids=face.ids.map(i=>rig.indices[i]);
+  const anchor=new T.Vector3(),base=new T.Vector3(),temp=new T.Vector3();
+  ids.forEach((id,i)=>{
+   anchor.addScaledVector(temp.fromArray(rig.points,id*3),weights[i]);
+   base.addScaledVector(temp.fromArray(rig.base,id*3),weights[i]);
+  });
+  // Compute the offset relative to the manually shaped reference body,
+  // then add it to neutral HM08 so existing morph/skin transfer works.
+  const offset=alignment.inverse(p).sub(anchor);
+  pos.push(base.clone().add(offset));anchors.push({ids,weights,base,margin:Math.max(0,signed-clearance)/alignment.scale});
+ }
+ // Recover optional texture relief in the final anatomical coordinates.
+ if(extracted.heights){
+  const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(pos.flatMap(p=>p.toArray()),3));
+  g.setIndex(extracted.triangles.flat());g.computeVertexNormals();
+  const n=new T.Vector3();
+  pos.forEach((p,i)=>{
+   const raw=extracted.vertices[i],edge=T.MathUtils.smoothstep(Math.min(raw.y-extracted.bottom,extracted.top-raw.y)/alignment.scale,0,.016);
+   const h=clamp(extracted.heights[i]/alignment.scale*3,-Math.min(extracted.relief*.001,anchors[i].margin),extracted.relief*.001)*edge;
+   p.addScaledVector(n.fromBufferAttribute(g.attributes.normal,i),h);
+  });g.dispose();
+ }
+ const fmt=x=>Number(x.toFixed(7));
+ pos.forEach((p,i)=>{const a=anchors[i];maps.push([...a.ids,...a.weights,...p.clone().sub(a.base).multiplyScalar(10).toArray()]);});
+ const mapping=['basemesh hm08','verts',...maps.map(m=>m.map(fmt).join(' '))].join('\n');
+ const obj=[...pos.map(p=>'v '+p.toArray().map(x=>fmt(x*10)).join(' ')),...extracted.triangles.map(f=>'f '+f.map(i=>i+1).join(' '))].join('\n');
+ // Determine mask bounds from the neutral anchor locations of the cut
+ // rims, not from source world Y or the morphed proxy's coordinates.
+ const rim=(y)=>anchors.filter((a,i)=>Math.abs(extracted.vertices[i].y-y)<extracted.span*1e-5).map(a=>a.base.y);
+ const top=rim(extracted.top),bottom=rim(extracted.bottom);
+ const minY=Math.max(-.82,Math.max(...bottom)+.035),maxY=Math.min(.2,Math.min(...top)-.018);
+ return {source:{mapping,obj,extracted:'biped-reference-v1',preserveDetail:true,color:0x555b60,
+  referenceShape:{values:rig.values.slice(),details:{...rig.detailValues}},...(minY<maxY?{bodyMask:{minY,maxY},hideBody:true}:{})},corrected};
+}
+
 // Clip triangles rather than selecting their centroids: this retains the
 // exact upper/hem cross sections, including edges crossing the cut planes.
 function clip(poly,axis,value,sign){

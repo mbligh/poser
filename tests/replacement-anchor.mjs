@@ -13,7 +13,8 @@ const {scene}=await new GLTFLoader().parseAsync(glb.buffer.slice(glb.byteOffset,
 const binary=fs.readFileSync('vendor/bundled/shapes-v2.bin');
 globalThis.fetch=async()=>new Response(fs.readFileSync('vendor/bundled/skins/hm08-uv.json.gz'));
 const functions=new Function('T','restFrames','smoothSkinNormals','addSkinUV','binary',`
- let bodyRig,shapePack,detailPack;
+ let bodyRig,shapePack,detailPack,shoulderSurface=null,shoulderAssist=null;
+ const shoulderMeshes=()=>[bodyRig.mesh],createShoulderAssist=()=>null,$=()=>({checked:false});
  const bodyPresets={Human:[50,50,50,50,0,0,0]},root=new T.Group(),joints=[],accessories=[];
  const fetch=async()=>({ok:true,arrayBuffer:async()=>binary.buffer.slice(binary.byteOffset,binary.byteOffset+binary.byteLength)});
  const loadDetails=async()=>({}),detailOffsets=(d,v,n)=>new Float32Array(n);

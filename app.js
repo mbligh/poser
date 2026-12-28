@@ -1,4 +1,4 @@
-import { clippedTrousers, fitTrousers } from './garment-extract.js';
+import { clippedTrousers, fitTrousers, referenceAlignment, referenceClearance, cutSegments, fitReferenceTrousers } from './garment-extract.js';
 import { applyGarmentMask, restoreGarmentMask } from './garment-mask.js';
 import { detectRigAdapter, adaptedRotation } from './rig-adapter.js';
 import { createShoulderAssist, createShoulderSurface } from './shoulder-assist.js';
@@ -91,6 +91,10 @@ function align(){
  base.visible=s.base;base.scale.set(s.diameter*k/2,s.thickness*k,s.diameter*k/2);base.position.y=s.thickness*k/2;
  root.position.y=0;const b=bound();root.position.y=(s.base?s.thickness*k-.015:0)-b.min.y;root.updateMatrixWorld(true);
  updateHandles();refreshAccessoryOffsets();refreshHandControls();
+ if(extraction){
+  if(joints.some(j=>j.values.some(v=>Math.abs(v)>.001)))stopExtraction('Clothing fitting closed: return to the neutral source pose to continue.');
+  else refreshExtraction(true);
+ }
 }
 function frame(){
  // Clear any residual camera motion before framing a newly selected model.
@@ -163,7 +167,7 @@ function setupSegment(j){
  j.handleLocal=j.target.worldToLocal(end?pivot.clone().lerp(end,.5):pivot);
 }
 function updateHandles(){
- handles.visible=$('markers').checked&&!detailPreview;
+ handles.visible=$('markers').checked&&!detailPreview&&!extraction;
  for(const p of handles.children){p.position.copy(segmentPoint(p.userData.joint));p.material=p.userData.joint===selected?activeMat:handleMat;p.visible=p.userData.joint===selected||(!p.userData.joint.id.endsWith('fingers')&&(kind!=='makehuman'&&!rigAdapter||!p.userData.joint.id.startsWith('finger'))&&(!rigAdapter||p.userData.joint.adapterFrame));}
 }
 function slider(container,label,value,min,max,step,fn){
@@ -176,6 +180,7 @@ function renderSliders(){
  if(!selected)return;
  const j=selected;
  j.axes.forEach((axis,i)=>{const [min,max]=angleRange(j,i);slider(box,axis[0].toUpperCase()+axis.slice(1),j.values[i],min,max,1,val=>{setDragAngle(j,i,val);syncJoint(j);refreshSliders();align();});});
+ if(extraction)for(const el of box.querySelectorAll('input'))el.disabled=true;
 }
 function apply(j){
  if(j.mannequin){const prior=snapshot(j);j.axes.forEach((axis,i)=>{j.object[axis]=angleLimit(j,i,j.values[i]);});if(!constrainMannequinAngles(j))restore(prior);syncJoint(j);}
@@ -251,7 +256,7 @@ const bodyPresets = {
  Halfling: [45,62,32, 0, 5, 0, 38],
  Orc:      [82,70,98,69,15,96, 70]
 };
-let bodyRig=null,shapePack,detailPack;
+let bodyRig=null,shapePack,detailPack,extraction=null;
 async function loadShapeRig(scene){
  if(!shapePack){
   const response=await fetch('vendor/bundled/shapes-v2.bin');
@@ -290,10 +295,9 @@ async function loadShapeRig(scene){
  restFrames(rig);rig.neutralHeadFrame=rig.frames.get('head').clone();return rig;
 }
 
-function shapeBody(values){
- for(const mesh of shoulderMeshes())shoulderSurface?.restore(mesh);
- const {mesh,original,indices,pivots,deltas,count}=bodyRig;
- bodyRig.values=values.slice();
+function deformShape(rig,values){
+ const {mesh,original,indices,pivots,deltas,count}=rig;
+ rig.values=values.slice();
  const [gender,build,muscle,stature,age,hero,ears]=values.map(x=>x/100);
  const layers=[];
  function add(name,weight){if(weight)layers.push([deltas[name],weight/100000]);}
@@ -307,7 +311,7 @@ function shapeBody(values){
   add(sex+'ideal',fraction*hero);
  }
  add('ears',ears);
- const details=detailOffsets(bodyRig.details,bodyRig.detailValues,(count+pivots.length)*3);
+ const details=detailOffsets(rig.details,rig.detailValues,(count+pivots.length)*3);
  const height=2*stature-1;
  function deform(point,index){
   const i=index*3;
@@ -328,11 +332,17 @@ function shapeBody(values){
   deform(point.fromArray(original,i*3),indices[i]);
   pos.setXYZ(i,point.x,point.y,point.z);
  }
- updateNeckExtension(bodyRig);
+ updateNeckExtension(rig);
  pos.needsUpdate=true;smoothSkinNormals(g);g.computeBoundingBox();g.computeBoundingSphere();
- for(let i=0;i<count;i++)deform(point.fromArray(bodyRig.base,i*3),i).toArray(bodyRig.points,i*3);
+ for(let i=0;i<count;i++)deform(point.fromArray(rig.base,i*3),i).toArray(rig.points,i*3);
+ rig.heightRatio=g.boundingBox.getSize(point).y/rig.baseHeight;
+ for(const p of pivots)p.morphed=deform(p.world.clone(),count+p.index);
+ return deform;
+}
+function shapeBody(values){
+ for(const mesh of shoulderMeshes())shoulderSurface?.restore(mesh);
+ const deform=deformShape(bodyRig,values),{mesh,pivots,count}=bodyRig;
  for(const a of accessories)if(a.source)a.mesh.userData.fit(a.clearance,a.thickness);
- bodyRig.heightRatio=g.boundingBox.getSize(point).y/bodyRig.baseHeight;
  // Move each pivot by its displacement relative to its parent's, then
  // rebind in the neutral pose before restoring the user's joint rotations.
  const shifts=new Map();
@@ -357,23 +367,26 @@ function shapeBody(values){
  align();
 }
 function renderShape(){
- $('shape').hidden=$('standing-height').hidden=!bodyRig;
+ const rig=extraction?.rig||bodyRig;
+ $('shape').hidden=!rig;$('standing-height').hidden=!bodyRig;
+ $('shape-heading').textContent=extraction?'Reference body shape':'Body shape';
+ $('shape-note').textContent=extraction?'Fit the reference underneath the imported trousers. Red marks insufficient clothing clearance.':'Choose Human to reset the shape. Height changes the printed size relative to the Human scale in Print settings.';
  $('height-label').textContent=bodyRig?'Human scale (mm)':'Figure height (mm)';
- if(!bodyRig)return;
+ if(!rig)return;
  const box=$('shape-controls'),advanced=$('detail-controls'),menu=$('shape-preset');
  box.replaceChildren();advanced.replaceChildren();
  function syncPreset(){
-  menu.value=Object.keys(bodyRig.detailValues).length?'Custom':Object.keys(bodyPresets).find(name=>bodyPresets[name].every((v,i)=>v===bodyRig.values[i]))||'Custom';
+  menu.value=Object.keys(rig.detailValues).length?'Custom':Object.keys(bodyPresets).find(name=>bodyPresets[name].every((v,i)=>v===rig.values[i]))||'Custom';
  }
  menu.replaceChildren(...[...Object.keys(bodyPresets),'Custom'].map(name=>new Option(name,name)));
  menu.lastChild.disabled=true;
  syncPreset();
- menu.onchange=()=>{bodyRig.detailValues={};shapeBody(bodyPresets[menu.value]);renderShape();};
+ menu.onchange=()=>{rig.detailValues={};editShape(bodyPresets[menu.value]);renderShape();};
  shapeFields.forEach(([key,label,low,high],i)=>{
   const field=document.createElement('div');
-  slider(field,label,bodyRig.values[i],0,100,1,value=>{
-   const values=bodyRig.values.slice();values[i]=value;
-   shapeBody(values);syncPreset();
+  slider(field,label,rig.values[i],0,100,1,value=>{
+   const values=rig.values.slice();values[i]=value;
+   editShape(values);syncPreset();
   });
   const input=field.querySelector('input');
   input.id='shape-'+key;input.setAttribute('aria-description',low+' to '+high);
@@ -385,9 +398,9 @@ function renderShape(){
  });
  function addField(container,f){
   const field=document.createElement('div');
-  slider(field,f.label,bodyRig.detailValues[f.id]||0,f.min,100,1,value=>{
-   if(value)bodyRig.detailValues[f.id]=value;else delete bodyRig.detailValues[f.id];
-   shapeBody(bodyRig.values);syncPreset();
+  slider(field,f.label,rig.detailValues[f.id]||0,f.min,100,1,value=>{
+   if(value)rig.detailValues[f.id]=value;else delete rig.detailValues[f.id];
+   editShape(rig.values);syncPreset();
   });
   const input=field.querySelector('input');
   input.dataset.detail=f.id;
@@ -400,7 +413,7 @@ function renderShape(){
   const details=document.createElement('details'),summary=document.createElement('summary');
   summary.textContent=label;details.append(summary);container.append(details);return details;
  }
- for(const section of bodyRig.details.sections){
+ for(const section of rig.details.sections){
   const details=subsection(advanced,section.name);
   for(const f of section.primary)addField(details,f);
   if(section.separate.length){
@@ -410,7 +423,7 @@ function renderShape(){
  }
  const reset=document.createElement('button');
  reset.className='wide';reset.textContent='Reset detailed adjustments';
- reset.onclick=()=>{bodyRig.detailValues={};shapeBody(bodyRig.values);renderShape();};
+ reset.onclick=()=>{rig.detailValues={};editShape(rig.values);renderShape();};
  advanced.append(reset);
 }
 
@@ -453,6 +466,7 @@ function renderGLBAppearance(){
  $('glb-clay').checked=glbAppearance.clay;$('glb-relief').value=glbAppearance.relief;
  $('glb-relief-value').textContent=glbAppearance.relief.toFixed(2);
  for(const [mesh,m] of glbMaterials)mesh.material=glbAppearance.clay?m.neutral:m.original;
+ if(extraction)refreshReferenceMaterials();
 }
 $('glb-clay').onchange=()=>{glbAppearance.clay=$('glb-clay').checked;clearDetailPreview();renderGLBAppearance();};
 $('glb-relief').oninput=()=>{glbAppearance.relief=num('glb-relief');clearDetailPreview();$('glb-relief-value').textContent=glbAppearance.relief.toFixed(2);};
@@ -519,7 +533,7 @@ async function changeModel(type,data=null,adapterMode='auto'){
   const adapter=type==='glb'&&adapterMode!=='native-v1'?detectRigAdapter(next):null;
   if(adapterMode==='biped-v1'&&!adapter)throw Error('Saved Biped rig mapping is unavailable for this GLB.');
   const rig=type==='makehuman'?await loadShapeRig(next):null;
-  if(model){clearDetailPreview();releaseSkin(bodyRig?.skinMaterials);root.remove(model);disposable(model);releaseGLBMaterials();}
+  if(model){stopExtraction();clearDetailPreview();releaseSkin(bodyRig?.skinMaterials);root.remove(model);disposable(model);releaseGLBMaterials();}
   root.clear();model=next;kind=type;glbData=data;accessories=[];selected=null;currentProjectName=currentProjectFolder='';
   glbAppearance={clay:false,relief:.15};
   root.add(model);model.traverse(o=>{if(o.isMesh){if(kind==='glb')setupGLBMaterials(o);else o.material=clay;o.frustumCulled=false;}});
@@ -528,7 +542,7 @@ async function changeModel(type,data=null,adapterMode='auto'){
   const bounds=new T.Box3().setFromObject(model,true),sz=bounds.getSize(new T.Vector3()),center=bounds.getCenter(new T.Vector3());
   if(!Number.isFinite(sz.y)||sz.y<=0)throw Error('Invalid character dimensions.');
   const scale=1.7/sz.y;model.scale.multiplyScalar(scale);model.position.sub(center.multiplyScalar(scale));
-  bodyRig=rig;setupJoints(adapter);renderShape();await renderAppearance();align();frame();
+  bodyRig=rig;setupJoints(adapter);$('reference-extraction').hidden=!adapter;renderShape();await renderAppearance();align();frame();
   $('figure-name').textContent=names[kind];document.querySelectorAll('[data-model]').forEach(b=>b.classList.toggle('active',b.dataset.model===kind));
   syncPoseButtons();
   renderAccessories();msg(joints.length+' pose controls'+(rigAdapter?' · Biped anatomical mapping':''));
@@ -575,6 +589,7 @@ function syncPoseButtons(){
 }
 function preset(name){
  if(loading||!model)return;
+ if(extraction){msg('Close reference fitting before changing the source pose.');return;}
  const mannequin=joints[0]?.mannequin,pose=(mannequin?mannequinPoses:kind==='makehuman'?anatomicalPoses:rigAdapter?bipedPoses:{})[name];
  if(name!=='neutral'&&!pose)return;
  finishDrag();
@@ -809,7 +824,7 @@ function finishDrag(e){
  if(d.moved){align();renderSliders();msg('Pose updated');}
 }
 canvas.addEventListener('pointerdown',e=>{
- if(loading||!model||detailPreview||previewPending||drag||![0,1,2].includes(e.button)||e.altKey)return;
+ if(loading||!model||extraction||detailPreview||previewPending||drag||![0,1,2].includes(e.button)||e.altKey)return;
  const grab=pickGrab(e);if(!grab)return;
  e.preventDefault();e.stopImmediatePropagation();orbit.enabled=false;
  select(grab.joint);
@@ -1396,6 +1411,127 @@ $('trousers-file').onchange=async e=>{
  }
 };
 
+// Independent extraction workspace. The source remains the selected GLB;
+// the mannequin and cut lines are strictly viewport helpers, never exportable.
+function editShape(values){
+ if(!extraction){shapeBody(values);return;}
+ deformShape(extraction.rig,values);refreshExtraction(false);
+}
+function refreshReferenceMaterials(){
+ if(!extraction)return;
+ for(const m of extraction.materials)m.dispose();
+ extraction.materials=[];
+ const opacity=num('reference-opacity')/100;
+ for(const [mesh,m] of glbMaterials){
+  const base=glbAppearance.clay?m.neutral:m.original;
+  const clone=material=>{
+   const copy=material.clone();copy.opacity=material.opacity*opacity;copy.transparent=opacity<1||material.transparent;
+   copy.depthWrite=opacity===1&&material.depthWrite;extraction.materials.push(copy);return copy;
+  };
+  mesh.material=Array.isArray(base)?base.map(clone):clone(base);
+  mesh.renderOrder=opacity<1?2:0;
+ }
+}
+function lockReferencePose(locked){
+ for(const el of document.querySelectorAll('#sliders input,[data-pose],#reset-joint,#drag-axis,#ik'))el.disabled=locked;
+ if(!locked)syncPoseButtons();
+}
+function stopExtraction(message){
+ if(!extraction)return;
+ const state=extraction;extraction=null;
+ scene.remove(state.group);
+ disposable(state.group);state.line.geometry.dispose();state.line.material.dispose();state.proxy.material.dispose();
+ state.rig.mesh.geometry.dispose();
+ for(const m of state.materials)m.dispose();
+ for(const [mesh,m] of glbMaterials){mesh.material=glbAppearance.clay?m.neutral:m.original;mesh.renderOrder=state.orders.get(mesh)||0;}
+ $('reference-controls').hidden=true;$('start-reference').hidden=false;
+ $('preview-detail').disabled=false;lockReferencePose(false);renderShape();updateHandles();if(message)msg(message);
+}
+function referenceOptions(relief=0){
+ return {waist:num('reference-waist'),hem:num('reference-hem'),relief};
+}
+function refreshExtraction(recut){
+ const state=extraction;if(!state)return;
+ try{
+  if(recut||!state.cut){
+   state.cut=clippedTrousers(model,referenceOptions());
+   const positions=cutSegments(state.cut);
+   state.line.geometry.dispose();state.line.geometry=new T.BufferGeometry().setAttribute('position',new T.Float32BufferAttribute(positions,3));
+  }
+  const alignment=referenceAlignment(model,state.rig);state.alignment=alignment;
+  const minimum=num('reference-minimum'),issues=referenceClearance(state.cut,alignment,minimum);
+  const geometry=state.proxy.geometry,position=geometry.attributes.position,color=geometry.attributes.color;
+  const normalColor=new T.Color(0xc7bba6),bad=new T.Color(0xff3535);
+  alignment.positions.forEach((p,i)=>{position.setXYZ(i,p.x,p.y,p.z);const c=issues[i]?bad:normalColor;color.setXYZ(i,c.r,c.g,c.b);});
+  position.needsUpdate=color.needsUpdate=true;geometry.computeVertexNormals();geometry.computeBoundingSphere();
+  const count=issues.filter(Boolean).length;
+  $('reference-fit-status').textContent=count?count+' reference vertices too close to or outside the garment':'Reference clears the selected garment surface.';
+  $('save-reference').disabled=false;
+ }catch(err){state.cut=null;state.alignment=null;$('reference-fit-status').textContent=err.message;$('save-reference').disabled=true;}
+}
+async function startExtraction(saved=null){
+ if(loading||busy||extraction||!rigAdapter)return;
+ const selectedModel=model,button=$('start-reference');button.disabled=true;
+ try{
+  finishDrag();clearDetailPreview();
+  if(joints.some(j=>j.values.some(v=>Math.abs(v)>.001)))preset('neutral');
+  msg('Loading anatomical reference…');
+  const gltf=await gltfLoader().loadAsync('vendor/bundled/MakeHuman.glb'),rig=await loadShapeRig(gltf.scene);
+  if(model!==selectedModel){disposable(gltf.scene);return;}
+  const geometry=new T.BufferGeometry();
+  geometry.setAttribute('position',new T.Float32BufferAttribute(new Float32Array(rig.indices.length*3),3));
+  geometry.setAttribute('color',new T.Float32BufferAttribute(new Float32Array(rig.indices.length*3),3));
+  geometry.setIndex(rig.restIndex.clone());
+  const proxy=new T.Mesh(geometry,new T.MeshStandardMaterial({vertexColors:true,roughness:.75,side:T.DoubleSide}));
+  proxy.frustumCulled=false;
+  const line=new T.LineSegments(new T.BufferGeometry(),new T.LineBasicMaterial({color:0xffce48,transparent:true,depthTest:false,depthWrite:false}));
+  line.renderOrder=20;const group=new T.Group();group.add(proxy,line);scene.add(group);
+  extraction={rig,proxy,line,group,materials:[],orders:new Map([...glbMaterials.keys()].map(m=>[m,m.renderOrder]))};
+  if(saved){
+   for(const [id,value] of Object.entries(saved.details||{})){
+    const field=rig.details.fields.get(id);
+    if(field&&Number.isFinite(value))rig.detailValues[id]=T.MathUtils.clamp(Math.round(value),field.min,100);
+   }
+   for(const id of ['waist','hem','minimum','relief','opacity'])if(Number.isFinite(saved[id])){
+    const e=$('reference-'+id);e.value=T.MathUtils.clamp(saved[id],Number(e.min),Number(e.max));
+   }
+   $('reference-folder').value=typeof saved.folder==='string'?saved.folder.slice(0,200):'';
+  }
+  const values=rig.values.map((value,i)=>Number.isFinite(saved?.values?.[i])?T.MathUtils.clamp(saved.values[i],0,100):value);
+  deformShape(rig,values);
+  $('reference-opacity-value').textContent=$('reference-opacity').value+'%';
+  $('reference-name').value=typeof saved?.name==='string'?saved.name.slice(0,120):(currentProjectName||'Extracted')+' trousers';
+  $('reference-controls').hidden=false;button.hidden=true;$('preview-detail').disabled=true;
+  refreshReferenceMaterials();renderShape();updateHandles();lockReferencePose(true);refreshExtraction(true);
+  msg('Fit the reference body using the shape controls; yellow lines mark the cuts.');
+ }catch(err){stopExtraction();msg(err.message);console.error(err);}
+ finally{button.disabled=false;}
+}
+$('start-reference').onclick=()=>startExtraction();
+$('stop-reference').onclick=()=>stopExtraction('Clothing fitting closed');
+$('reference-opacity').oninput=()=>{$('reference-opacity-value').textContent=$('reference-opacity').value+'%';refreshReferenceMaterials();};
+for(const id of ['reference-waist','reference-hem'])$(id).oninput=()=>refreshExtraction(true);
+$('reference-minimum').oninput=()=>refreshExtraction(false);
+$('save-reference').onclick=async()=>{
+ const state=extraction;if(!state?.alignment)return;
+ const name=$('reference-name').value.trim(),folder=$('reference-folder').value.trim();
+ if(!name){msg('Enter an equipment name.');return;}
+ const button=$('save-reference');button.disabled=true;
+ try{
+  msg('Extracting the fitted clothing…');
+  await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
+  if(state!==extraction)return;
+  const cut=clippedTrousers(model,referenceOptions(num('reference-relief')));
+  const {source,corrected}=fitReferenceTrousers(cut,state.rig,state.alignment,{minimum:num('reference-minimum')});
+  if(corrected>cut.vertices.length*.02&&!confirm(Math.round(100*corrected/cut.vertices.length)+'% of garment vertices need clearance correction. Continue with the adjusted surface, or cancel to refine the reference body?')){msg('Adjust the reference body and retry.');return;}
+  const record={version:1,rig:'makehuman',item:{name,slot:'Legs',source,clearance:.001,thickness:Math.max(.002,num('reference-minimum')*.001)},grip:null};
+  try{await saveEquipmentRecord(record,true,folder);}
+  catch(err){if(err.status!==409||!confirm('Replace saved equipment "'+name+'"?'))throw err;await saveEquipmentRecord(record,false,folder);}
+  msg('Saved '+name+' to MakeHuman equipment · '+cut.triangles.length+' outer triangles'+(corrected?' · '+corrected+' vertices adjusted for clearance':''));
+ }catch(err){msg(err.message);console.error(err);}
+ finally{if(state===extraction)button.disabled=false;}
+};
+
 const fittedAssetCache=new Map();
 $('equip-catalog').onclick=async()=>{
  const id=$('catalog-items').value,spec=catalog[id],location=slot,rig=bodyRig;
@@ -1694,8 +1830,13 @@ $('library-file').onchange=async e=>{
  }catch(err){msg(err.message);}
 };
 function download(data,name,type){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([data],{type}));a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
+function referenceRecord(){
+ if(!extraction)return undefined;
+ return {values:extraction.rig.values.slice(),details:{...extraction.rig.detailValues},name:$('reference-name').value,folder:$('reference-folder').value,
+  ...Object.fromEntries(['waist','hem','minimum','relief','opacity'].map(id=>[id,num('reference-'+id)]))};
+}
 function projectRecord(){
- if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,rigAdapter:kind==='glb'?(rigAdapter?.id||'native-v1'):undefined,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
+ if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,rigAdapter:kind==='glb'?(rigAdapter?.id||'native-v1'):undefined,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,extractionReference:referenceRecord(),mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
 }
 let currentProjectName='',currentProjectFolder='';
 function saveProject(){
@@ -1796,7 +1937,9 @@ async function applyProject(p){if(p.version!==1||!Object.hasOwn(names,p.kind))th
  $('quality').value=[0,1,2].includes(p.print?.quality)?String(p.print.quality):'1';
  for(const a of p.accessories||[]){if(a.catalog){addCatalog(a.catalog,a.slot,a);continue;}if(a.source){addClothing(a);continue;}const j=joints.find(j=>j.id===a.joint);if(j){const {data,name,...transform}=a;addAccessory(unb64(data),name,j,transform);}}
  for(const a of accessories)if(a.catalog&&!a.savedGrip&&catalog[a.catalog]?.hands)migrateGrip(a);
- align();frame();renderSliders();msg('Project loaded');
+ align();frame();renderSliders();
+ if(p.extractionReference&&rigAdapter)await startExtraction(p.extractionReference);
+ msg('Project loaded');
 }
 function clearDetailPreview(){
  previewRevision++;
@@ -1883,6 +2026,7 @@ async function applyNeckBlend(group,settings,head=blendHead(),preview=false){
  return {caps,repair,local};
 }
 async function previewDetail(force=false){
+ if(extraction){msg('Finish reference fitting before opening the print detail preview.');return;}
  if(loading||busy||previewPending||!model)return;
  if(detailPreview){clearDetailPreview();if(!force){msg('Editing pose');return;}}
  const settings=printSettings(),head=blendHead();

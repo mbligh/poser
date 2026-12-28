@@ -36,11 +36,11 @@
 </div>
 </details>
 <details id="shape" hidden open>
-<summary>Body shape</summary>
+<summary id="shape-heading">Body shape</summary>
 <label>Preset <select id="shape-preset"></select></label>
 <div id="shape-controls"></div>
 <div id="detail-controls"></div>
-<p class="muted">Choose Human to reset the shape. Height changes the printed size relative to the Human scale in Print settings.</p>
+<p class="muted" id="shape-note">Choose Human to reset the shape. Height changes the printed size relative to the Human scale in Print settings.</p>
 </details>
 <h2>Pose presets</h2><div class="presets"><button data-pose="neutral">Reset</button><button data-pose="ready">Ready</button><button data-pose="stride">Stride</button><button data-pose="wave">Wave</button></div>
 <h2>Body parts</h2><div id="joints"></div>
@@ -50,6 +50,25 @@
 <div class="viewbottom"><span>Drag a body part to pose · Drag background to orbit · Alt-drag to orbit anywhere</span><span id="status" role="status">Loading studio…</span></div>
 </section>
 <aside class="right">
+<details id="reference-extraction" hidden open>
+<summary>Extract sculpted clothing</summary>
+<button id="start-reference" class="wide">Fit anatomical reference</button>
+<div id="reference-controls" hidden>
+<div class="joint-row"><span>Source opacity</span><output id="reference-opacity-value">45%</output></div>
+<input type="range" id="reference-opacity" min="0" max="100" step="5" value="45" aria-label="Source opacity">
+<label>Waist cut (% ankle to hip) <input type="number" id="reference-waist" min="75" max="120" step="1" value="105"></label>
+<label>Hem cut (% ankle to hip) <input type="number" id="reference-hem" min="-10" max="30" step="1" value="-4"></label>
+<label>Minimum layer (model mm) <input type="number" id="reference-minimum" min="0" max="30" step="1" value="2"></label>
+<label>Texture relief (model mm) <input type="number" id="reference-relief" min="0" max="20" step="1" value="0"></label>
+<p class="muted" id="reference-fit-status" role="status"></p>
+<label>Equipment name <input id="reference-name" type="text" maxlength="120" value="Extracted trousers"></label>
+<label>Folder (optional) <input id="reference-folder" type="text" maxlength="200" placeholder="uniforms"></label>
+<button id="save-reference" class="wide primary">Extract trousers to equipment library</button>
+<button id="stop-reference" class="wide">Close fitting workspace</button>
+<p class="muted">Yellow marks the cut edges. Fit the reference using Body shape below; red marks insufficient clearance. The reference is aligned for standing trousers; upper-body alignment is approximate.</p>
+</div>
+</details>
+
 <h2>Pose <span id="joint-name"></span></h2>
 <label>Drag axis <select id="drag-axis" title="A for automatic, X/Y/Z for local axis. In automatic mode, right-drag locks X and middle-drag locks Y."><option value="auto">Automatic (A)</option><option value="x">X axis</option><option value="y">Y axis</option><option value="z">Z axis</option></select></label>
 <label class="toggle"><input type="checkbox" id="ik"> Inverse kinematics (Automatic only)</label>

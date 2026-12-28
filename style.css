@@ -51,3 +51,8 @@ dialog [hidden]{display:none}
 
 .neck-preview-error{color:#ffbaac;background:#382728;border:1px solid #6e4140;padding:8px;border-radius:5px;font-size:12px;overflow-wrap:anywhere}
 #joints details{grid-column:1/-1}#joints .extra-joints{display:grid;gap:4px;margin-top:4px}
+
+#reference-extraction{border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:16px}
+#reference-extraction summary{cursor:pointer;font-weight:600;color:var(--accent)}
+#reference-extraction input[type=text]{min-width:0;width:52%;padding:5px 6px;border:1px solid #3a4656;border-radius:5px;background:var(--bg);color:var(--text)}
+#reference-fit-status{overflow-wrap:anywhere}

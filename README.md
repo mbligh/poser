@@ -34,6 +34,7 @@ Open http://slagg:9789 on your LAN. Git includes the rigged MakeHuman body. Exis
 - Both hands allow ±90° on all axes. On MakeHuman and CesiumMan, the chest allows ±45° on all axes. The neck allows ±70° on X and ±90° on Y and Z. Forearms allow ±180° on X, ±90° on Y and −110° to +45° on Z.
 - By default, dragging acts only on the selected part. Enable inverse kinematics in Automatic mode to move connected parent joints, such as shoulder and elbow when dragging a hand. Explicit axes always rotate the selected part only. Drag the background or Alt-drag anywhere to orbit the camera.
 - Select a part to adjust its joint sliders. Generic imported rigs use local XYZ rotational offsets.
+- MakeHuman has separate clavicle and shoulder-girdle controls. **Automatic shoulder movement** (on by default) gradually raises the girdle for elevated arm poses while preserving the requested arm orientation. Turn it off to compare the original skinning or pose the shoulder manually. The checkbox is saved with projects; older projects default to on. Restart the service after updating to serve the shoulder-assist module.
 - Try Ready, Stride or Wave on the anatomical model (or a legacy mannequin), or manually adjust each joint. Presets preserve body shape, equipment and existing grips on held catalog items. Reset restores the neutral pose. Generic GLB and CesiumMan poses are manual.
 - Import a rigged GLB with embedded geometry. Import STL accessories and attach them to a selected joint. Adjust position, rotation and size. Rigid OBJ and GLB equipment is baked to STL geometry on import; rigging and materials are not retained.
 - Save or open a JSON project on your computer. Projects include poses, print settings, imported GLB and attached STL data.
@@ -118,3 +119,4 @@ Run `node tests/neck-blend.mjs` with Blender installed to check the actual MakeH
 Run `node tests/replacement-anchor.mjs` to verify morph-relative head placement and pose retention.
 
 Run `./tests/service` as a non-root user to test the service lifecycle without modifying system files.
+

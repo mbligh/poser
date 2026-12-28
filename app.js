@@ -75,7 +75,7 @@ function align(){
  if(bodyRig)$('standing-height').textContent='Standing height without base: '+(s.height*bodyRig.heightRatio).toFixed(1)+' mm';
  base.visible=s.base;base.scale.set(s.diameter*k/2,s.thickness*k,s.diameter*k/2);base.position.y=s.thickness*k/2;
  root.position.y=0;const b=bound();root.position.y=(s.base?s.thickness*k-.015:0)-b.min.y;root.updateMatrixWorld(true);
- updateHandles();refreshAccessoryOffsets();
+ updateHandles();refreshAccessoryOffsets();refreshHandControls();
 }
 function frame(){
  // Clear any residual camera motion before framing a newly selected model.
@@ -168,6 +168,7 @@ function mannequinAngle(j,axis){
 }
 function syncJoint(j){if(j.mannequin)j.values=j.axes.map(a=>mannequinAngle(j,a));}
 function refreshSliders(){
+ refreshHandControls();
  if(!selected)return;
  const box=$('sliders'),inputs=box.querySelectorAll('input'),outputs=box.querySelectorAll('output');
  selected.values.forEach((value,i)=>{if(inputs[i])inputs[i].value=value;if(outputs[i])outputs[i].textContent=Math.round(value);});
@@ -1058,17 +1059,67 @@ function refitItem(a){
  updateAccessory(a);
 }
 const handSide=a=>a.joint.endsWith('.L')?'L':a.joint.endsWith('.R')?'R':a.slot==='Left hand'?'L':'R';
-function gripHand(a){
- const side=handSide(a);
+// 0 = open, 50 = the original equipment grip, 100 = closed fist.
+// Thumb opposition mirrors across the body; local Z flexion does not.
+function handPoseAngles(side,f,n,curl){
+ const mirror=side==='L'?1:-1;
+ const grip=f===1?[[5*mirror,30*mirror,-5],[0,0,-35],[0,0,-40]]:
+  [[0,0,-(f===5?50:60)],[0,0,-80],[0,0,-45]];
+ const fist=f===1?[[10*mirror,45*mirror,-15],[0,0,-55],[0,0,-60]]:
+  [[0,0,-85],[0,0,-100],[0,0,-75]];
+ const t=Math.max(0,Math.min(100,curl))/50;
+ return grip[n-1].map((v,i)=>t<=1?v*t:v+(fist[n-1][i]-v)*(t-1));
+}
+function handJoints(side){
+ const result=[];
  for(let f=1;f<=5;f++)for(let n=1;n<=3;n++){
-  const j=joints.find(j=>j.id==='finger'+f+'-'+n+'.'+side);if(!j)continue;
-  // Oppose the thumb across the hand instead of merely bending it toward
-  // the palm. X/Y rotations mirror; local Z flexion has the same sign.
-  const mirror=side==='L'?1:-1;
-  const curl=f===1?[[5*mirror,30*mirror,-5],[0,0,-35],[0,0,-40]]:
-   [[0,0,-(f===5?50:60)],[0,0,-80],[0,0,-45]];
-  j.values=curl[n-1];apply(j);
+  const j=joints.find(j=>j.id==='finger'+f+'-'+n+'.'+side);
+  if(j)result.push({j,f,n});
  }
+ return result;
+}
+function setHandCurl(side,curl){
+ for(const {j,f,n} of handJoints(side)){
+  j.values=handPoseAngles(side,f,n,curl).map((v,i)=>angleLimit(j,i,v));apply(j);
+ }
+}
+function gripHand(a){setHandCurl(handSide(a),50);}
+// Project manually edited or saved joint angles onto the two curl segments.
+// This is display-only: opening the panel never changes the actual pose.
+function currentHandCurl(side,records=handJoints(side)){
+ let best={curl:0,error:Infinity};
+ for(const start of [0,50]){
+  let dot=0,length=0;
+  const vectors=records.flatMap(({j,f,n})=>{
+   const a=handPoseAngles(side,f,n,start),b=handPoseAngles(side,f,n,start+50);
+   return j.values.map((v,i)=>[v-a[i],b[i]-a[i]]);
+  });
+  for(const [v,d] of vectors){dot+=v*d;length+=d*d;}
+  const t=length?Math.max(0,Math.min(1,dot/length)):0;
+  const error=vectors.reduce((sum,[v,d])=>sum+(v-t*d)**2,0);
+  if(error<best.error)best={curl:start+50*t,error};
+ }
+ return best;
+}
+function selectedHandSide(){
+ return bodyRig&&slot==='Left hand'?'L':bodyRig&&slot==='Right hand'?'R':null;
+}
+function refreshHandControls(){
+ const side=selectedHandSide(),box=$('hand-controls');
+ const records=side?handJoints(side):[];
+ box.hidden=records.length!==15;
+ if(box.hidden)return;
+ const {curl,error}=currentHandCurl(side,records),value=Math.round(curl);
+ $('hand-curl').value=value;$('hand-curl-value').textContent=value+'%';
+ box.querySelectorAll('[data-hand-curl]').forEach(b=>{
+  const active=error<1e-6&&Math.abs(curl-Number(b.dataset.handCurl))<1e-6;
+  b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));
+ });
+}
+function changeHandCurl(curl){
+ const side=selectedHandSide();
+ if(!side||handJoints(side).length!==15||loading)return;
+ setHandCurl(side,curl);refreshSliders();align();
 }
 // Upgrade only complete untouched grips from earlier catalog versions.
 // Custom finger poses remain exactly as saved.
@@ -1123,6 +1174,7 @@ function chooseSlot(s,joint=null){
  renderAccessories();renderAccessory();
 }
 function renderAccessories(){
+ refreshHandControls();
  $('item-count').textContent=accessories.length+' equipped';
  $('slots').replaceChildren(...Object.keys(slots).map(s=>{
   const button=document.createElement('button'),count=document.createElement('small');
@@ -1700,10 +1752,12 @@ async function exportModel(){
 }
 document.querySelectorAll('[data-model]').forEach(b=>b.onclick=()=>changeModel(b.dataset.model).catch(()=>{}));
 document.querySelectorAll('[data-pose]').forEach(b=>b.onclick=()=>preset(b.dataset.pose));
+document.querySelectorAll('[data-hand-curl]').forEach(b=>b.onclick=()=>changeHandCurl(Number(b.dataset.handCurl)));
+$('hand-curl').oninput=e=>changeHandCurl(Number(e.target.value));
 $('frame').onclick=frame;$('preview-detail').onclick=()=>previewDetail();$('quality').onchange=()=>{clearDetailPreview();msg('Detail quality updated');};$('markers').onchange=updateHandles;$('reset-joint').onclick=()=>{if(selected){resetJoint(selected);align();renderSliders();}};
 for(const id of ['height','diameter','thickness','base'])$(id).onchange=align;
 $('replace-head').onclick=()=>$('head-file').click();
-$('import-glb').onclick=()=>$('glb-file').click();$('import-stl').onclick=()=>{if(selected)$('stl-file').click();else msg('Choose a joint first');};
+$('import-glb').onclick=()=>$('glb-file').click();$('import-stl').onclick=()=>{if(joints.some(j=>j.id===$('anchor').value))$('stl-file').click();else msg('Choose a joint first');};
 $('load').onclick=openProjectDialog;$('save').onclick=saveProject;$('export').onclick=exportModel;
 function fileInput(id,fn){$(id).onchange=async e=>{const f=e.target.files[0];e.target.value='';if(f)try{await fn(f);}catch(err){msg(err.message);console.error(err);}};}
 fileInput('glb-file',async f=>changeModel('glb',await f.arrayBuffer()));

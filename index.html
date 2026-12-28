@@ -49,6 +49,11 @@
 <button id="reset-joint" class="wide">Reset part</button>
 <h2>Equipment <span id="item-count"></span></h2>
 <div id="slots"></div>
+<div id="hand-controls" hidden>
+<div class="library-actions"><button data-hand-curl="0" aria-pressed="false">Open hand</button><button data-hand-curl="50" aria-pressed="false">Grip</button><button data-hand-curl="100" aria-pressed="false">Fist</button></div>
+<div class="joint-row"><span>Finger curl</span><output id="hand-curl-value" for="hand-curl">0%</output></div>
+<input type="range" id="hand-curl" min="0" max="100" step="1" value="0" aria-label="Finger curl">
+</div>
 <label>Attach to <select id="anchor"></select></label>
 <div id="catalog-controls" hidden>
 <label>Built-in equipment <select id="catalog-items"></select></label>
@@ -112,5 +117,5 @@
 <div class="library-actions"><button id="import-project" type="button">Open JSON file</button><button id="delete-project" type="button">Delete</button><button id="open-saved-project" class="primary" type="button">Open</button></div>
 <div class="library-actions"><button id="cancel-project-open" type="button">Cancel</button></div>
 </dialog>
-<script type="module" src="app.js?v=20261227-neck-cap"></script>
+<script type="module" src="app.js?v=20261227-hand-curl"></script>
 </body></html>

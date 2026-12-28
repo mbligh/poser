@@ -8,6 +8,7 @@ import * as T from 'three';
 import { Male, Female, Child, getStage } from 'mannequin';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
@@ -434,6 +435,9 @@ $('hair-color').onchange=()=>{
  align();
 };
 
+// All GLB entry points use the decoder shipped with our pinned local Three.js.
+function gltfLoader(){return new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);}
+
 async function changeModel(type,data=null){
  if(loading)return;finishDrag();loading=true;msg('Loading character…');
  const controls=[$('load'),$('save-server-project'),$('import-glb'),$('frame'),...document.querySelectorAll('[data-model]')];
@@ -441,7 +445,7 @@ async function changeModel(type,data=null){
  try{
   let next;
   if(type==='cesium'||type==='makehuman'||type==='glb'){
-   const loader=new GLTFLoader();
+   const loader=gltfLoader();
    const gltf=type==='glb'?await loader.parseAsync(data,''):await loader.loadAsync(type==='makehuman'?'vendor/bundled/MakeHuman.glb':'vendor/CesiumMan.glb');
    next=gltf.scene;let count=0;next.traverse(o=>{if(o.isBone)count++;});
    if(!count)throw Error('This GLB has no skeleton. Import a rigged GLB or attach an STL component.');
@@ -1795,7 +1799,7 @@ async function importRigid(f,replacement=null){
  let data;
  if(ext==='stl')data=await f.arrayBuffer();
  else if(ext==='obj'||ext==='glb'){
-  const imported=ext==='obj'?new OBJLoader().parse(await f.text()):(await new GLTFLoader().parseAsync(await f.arrayBuffer(),'')).scene;
+  const imported=ext==='obj'?new OBJLoader().parse(await f.text()):(await gltfLoader().parseAsync(await f.arrayBuffer(),'')).scene;
   const group=new T.Group();
   try{
    imported.updateMatrixWorld(true);

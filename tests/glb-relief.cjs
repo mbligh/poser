@@ -93,7 +93,13 @@ function fixture(){
    compareGeometry(await download('#export'),strong);
    await page.uncheck('#glb-clay');await page.click('#preview-detail');await status('Detail preview');
    assert((await page.evaluate(()=>window.glbState())).preview.some(m=>m.color&&!m.normal));
-   console.log(name+': '+orig+' → '+n+' triangles; strength changed coordinates by '+change.toFixed(3)+' mm; preview, export and project roundtrip passed.');
+   // Fine uses a different adaptive refinement budget and is the
+   // intended print setting; verify the real high-density STL too.
+   await page.check('#glb-clay');await page.selectOption('#quality','2');
+   const fine=await download('#export'),fineCount=fine.readUInt32LE(80);
+   assert(fineCount>=n);assert.equal(fine.length,84+50*fineCount);
+   for(let i=0;i<fineCount;i++)for(let v=0;v<9;v++)assert(Number.isFinite(fine.readFloatLE(84+50*i+12+4*v)));
+   console.log(name+': '+orig+' → '+n+' Smooth / '+fineCount+' Fine triangles; strength changed coordinates by '+change.toFixed(3)+' mm; preview, export and project roundtrip passed.');
   }
   assert.deepEqual(errors,[]);
  }finally{await browser.close();}

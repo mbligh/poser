@@ -186,69 +186,218 @@ export function detailedGarment(mesh,posed,level,cut,settings,pose,worldScale){
 }
 
 
-// Screened Poisson integration of tangent-space normal slopes. Unlike a
-// displacement map, a normal map has no absolute height; solve for local
-// relief and suppress very broad, ambiguous offsets across the UV atlas.
-export function normalHeights(pixels,w,h,scaleX=1,scaleY=1){
- const n=w*h,gx=new Float32Array(n),gy=new Float32Array(n),div=new Float32Array(n);
- const valid=new Uint8Array(n);
- for(let i=0;i<n;i++){
-  const p=i*4,x=pixels[p]/127.5-1,y=pixels[p+1]/127.5-1,z=pixels[p+2]/127.5-1;
-  if(z<.1||pixels[p+3]<128)continue;
-  valid[i]=1;gx[i]=-x*scaleX/Math.max(z,.2);gy[i]=-y*scaleY/Math.max(z,.2);
- }
- // The glTF UV origin is at the upper left. A positive normal component
- // indicates the surface slopes downward along that tangent axis.
- for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){
-  const i=y*w+x;if(valid[i])div[i]=.5*(gx[i+1]-gx[i-1]+gy[i+w]-gy[i-w]);
- }
- let a=new Float32Array(n),b=new Float32Array(n);
- for(let pass=0;pass<80;pass++){
-  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){
-   const i=y*w+x;if(valid[i])b[i]=(a[i-1]+a[i+1]+a[i-w]+a[i+w]-div[i])/4.04;
-  }
-  [a,b]=[b,a];
- }
- // Robust normalization prevents isolated atlas discontinuities from
- // setting the range of the whole texture. Clamp the absolute displacement.
- const samples=[];
- for(let i=0;i<n;i+=4)if(valid[i])samples.push(Math.abs(a[i]));
- samples.sort((x,y)=>x-y);const limit=Math.max(.04,samples[Math.floor(.98*(samples.length-1))]||0);
- for(let i=0;i<n;i++)a[i]=T.MathUtils.clamp(a[i]/limit,-1,1);
- return a;
-}
-
+// Sample the actual tangent-space slope, not a globally normalized UV height
+// map. A normal texture describes a direction, not a height: lengths in UV
+// space can differ wildly from lengths on a miniature's posed surface.
 export function supportsRelief(mesh,material=mesh.material){
  return !!mesh.geometry.attributes.uv&&(Array.isArray(material)?material:[material]).some(m=>m?.normalMap?.image&&m.normalMap.channel===0&&m.normalMapType===T.TangentSpaceNormalMap);
 }
-function normalHeightTexture(material,cache){
+function normalTexture(material,cache){
  const tex=material?.normalMap;
  if(!tex?.image||tex.channel!==0||material.normalMapType!==T.TangentSpaceNormalMap)return null;
  const image=tex.image,sx=material.normalScale?.x??1,sy=material.normalScale?.y??1;
  let entries=cache.get(tex);if(!entries){entries=new Map();cache.set(tex,entries);}
  const key=sx+','+sy;if(entries.has(key))return entries.get(key);
- const ratio=Math.min(1,1024/Math.max(image.width,image.height)),w=Math.max(1,Math.round(image.width*ratio)),h=Math.max(1,Math.round(image.height*ratio));
+ const ratio=Math.min(1,2048/Math.max(image.width,image.height)),w=Math.max(1,Math.round(image.width*ratio)),h=Math.max(1,Math.round(image.height*ratio));
  const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
  const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(image,0,0,w,h);
- const values=normalHeights(ctx.getImageData(0,0,w,h).data,w,h,sx,sy);
- const result={tex,w,h,values};entries.set(key,result);return result;
+ const pixels=ctx.getImageData(0,0,w,h).data,slopes=new Float32Array(w*h*2);
+ for(let i=0;i<w*h;i++){
+  const p=i*4,x=pixels[p]/127.5-1,y=pixels[p+1]/127.5-1,z=pixels[p+2]/127.5-1;
+  if(z<.1||pixels[p+3]<128)continue;
+  slopes[2*i]=T.MathUtils.clamp(-x*sx/Math.max(z,.25),-3,3);
+  slopes[2*i+1]=T.MathUtils.clamp(-y*sy/Math.max(z,.25),-3,3);
+ }
+ const result={tex,w,h,slopes};entries.set(key,result);return result;
 }
-function sampleHeight(map,uv,u,v){
- if(!map)return 0;
- const {tex,w,h,values}=map;
+function sampleSlope(map,uv,out,u,v){
+ if(!map){out.set(0,0);return;}
+ const {tex,w,h,slopes}=map;
  uv.set(u,v);tex.transformUv(uv);
  const x=T.MathUtils.clamp(uv.x*w-.5,0,w-1),y=T.MathUtils.clamp(uv.y*h-.5,0,h-1),i=Math.floor(x),j=Math.floor(y);
  const q=Math.min(i+1,w-1),r=Math.min(j+1,h-1),dx=x-i,dy=y-j;
- return (values[j*w+i]*(1-dx)+values[j*w+q]*dx)*(1-dy)+(values[r*w+i]*(1-dx)+values[r*w+q]*dx)*dy;
+ const a=2*(j*w+i),b=2*(j*w+q),c=2*(r*w+i),d=2*(r*w+q);
+ out.set((slopes[a]*(1-dx)+slopes[b]*dx)*(1-dy)+(slopes[c]*(1-dx)+slopes[d]*dx)*dy,
+  (slopes[a+1]*(1-dx)+slopes[b+1]*dx)*(1-dy)+(slopes[c+1]*(1-dx)+slopes[d+1]*dx)*dy);
+}
+
+// Solve a screened least-squares gradient field on physical mesh vertices.
+// The repeated triangle edges are intentional: both incident UV faces
+// contribute to a shared edge, including at UV chart boundaries. Screen out
+// unsupported low-frequency deformation instead of integrating across atlas
+// padding or rescaling the entire texture to its strongest features.
+export function solveSurfaceHeights(triangles,degree,rhs,screen=.025,passes=64,weights=null,mass=null){
+ const n=rhs.length,x=new Float32Array(n),r=rhs.slice(),p=new Float32Array(n),ap=new Float32Array(n),inv=new Float32Array(n),diag=new Float32Array(n);
+ let rz=0;
+ for(let i=0;i<n;i++){
+  diag[i]=degree[i]+(mass?mass[i]*screen:degree[i]*screen);
+  inv[i]=diag[i]?1/diag[i]:0;p[i]=r[i]*inv[i];rz+=r[i]*p[i];
+ }
+ const initial=rz;if(!initial)return x;
+ // Diagonally preconditioned conjugate gradients converges more evenly on
+ // mixed triangle sizes than local relaxation (which left visible patches
+ // at density transitions).
+ for(let pass=0;pass<passes;pass++){
+  for(let i=0;i<n;i++)ap[i]=p[i]*diag[i];
+  for(let i=0;i<triangles.length;i+=3){
+   const a=triangles[i],b=triangles[i+1],c=triangles[i+2],ab=weights?weights[i]:1,bc=weights?weights[i+1]:1,ca=weights?weights[i+2]:1;
+   ap[a]-=ab*p[b]+ca*p[c];ap[b]-=ab*p[a]+bc*p[c];ap[c]-=bc*p[b]+ca*p[a];
+  }
+  let denom=0;for(let i=0;i<n;i++)denom+=p[i]*ap[i];
+  if(!(denom>0))break;
+  const alpha=rz/denom;let next=0;
+  for(let i=0;i<n;i++){x[i]+=alpha*p[i];r[i]-=alpha*ap[i];next+=r[i]*r[i]*inv[i];}
+  if(next<=initial*1e-7)break;
+  const beta=next/rz;rz=next;
+  for(let i=0;i<n;i++)p[i]=r[i]*inv[i]+beta*p[i];
+ }
+ return x;
+}
+
+// Conforming UV-driven refinement. All faces incident to a selected welded
+// edge share one new position, but retain their own UV midpoint. This spends
+// triangles where the atlas is stretched over large triangles instead of
+// oversampling already dense portions of the model. Split patterns preserve
+// winding for every combination of marked edges (no T-junctions).
+const splitPatterns=[
+ [0,1,2], [0,3,2,3,1,2], [1,4,0,4,2,0],
+ [1,4,3,0,3,4,0,4,2], [2,5,1,5,0,1],
+ [0,3,5,1,2,5,1,5,3], [2,5,4,0,1,4,0,4,5],
+ [0,3,5,1,4,3,2,5,4,3,4,5]
+];
+export function refineReliefUV(data,maps,budget,threshold){
+ const {positions,triangles,uv,groups,handedness,faceIds}=data,n=positions.length/3,faces=triangles.length/3;
+ if(budget<=faces)return data;
+ const key=(a,b)=>Math.min(a,b)*n+Math.max(a,b),edges=new Map();
+ for(const g of groups){
+  const map=maps[g.materialIndex];if(!map)continue;
+  const {tex,w,h}=map;if(tex.matrixAutoUpdate)tex.updateMatrix();const m=tex.matrix.elements;
+  for(let i=g.start;i<g.start+g.count;i+=3)for(let j=0;j<3;j++){
+   const a=i+j,b=i+(j+1)%3,du=uv[2*b]-uv[2*a],dv=uv[2*b+1]-uv[2*a+1];
+   const score=Math.hypot((m[0]*du+m[3]*dv)*w,(m[1]*du+m[4]*dv)*h);
+   if(score<=threshold)continue;
+   const k=key(triangles[a],triangles[b]),old=edges.get(k);
+   if(old)old.score=Math.max(old.score,score);else edges.set(k,{score,count:0,id:-1});
+  }
+ }
+ if(!edges.size)return data;
+ for(let i=0;i<triangles.length;i+=3)for(let j=0;j<3;j++){
+  const e=edges.get(key(triangles[i+j],triangles[i+(j+1)%3]));if(e)e.count++;
+ }
+ let remaining=budget-faces,marked=0;
+ for(const e of [...edges.values()].sort((a,b)=>b.score-a.score)){
+  if(e.count>remaining)continue;e.id=n+marked++;remaining-=e.count;if(!remaining)break;
+ }
+ if(!marked)return data;
+ const outPositions=new Float32Array((n+marked)*3);outPositions.set(positions);
+ for(const [k,e] of edges)if(e.id>=0){
+  const a=Math.floor(k/n),b=k%n;
+  for(let j=0;j<3;j++)outPositions[e.id*3+j]=(positions[a*3+j]+positions[b*3+j])*.5;
+ }
+ const outTriangles=new Uint32Array((budget-remaining)*3),outUV=new Float32Array(outTriangles.length*2);
+ const outSigns=handedness?new Int8Array(outTriangles.length/3):null,outFaces=faceIds?new Uint32Array(outTriangles.length/3):null,outGroups=[];
+ const ids=new Int32Array(6),coords=new Float32Array(12);let cursor=0;
+ for(const g of groups){
+  const start=cursor;
+  for(let i=g.start;i<g.start+g.count;i+=3){
+   let mask=0;
+   for(let j=0;j<3;j++){
+    ids[j]=triangles[i+j];coords[2*j]=uv[2*(i+j)];coords[2*j+1]=uv[2*(i+j)+1];
+    const k=(j+1)%3,e=edges.get(key(triangles[i+j],triangles[i+k]));
+    ids[j+3]=e?.id??-1;if(ids[j+3]>=0)mask|=1<<j;
+    coords[2*(j+3)]=(uv[2*(i+j)]+uv[2*(i+k)])*.5;
+    coords[2*(j+3)+1]=(uv[2*(i+j)+1]+uv[2*(i+k)+1])*.5;
+   }
+   for(const j of splitPatterns[mask]){
+    if(outSigns)outSigns[Math.floor(cursor/3)]=handedness[i/3];
+    if(outFaces)outFaces[Math.floor(cursor/3)]=faceIds[i/3];
+    outTriangles[cursor]=ids[j];outUV[2*cursor]=coords[2*j];outUV[2*cursor+1]=coords[2*j+1];cursor++;
+   }
+  }
+  outGroups.push({start,count:cursor-start,materialIndex:g.materialIndex});
+ }
+ return {positions:outPositions,triangles:outTriangles,uv:outUV,groups:outGroups,handedness:outSigns,faceIds:outFaces};
+}
+
+export function surfaceHeights(positions,triangles,uv,groups,maps,level,handedness,tangentSource=null){
+ const n=positions.length/3,rhs=new Float32Array(n),degree=new Float32Array(n),mass=new Float32Array(n),weights=new Float32Array(triangles.length),coord=new T.Vector2(),slope=new T.Vector2();
+ const p=new T.Vector3(),q=new T.Vector3(),t=new T.Vector3(),b=new T.Vector3(),normal=new T.Vector3(),edge=new T.Vector3();
+ for(const g of groups){
+  const map=maps[g.materialIndex];if(map&&map.tex.matrixAutoUpdate)map.tex.updateMatrix();
+  const start=g.start,end=start+g.count;
+  for(let i=start;i<end;i+=3){
+   const a=triangles[i],b0=triangles[i+1],c=triangles[i+2];
+   p.fromArray(positions,b0*3).sub(edge.fromArray(positions,a*3));
+   q.fromArray(positions,c*3).sub(edge);
+   normal.crossVectors(p,q);const area=normal.length()*.5;
+   if(area<1e-12)continue;normal.multiplyScalar(.5/area);
+   // Area/edge-length² weighting approximates a surface gradient integral
+   // and avoids over-weighting tiny adaptive triangles. The screen uses
+   // lumped vertex area, so its physical radius is independent of density.
+   const weight=l=>T.MathUtils.clamp(area/Math.max(l,1e-16),.025,10);
+   const ab=weight(p.lengthSq()),bc=weight(edge.copy(q).sub(p).lengthSq()),ca=weight(q.lengthSq());
+   weights[i]=ab;weights[i+1]=bc;weights[i+2]=ca;
+   degree[a]+=ab+ca;degree[b0]+=ab+bc;degree[c]+=bc+ca;
+   mass[a]+=area/3;mass[b0]+=area/3;mass[c]+=area/3;
+   if(!map)continue;
+   const u0=uv[2*i],v0=uv[2*i+1],u1=uv[2*i+2],v1=uv[2*i+3],u2=uv[2*i+4],v2=uv[2*i+5];
+   const du1=u1-u0,dv1=v1-v0,du2=u2-u0,dv2=v2-v0,det=du1*dv2-du2*dv1;
+   if(Math.abs(det)<1e-14)continue;
+   if(!handedness){
+    // Match Three.js' derivative frame for meshes without source tangents:
+    // T/B are the UV gradients, with the common normalization used in GLSL.
+    t.crossVectors(q,normal).multiplyScalar(du1).addScaledVector(edge.crossVectors(normal,p),du2);
+    b.crossVectors(q,normal).multiplyScalar(dv1).addScaledVector(edge,dv2);
+    const len=Math.sqrt(Math.max(t.lengthSq(),b.lengthSq()));if(!len)continue;
+    t.divideScalar(len);b.divideScalar(len);
+   }else{
+    // Interpolate the original posed tangent frame at the refined face's
+    // UV centroid. This tracks the shader's continuous tangent direction
+    // rather than changing abruptly at the original triangle boundaries.
+    // Also retain the artist's explicit tangent.w sign: it need not match
+    // UV winding (the supplied horse is an example).
+    t.set(0,0,0);
+    if(tangentSource){
+     const face=tangentSource.faceIds[i/3],u=tangentSource.uv,k=face*6,f=face*9;
+     const x1=u[k+2]-u[k],y1=u[k+3]-u[k+1],x2=u[k+4]-u[k],y2=u[k+5]-u[k+1],d=x1*y2-y1*x2;
+     if(Math.abs(d)>1e-14){
+      const x=(u0+u1+u2)/3-u[k],y=(v0+v1+v2)/3-u[k+1],v=(x*y2-y*x2)/d,w=(x1*y-y1*x)/d;
+      const s=tangentSource.tangents;
+      t.set(s[f]*(1-v-w)+s[f+3]*v+s[f+6]*w,s[f+1]*(1-v-w)+s[f+4]*v+s[f+7]*w,s[f+2]*(1-v-w)+s[f+5]*v+s[f+8]*w);
+      // Use the local smooth normal, just as the editable shading does.
+      const ns=tangentSource.normals;
+      normal.set(ns[3*a]+ns[3*b0]+ns[3*c],ns[3*a+1]+ns[3*b0+1]+ns[3*c+1],ns[3*a+2]+ns[3*b0+2]+ns[3*c+2]).normalize();
+      t.addScaledVector(normal,-t.dot(normal));
+     }
+    }
+    if(t.lengthSq()<1e-12)t.copy(p).multiplyScalar(dv2).addScaledVector(q,-dv1).multiplyScalar(Math.sign(det));
+    t.normalize();b.crossVectors(normal,t).normalize().multiplyScalar(handedness[i/3]);
+   }
+   // Integrate the slope along each *world-space* edge. The midpoint
+   // samples avoid systematic bias towards UV seams and atlas padding.
+   sampleSlope(map,coord,slope,(u0+u1)*.5,(v0+v1)*.5);
+   let d=(slope.x*t.dot(p)+slope.y*b.dot(p))*ab;rhs[a]-=d;rhs[b0]+=d;
+   edge.copy(q).sub(p);sampleSlope(map,coord,slope,(u1+u2)*.5,(v1+v2)*.5);
+   d=(slope.x*t.dot(edge)+slope.y*b.dot(edge))*bc;rhs[b0]-=d;rhs[c]+=d;
+   sampleSlope(map,coord,slope,(u2+u0)*.5,(v2+v0)*.5);
+   d=(slope.x*t.dot(q)+slope.y*b.dot(q))*ca;rhs[a]-=d;rhs[c]+=d;
+  }
+ }
+ // A local, density-independent radius: estimate scale from total surface
+ // area (stable across refinement), rather than from UV texels or the
+ // vertex count. This also keeps the integration proportional when scaled.
+ const area=mass.reduce((sum,x)=>sum+x,0);
+ const radius=Math.max(1e-8,Math.sqrt(area)*.0075),screen=1/(radius*radius);
+ return solveSurfaceHeights(triangles,degree,rhs,screen,level>=4?72:48,weights,mass);
 }
 
 // Smooth the posed base using Loop subdivision. Weld UV seam duplicates
 // in bind coordinates, interpolate face-varying UVs, and
 // average the relief on shared seam vertices so displacement cannot open them.
-export function importedRelief(mesh,posed,level,strength,material,preview,cache){
+export function importedRelief(mesh,posed,level,strength,material,preview,cache,gain=1){
  const source=mesh.geometry,ref=source.attributes.position,uv=source.attributes.uv;
  const mats=Array.isArray(material)?material:[material];
- const maps=mats.map(m=>normalHeightTexture(m,cache));
+ const maps=mats.map(m=>normalTexture(m,cache));
  const remap=new Uint32Array(ref.count),lookup=new Map(),points=[];
  for(let i=0;i<ref.count;i++){
   const key=[ref.getX(i),ref.getY(i),ref.getZ(i)].map(x=>Math.round(x*1e6)).join(',');
@@ -256,6 +405,16 @@ export function importedRelief(mesh,posed,level,strength,material,preview,cache)
   remap[i]=lookup.get(key);
  }
  const input=source.index?.array||remap.map((_,i)=>i),triangles=[],cornerUV=[],groups=[];
+ const tangent=source.attributes.tangent,handedness=tangent?[]:null,sourceTangents=tangent?[]:null;
+ const posedTangents=tangent?new Float32Array(ref.count*3):null;
+ if(tangent){
+  const begin=new T.Vector3(),end=new T.Vector3(),direction=new T.Vector3();
+  for(let i=0;i<ref.count;i++){
+   begin.fromBufferAttribute(ref,i);end.copy(begin).add(direction.fromBufferAttribute(tangent,i));
+   if(mesh.isSkinnedMesh){mesh.applyBoneTransform(i,begin);mesh.applyBoneTransform(i,end);}
+   end.sub(begin).transformDirection(mesh.matrixWorld).toArray(posedTangents,i*3);
+  }
+ }
  let gi=0;
  for(let i=0;i<input.length;i+=3){
   const a=remap[input[i]],b=remap[input[i+1]],c=remap[input[i+2]];
@@ -264,29 +423,40 @@ export function importedRelief(mesh,posed,level,strength,material,preview,cache)
   const materialIndex=source.groups[gi]?.materialIndex||0,prior=groups.at(-1);
   if(prior?.materialIndex===materialIndex)prior.count+=3;else groups.push({start:triangles.length,count:3,materialIndex});
   triangles.push(a,b,c);
-  for(let j=i;j<i+3;j++)cornerUV.push(uv.getX(input[j]),uv.getY(input[j]));
- }
- const sub=subdivide([Float32Array.from(points)],Uint32Array.from(triangles),level,Float32Array.from(cornerUV));
- const [positions]=sub.layers,n=positions.length/3;
- const result=geometry(positions,sub.triangles),directions=result.attributes.normal.array;
- const sum=new Float32Array(n),count=new Uint32Array(n),coord=new T.Vector2();
- for(const g of groups){
-  const map=maps[g.materialIndex];if(map)map.tex.updateMatrix();
-  const start=g.start*4**level,end=start+g.count*4**level;
-  for(let i=start;i<end;i++){
-   const v=sub.triangles[i];sum[v]+=sampleHeight(map,coord,sub.cornerUV[i*2],sub.cornerUV[i*2+1]);count[v]++;
+  if(handedness)handedness.push(Math.sign(tangent.getW(input[i])+tangent.getW(input[i+1])+tangent.getW(input[i+2]))||1);
+  for(let j=i;j<i+3;j++){
+   const v=input[j];cornerUV.push(uv.getX(v),uv.getY(v));
+   if(sourceTangents)sourceTangents.push(posedTangents[v*3],posedTangents[v*3+1],posedTangents[v*3+2]);
   }
  }
+ // A smooth, uniform base followed by two optional, conforming UV-driven
+ // refinement passes. Keep the same per-primitive triangle budget as the
+ // former uniform subdivision, but allow another level in stretched areas.
+ const baseLevel=Math.max(0,level-1),factor=4**baseLevel;
+ const sub=subdivide([Float32Array.from(points)],Uint32Array.from(triangles),baseLevel,Float32Array.from(cornerUV));
+ const signs=handedness?new Int8Array(sub.triangles.length/3):null,faceIds=signs?new Uint32Array(signs.length):null;
+ if(signs)for(let i=0;i<handedness.length;i++){
+  signs.fill(handedness[i],i*factor,(i+1)*factor);faceIds.fill(i,i*factor,(i+1)*factor);
+ }
+ let data={positions:sub.layers[0],triangles:sub.triangles,uv:sub.cornerUV,groups:groups.map(g=>({start:g.start*factor,count:g.count*factor,materialIndex:g.materialIndex})),handedness:signs,faceIds};
+ const budget=triangles.length/3*4**level,threshold=level>=4?1.25:2.5;
+ if(level){
+  data=refineReliefUV(data,maps,Math.floor(data.triangles.length/3+(budget-data.triangles.length/3)*.8),threshold);
+  data=refineReliefUV(data,maps,budget,threshold);
+ }
+ const {positions}=data,n=positions.length/3;
+ const result=geometry(positions,data.triangles),directions=result.attributes.normal.array;
+ const tangentSource=data.faceIds?{faceIds:data.faceIds,uv:cornerUV,tangents:sourceTangents,normals:directions}:null;
+ const heights=surfaceHeights(positions,data.triangles,data.uv,data.groups,maps,level,data.handedness,tangentSource);
  for(let i=0;i<n;i++){
-  const k=i*3,len=Math.hypot(directions[k],directions[k+1],directions[k+2]);
-  if(!len||!count[i])continue;
-  const delta=strength*sum[i]/count[i]/len;
+  const k=i*3;
+  const delta=T.MathUtils.clamp(heights[i]*gain,-strength,strength);
   for(let j=0;j<3;j++)result.attributes.position.array[k+j]+=directions[k+j]*delta;
  }
  result.attributes.position.needsUpdate=true;result.computeVertexNormals();result.computeBoundingBox();result.computeBoundingSphere();
- for(const g of groups)result.addGroup(g.start*4**level,g.count*4**level,g.materialIndex);
+ for(const g of data.groups)result.addGroup(g.start,g.count,g.materialIndex);
  if(!preview)return result;
  const rendered=result.toNonIndexed();result.dispose();
- rendered.setAttribute('uv',new T.Float32BufferAttribute(sub.cornerUV,2));
+ rendered.setAttribute('uv',new T.Float32BufferAttribute(data.uv,2));
  return rendered;
 }

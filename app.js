@@ -418,8 +418,8 @@ function renderGLBAppearance(){
  $('glb-appearance').hidden=kind!=='glb';
  const supported=[...glbMaterials].some(([mesh,m])=>supportsRelief(mesh,m.original));
  $('glb-relief-control').hidden=!supported;
- $('quality').options[1].textContent=supported?'Smooth (≤3 levels)':'Smooth (1 subdivision)';
- $('quality').options[2].textContent=supported?'Fine (≤4 levels)':'Fine (2 subdivisions)';
+ $('quality').options[1].textContent=supported?'Smooth (adaptive)':'Smooth (1 subdivision)';
+ $('quality').options[2].textContent=supported?'Fine (adaptive)':'Fine (2 subdivisions)';
  $('glb-clay').checked=glbAppearance.clay;$('glb-relief').value=glbAppearance.relief;
  $('glb-relief-value').textContent=glbAppearance.relief.toFixed(2);
  for(const [mesh,m] of glbMaterials)mesh.material=glbAppearance.clay?m.neutral:m.original;
@@ -1726,7 +1726,7 @@ function bakePose(level,preview=false){
  const group=new T.Group(),pose=Object.fromEntries(joints.map(j=>[j.id,j.values]));
  const sourceBottom=bound().min.y;
  // Cap additional subdivision globally to keep the raw STL below the
- // server's repair limit. Smooth/Fine target 3/4 levels for low-poly GLBs.
+ // server's repair limit. Smooth/Fine budgets equal 3/4 uniform levels for low-poly GLBs.
  const reliefStrength=level&&kind==='glb'?glbAppearance.relief*1.7/num('height'):0;
  const sourceTriangles=[...glbMaterials.keys()].reduce((n,o)=>n+(o.geometry.index?.count||o.geometry.attributes.position.count)/3,0);
  const reliefLevel=Math.max(0,Math.min(level+2,Math.floor(Math.log(1200000/Math.max(1,sourceTriangles))/Math.log(4))));
@@ -1737,7 +1737,7 @@ function bakePose(level,preview=false){
    for(let i=0;i<count;i++){o.getVertexPosition(i,v);v.applyMatrix4(o.matrixWorld).toArray(points,i*3);}
    const a=accessories.find(a=>a.mesh===o&&a.source),glb=glbMaterials.get(o);let g,material=o.material;
    if(glb&&reliefStrength&&supportsRelief(o,glb.original)){
-    g=importedRelief(o,points,reliefLevel,reliefStrength,glb.original,preview&&!glbAppearance.clay,glbHeightCache);
+    g=importedRelief(o,points,reliefLevel,reliefStrength,glb.original,preview&&!glbAppearance.clay,glbHeightCache,glbAppearance.relief/.1);
     material=preview?(glbAppearance.clay?glb.detailNeutral:glb.detailOriginal):clay;
    }else if(glb&&preview){
     g=o.geometry.clone();g.setAttribute('position',new T.BufferAttribute(points,3));g.computeVertexNormals();g.deleteAttribute('tangent');

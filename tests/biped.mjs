@@ -55,7 +55,7 @@ if(process.argv[2]){
  // WebGL. Only presentation callbacks are stubbed.
  const app=fs.readFileSync(new URL('../app.js',import.meta.url),'utf8');
  const {apply,preset,setHandCurl,currentHandCurl}=new Function('T','adaptedRotation','joints','model','rigAdapter',`
-  let loading=false,kind='glb',shoulderAssist=null,accessories=[];
+  let loading=false,kind='glb',shoulderAssist=null,extraction=null,accessories=[];
   const rad=T.MathUtils.degToRad,angleLimit=(j,i,v)=>v,finishDrag=()=>{},align=()=>model.updateMatrixWorld(true),renderSliders=()=>{},msg=()=>{},syncJoint=()=>{},resetJoint=j=>{j.values=j.initial.slice();apply(j)};
   ${app.slice(app.indexOf('function apply(j){'),app.indexOf('// The upstream joint setters'))}
   ${app.slice(app.indexOf('const anatomicalPoses='),app.indexOf('function syncPoseButtons'))}

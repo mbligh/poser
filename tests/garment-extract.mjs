@@ -5,6 +5,7 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {clippedTrousers,fitTrousers,referenceAlignment,referenceClearance,cutSegments,fitReferenceTrousers} from '../garment-extract.js';
 import {garment} from '../clothing.js';
+import {detectRigAdapter} from '../rig-adapter.js';
 import {applyGarmentMask,restoreGarmentMask} from '../garment-mask.js';
 import {addSkinUV,smoothSkinNormals} from '../appearance.js';
 import {smoothBody,detailedGarment} from '../surface-detail.js';
@@ -164,9 +165,38 @@ refMesh.userData.fit(.001,.002);
 assert(refMesh.geometry.attributes.position.array.every(Number.isFinite));
 assert.equal(refMesh.userData.detailSurface.n,seatSource.vertices.length);
 const exact=ref.source.obj.split('\n').filter(l=>l.startsWith('v ')).map(l=>new T.Vector3(...l.slice(2).split(' ').map(x=>Number(x)/10)));
-const errors=exact.map((p,i)=>alignment.forward(p).distanceTo(seatSource.vertices[i]));
+function mappedSource(record,aligned,points){
+ const records=record.source.mapping.split('\n').slice(2).map(l=>l.split(' ').map(Number));
+ return records.map((m,i)=>{
+  const ids=m.slice(0,3),weights=m.slice(3,6),indices=ids.map(id=>rig.skinIndex[id]),sourceAnchor=new T.Vector3(),refAnchor=new T.Vector3();
+  indices.forEach((v,j)=>{sourceAnchor.addScaledVector(aligned.positions[v],weights[j]);refAnchor.addScaledVector(new T.Vector3().fromArray(rig.points,ids[j]*3),weights[j]);});
+  return sourceAnchor.add(aligned.offset(indices,weights,points[i].clone().sub(refAnchor)));
+ });
+}
+const errors=mappedSource(ref,alignment,exact).map((p,i)=>p.distanceTo(seatSource.vertices[i]));
+// The mapped shoulder/elbow/wrist, hip/knee/ankle transforms must agree
+// with the source landmarks, including their depth and lateral stance.
+const sourceBones=new Map([...detectRigAdapter(source).byBone].map(([b,j])=>[j.id,b]));
+const point=id=>rig.pivots.find(p=>(p.bone.userData.name||p.bone.name)===id).world;
+for(const side of ['L','R'])for(const [a,b] of [['upperarm01','lowerarm01'],['lowerarm01','wrist'],['upperleg01','lowerleg01'],['lowerleg01','foot']]){
+ const id=a+'.'+side,end=b+'.'+side,t=alignment.transforms.get(id);
+ for(const joint of [id,end]){
+  const mapped=point(joint).clone().applyMatrix3(t.linear).add(t.translation);
+  assert(mapped.distanceTo(sourceBones.get(joint).getWorldPosition(new T.Vector3()))<1e-6,'3D segment landmark '+joint);
+ }
+}
+for(const id of ['spine01','neck01']){
+ assert(alignment.torso(point(id)).point.distanceTo(sourceBones.get(id).getWorldPosition(new T.Vector3()))<1e-6,'Torso centerline landmark '+id);
+}
+
 console.log('Reference workflow: cut line segments',cutLines.length/6,'clearance flags',flags.filter(Boolean).length,'adjusted garment vertices',ref.corrected,'mean roundtrip error (source units)',errors.reduce((a,b)=>a+b,0)/errors.length);
 assert(errors.filter(e=>e<.005*alignment.scale).length>exact.length*.5,'most outer sculpt should round trip without changing the source');
+assert(alignment.torso(point('head')).point.distanceTo(alignment.headAnchor)<1e-6);
+for(const side of ['L','R']){
+ const t=alignment.transforms.get('foot.'+side),p=point('foot.'+side);
+ assert(p.clone().applyMatrix3(t.linear).add(t.translation).distanceTo(sourceBones.get('foot.'+side).getWorldPosition(new T.Vector3()))<1e-6);
+ assert(Math.abs(new T.Vector3(0,1,0).applyMatrix3(t.linear).y-alignment.scale)<1e-6,'Foot sole remains level in standing alignment');
+}
 const refBefore=refMesh.geometry.attributes.position.array.slice();
 rig.points=Float32Array.from(base,(v,i)=>i%3===0?v*.9:v);
 const narrower=referenceAlignment(source,rig);
@@ -174,7 +204,7 @@ assert(narrower.positions.some((p,i)=>p.distanceTo(alignment.positions[i])>.005)
 const narrowRef=fitReferenceTrousers(seatSource,rig,narrower,{minimum:2});
 const narrowMesh=garment(rig,narrowRef.source);
 narrowMesh.userData.fit(0,.002);
-const reconstructed=Array.from({length:seatSource.vertices.length},(_,i)=>narrower.forward(new T.Vector3().fromBufferAttribute(narrowMesh.geometry.attributes.position,i)));
+const reconstructed=mappedSource(narrowRef,narrower,Array.from({length:seatSource.vertices.length},(_,i)=>new T.Vector3().fromBufferAttribute(narrowMesh.geometry.attributes.position,i)));
 const reconstructionErrors=reconstructed.map((p,i)=>p.distanceTo(seatSource.vertices[i]));
 assert(reconstructionErrors.filter(e=>e<.005*narrower.scale).length>seatSource.vertices.length*.5,'same morphed reference reconstructs the source outer surface');
 narrowMesh.geometry.dispose();

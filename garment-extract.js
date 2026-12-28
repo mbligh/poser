@@ -20,41 +20,144 @@ function legs(points){
 }
 function mid(l,key){return average(l.L[key],l.R[key]);}
 
-// Align a manually morphed HM08 reference to the standing source. Vertical
-// bone landmarks are matched piecewise; each leg follows its own stance.
-// The inverse is used for extracting offsets in HM08 anatomical coordinates,
-// so fitting the proxy by hand does not also bake its body shape into clothes.
+// Retarget the manually morphed anatomical reference using its actual
+// skin weights. Each native bone segment is mapped in 3D to the corresponding
+// source joint pair, including rest-pose angle and length differences.
+// The torso uses a shared anatomical centerline: Biped Spine1 is not at
+// the same anatomical height as HM08's waist, so matching names alone
+// would badly stretch the abdomen.
 export function referenceAlignment(model,rig){
  model.updateMatrixWorld(true);
  const adapter=detectRigAdapter(model);
  if(!adapter)throw Error('A supported neutral Biped source is required.');
- const bones=new Map([...adapter.byBone].map(([b,j])=>[j.id,b]));
- const source=id=>bones.get(id).getWorldPosition(new T.Vector3());
- const target=id=>{
-  const p=rig.pivots.find(p=>(p.bone.userData.name||p.bone.name)===id);
-  return (p.morphed||p.world).clone();
- };
+ const sourceBones=new Map([...adapter.byBone].map(([b,j])=>[j.id,b]));
+ const sourceMap=new Map([...sourceBones].map(([id,b])=>[id,b.getWorldPosition(new T.Vector3())]));
+ const name=b=>b.userData.name||b.name;
+ const targetMap=new Map(rig.pivots.map(p=>[name(p.bone),(p.morphed||p.world).clone()]));
+ const source=id=>sourceMap.get(id),target=id=>targetMap.get(id);
  const from=legs(target),to=legs(source),fh=mid(from,'hip'),th=mid(to,'hip'),fa=mid(from,'ankle'),ta=mid(to,'ankle');
- const neutral=legs(id=>rig.pivots.find(p=>(p.bone.userData.name||p.bone.name)===id).world.clone());
+ const neutral=legs(id=>rig.pivots.find(p=>name(p.bone)===id).world.clone());
  const scale=(th.y-ta.y)/(mid(neutral,'hip').y-mid(neutral,'ankle').y);
- const fy=[fa.y,mid(from,'knee').y,fh.y,target('neck01').y],ty=[ta.y,mid(to,'knee').y,th.y,source('neck01').y];
- if(!(scale>0)||fy.some((y,i)=>i&&y<=fy[i-1])||ty.some((y,i)=>i&&y<=ty[i-1]))throw Error('Use a neutral standing model and plausible body dimensions.');
- const blend=y=>1-T.MathUtils.smoothstep(y,fh.y-.27*(fh.y-fa.y),fh.y-.12*(fh.y-fa.y));
- function centers(y,z,side){
-  const split=blend(y);
-  return [fh.clone().lerp(section(from[side],y),split),th.clone().lerp(section(to[side],z),split)];
+ if(!(scale>0&&Number.isFinite(scale)))throw Error('Use a neutral standing source model.');
+ const transforms=new Map(),matrix=new T.Matrix3(),vec=new T.Vector3();
+ function segment(a,b,c,d,transverse=scale){
+  if(!a||!b||!c||!d)return null;
+  const u=b.clone().sub(a),v=d.clone().sub(c),length=u.length(),dest=v.length();
+  if(length<1e-6||dest<1e-6)return null;
+  u.divideScalar(length);v.divideScalar(dest);
+  // Stretch along the segment only, then rotate its direction. Transverse
+  // body dimensions remain editable through the MakeHuman morph sliders.
+  const k=dest/length-transverse,x=u.x,y=u.y,z=u.z;
+  const stretch=new T.Matrix3().set(transverse+k*x*x,k*x*y,k*x*z,k*y*x,transverse+k*y*y,k*y*z,k*z*x,k*z*y,transverse+k*z*z);
+  const rotation=new T.Matrix3().setFromMatrix4(new T.Matrix4().makeRotationFromQuaternion(new T.Quaternion().setFromUnitVectors(u,v)));
+  const linear=rotation.multiply(stretch),translation=c.clone().sub(a.clone().applyMatrix3(linear));
+  return {linear,translation};
  }
- function forward(p){
-  const y=piecewise(p.y,fy,ty),[a,b]=centers(p.y,y,p.x>=fh.x?'L':'R');
-  return new T.Vector3(b.x+(p.x-a.x)*scale,y,b.z+(p.z-a.z)*scale);
+ const chain=(a,b,c=a,d=b)=>segment(target(a),target(b),source(c),source(d));
+ // Biped's head pivot is at a different point in the neck/skull than
+ // HM08's. Align the neck height and preserve head length instead of
+ // shortening the neck by several centimeters to match that pivot.
+ const headAnchor=source('head').clone();
+ headAnchor.y=source('neck01').y+(target('head').y-target('neck01').y)*scale;
+ const torsoFrom=[fh,target('spine01'),target('neck01'),target('head')],torsoTo=[th,source('spine01'),source('neck01'),headAnchor];
+ const fy=torsoFrom.map(p=>p.y),ty=torsoTo.map(p=>p.y);
+ if(fy.some((y,i)=>i&&y<=fy[i-1])||ty.some((y,i)=>i&&y<=ty[i-1]))throw Error('Use a neutral standing source model and plausible body dimensions.');
+ const hipScale=to.L.hip.distanceTo(to.R.hip)/from.L.hip.distanceTo(from.R.hip);
+ const shoulderScale=source('upperarm01.L').distanceTo(source('upperarm01.R'))/target('upperarm01.L').distanceTo(target('upperarm01.R'));
+ function torso(p){
+  let k=0;while(k<fy.length-2&&p.y>fy[k+1])k++;
+  const df=fy[k+1]-fy[k],dt=ty[k+1]-ty[k],t=(p.y-fy[k])/df;
+  const a=torsoFrom[k],b=torsoFrom[k+1],c=torsoTo[k],d=torsoTo[k+1];
+  const w=T.MathUtils.smoothstep(p.y,fy[0],fy[1]),sx=lerp(hipScale,shoulderScale,w);
+  const dw=p.y>fy[0]&&p.y<fy[1]?6*wDerivative(p.y,fy[0],fy[1]):0;
+  const cx=lerp(a.x,b.x,t),cz=lerp(a.z,b.z,t);
+  const point=new T.Vector3(lerp(c.x,d.x,t)+(p.x-cx)*sx,lerp(c.y,d.y,t),lerp(c.z,d.z,t)+(p.z-cz)*scale);
+  const linear=new T.Matrix3().set(sx,(d.x-c.x-sx*(b.x-a.x))/df+(p.x-cx)*(shoulderScale-hipScale)*dw,0,
+   0,dt/df,0,0,(d.z-c.z-scale*(b.z-a.z))/df,scale);
+  return {point,linear};
  }
- function inverse(p,side=p.x>=th.x?'L':'R'){
-  const y=piecewise(p.y,ty,fy),[a,b]=centers(y,p.y,side);
-  return new T.Vector3(a.x+(p.x-b.x)/scale,y,a.z+(p.z-b.z)/scale);
+ function wDerivative(y,a,b){const t=(y-a)/(b-a);return t*(1-t)/(b-a);}
+ const assign=(ids,transform)=>{if(transform)for(const id of ids)transforms.set(id,transform);};
+ // Head translation uses its own source landmark; preserve head dimensions
+ // and forward direction rather than stretching the face with the neck.
+ const headLinear=new T.Matrix3().set(scale,0,0,0,scale,0,0,0,scale);
+ const head={linear:headLinear,translation:headAnchor.clone().sub(target('head').clone().applyMatrix3(headLinear))};
+ for(const side of ['L','R']){
+  const id=stem=>stem+'.'+side;
+  const thigh=chain(id('upperleg01'),id('lowerleg01')),calf=chain(id('lowerleg01'),id('foot'));
+  assign([id('upperleg01'),id('upperleg02')],thigh);
+  assign([id('lowerleg01'),id('lowerleg02')],calf);
+  const toes=target(id('toe3-1'))||target(id('toe1-1')),toe=source(id('toe'));
+  // Toe pivots also differ in height between formats (and shoes change
+  // their offset). Match the horizontal foot direction without pitching
+  // the sole into the floor.
+  const ankle=target(id('foot')),destAnkle=source(id('foot'));
+  const flatToe=toes?.clone(),flatDest=toe?.clone();
+  if(flatToe&&flatDest){
+   flatToe.y=ankle.y;flatDest.y=destAnkle.y;
+   const length=flatToe.distanceTo(ankle);
+   const dir=flatDest.clone().sub(destAnkle),len=dir.length();
+   if(len>1e-6)flatDest.copy(destAnkle).addScaledVector(dir,clamp(len,length*scale*.85,length*scale*1.15)/len);
+  }
+  const feet=segment(ankle,flatToe,destAnkle,flatDest);
+  const foot=feet||{linear:headLinear,translation:destAnkle.clone().sub(ankle.clone().applyMatrix3(headLinear))};
+  assign([id('foot'),...rig.pivots.map(p=>name(p.bone)).filter(n=>n.startsWith('toe')&&n.endsWith('.'+side))],foot);
+  const upper=chain(id('upperarm01'),id('lowerarm01')),lower=chain(id('lowerarm01'),id('wrist'));
+  const shoulder=chain(id('clavicle'),id('upperarm01'));
+  assign([id('clavicle')],shoulder||upper);
+  assign([id('shoulder01'),id('upperarm01'),id('upperarm02')],upper);
+  assign([id('lowerarm01'),id('lowerarm02')],lower);
+  const hand=chain(id('wrist'),id('finger3-1'))||lower;
+  assign([id('wrist'),...Array.from({length:4},(_,i)=>id('metacarpal'+(i+1)))],hand);
+  for(let f=1;f<=5;f++){
+   const a=id('finger'+f+'-1'),b=id('finger'+f+'-2'),c=id('finger'+f+'-3');
+   assign([a],chain(a,b)||hand);
+   assign([b,c],chain(b,c)||hand);
+  }
  }
- const positions=rig.indices.map(i=>forward(new T.Vector3().fromArray(rig.points,i*3)));
- const lower=rig.indices.map(i=>Math.abs(rig.base[3*i])<.32&&rig.base[3*i+1]<.25);
- return {positions,scale,forward,inverse,sourceHip:th,sourceAnkle:ta,lower};
+ // Facial and jaw bones inherit the head transform; the spine, pelvis and
+ // breast helpers use the shared torso mapping rather than unrelated limbs.
+ const headBone=rig.pivots.find(p=>name(p.bone)==='head')?.bone;
+ for(const p of rig.pivots){
+  let b=p.bone;while(b&&b!==headBone)b=b.parent;
+  if(b===headBone)transforms.set(name(p.bone),head);
+ }
+ const skinIndex=rig.mesh.geometry.attributes.skinIndex,skinWeight=rig.mesh.geometry.attributes.skinWeight,bones=rig.mesh.skeleton.bones;
+ const positions=[],linears=[],lower=[];
+ // Reuse the same skin transform for welded UV copies. A shared vertex must
+ // not split simply because the material atlas duplicates its index.
+ const cache=new Map();
+ for(let i=0;i<rig.indices.length;i++){
+  const id=rig.indices[i];
+  let result=cache.get(id);
+  if(!result){
+   const p=new T.Vector3().fromArray(rig.points,id*3),body=torso(p),point=new T.Vector3(),linear=new T.Matrix3().multiplyScalar(0);
+   let total=0,legWeight=0,armWeight=0;
+   for(let k=0;k<4;k++){
+    const w=skinWeight.getComponent(i,k);if(w<=0)continue;
+    const n=name(bones[skinIndex.getComponent(i,k)]),tr=transforms.get(n);
+    if(/^(upperleg|lowerleg|foot|toe)/.test(n))legWeight+=w;
+    if(/^(upperarm|lowerarm|wrist|finger|metacarpal|clavicle|shoulder)/.test(n))armWeight+=w;
+    if(tr){point.addScaledVector(vec.copy(p).applyMatrix3(tr.linear).add(tr.translation),w);matrix.copy(tr.linear);}
+    else{point.addScaledVector(body.point,w);matrix.copy(body.linear);}
+    for(let n=0;n<9;n++)linear.elements[n]+=matrix.elements[n]*w;
+    total+=w;
+   }
+   if(total<1e-8){point.copy(body.point);linear.copy(body.linear);}
+   else{point.multiplyScalar(1/total);linear.multiplyScalar(1/total);}
+   result={point,linear,lower:armWeight<.25&&(legWeight>.25||Math.abs(rig.base[3*id])<.32&&rig.base[3*id+1]<.25)};
+   cache.set(id,result);
+  }
+  positions.push(result.point);linears.push(result.linear);lower.push(result.lower);
+ }
+ function offset(indices,weights,delta,inverse=false){
+  const linear=new T.Matrix3().multiplyScalar(0);
+  indices.forEach((i,j)=>{for(let k=0;k<9;k++)linear.elements[k]+=linears[i].elements[k]*weights[j];});
+  if(Math.abs(linear.determinant())<1e-8)return delta.clone().multiplyScalar(inverse?1/scale:scale);
+  if(inverse)linear.invert();
+  return delta.clone().applyMatrix3(linear);
+ }
+ return {positions,linears,scale,offset,sourceHip:th,sourceAnkle:ta,lower,transforms,torso,headAnchor};
 }
 
 // Y-binned surface index. Exact nearest triangle, expanding beyond the
@@ -125,14 +228,13 @@ export function fitReferenceTrousers(extracted,rig,alignment,{minimum=2}={}){
   if(signed<clearance){p.addScaledVector(face.normal,clearance-signed);corrected++;}
   const weights=face.tri.getBarycoord(point,new T.Vector3()).toArray();
   const ids=face.ids.map(i=>rig.indices[i]);
-  const anchor=new T.Vector3(),base=new T.Vector3(),temp=new T.Vector3();
+  const base=new T.Vector3(),temp=new T.Vector3();
   ids.forEach((id,i)=>{
-   anchor.addScaledVector(temp.fromArray(rig.points,id*3),weights[i]);
    base.addScaledVector(temp.fromArray(rig.base,id*3),weights[i]);
   });
   // Compute the offset relative to the manually shaped reference body,
   // then add it to neutral HM08 so existing morph/skin transfer works.
-  const offset=alignment.inverse(p).sub(anchor);
+  const offset=alignment.offset(face.ids,weights,p.clone().sub(point),true);
   pos.push(base.clone().add(offset));anchors.push({ids,weights,base,margin:Math.max(0,signed-clearance)/alignment.scale});
  }
  // Recover optional texture relief in the final anatomical coordinates.

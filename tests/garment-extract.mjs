@@ -130,6 +130,23 @@ const rimMax=Math.max(...rimDistances);
 console.log('Waist edge surface gap max (mm):',rimMax*1000);
 assert(rimMax<.013,'The waistband must hug the body within 13 mm of the surface');
 
+// Regression: the high-waist, zero-relief extraction should not inherit
+// the source character's broad seat shape. Compare an intentionally loose
+// seat to the default fit, without changing the source folds or waist cut.
+const seatSource=clippedTrousers(source,{waist:105,hem:-4,relief:0});
+const loose=fitTrousers(seatSource,rig,{waistAllowance:2,seatAllowance:60});
+const snug=fitTrousers(seatSource,rig,{waistAllowance:2,seatAllowance:10});
+const objPositions=record=>record.obj.split('\n').filter(l=>l.startsWith('v ')).map(l=>new T.Vector3(...l.slice(2).split(' ').map(x=>Number(x)/10)));
+const loosePos=objPositions(loose),snugPos=objPositions(snug);
+const hipY=rig.pivots.find(p=>(p.bone.userData.name||p.bone.name)==='upperleg01.L').world.y;
+const waistIds=seatSource.vertices.map((p,i)=>Math.abs(p.y-seatSource.top)<1e-6?i:-1).filter(i=>i>=0);
+assert(waistIds.every(i=>loosePos[i].equals(snugPos[i])),'seat allowance must not move waistband vertices');
+assert(loosePos.every((p,i)=>p.y>=hipY-.25-1e-6||p.equals(snugPos[i])),'seat fitting must not move lower legs');
+const rear=points=>Math.min(...points.filter(p=>p.y>hipY-.15&&p.y<hipY+.03).map(p=>p.z));
+const reduction=rear(snugPos)-rear(loosePos);
+console.log('Seat posterior silhouette reduction (mm):',reduction*1000);
+if(/Sports_Female_02/i.test(process.argv[2]))assert(reduction>.008,'Sports Female seat projection should shrink by at least 8 mm');
+assert.throws(()=>fitTrousers(seatSource,rig,{seatAllowance:0}),/Seat allowance/);
 const initial=geometry.array.slice();
 rig.points=Float32Array.from(base,(x,i)=>i%3===0?x*1.15:x);
 clothes.userData.fit(.001,.012);assert.notDeepEqual(geometry.array,initial);

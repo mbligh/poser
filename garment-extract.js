@@ -116,11 +116,40 @@ export function clippedTrousers(model,{waist=97,hem=-4,relief=8,textureCache=new
  return {vertices:refined,triangles,legs:l,top,bottom,span,hip,knee,ankle,heights,relief,hasRelief};
 }
 
+// Low-pass the air gap in physical space, not the mesh itself. Area weighting
+// keeps this correction stable when UV relief adds many small triangles.
+// Subtracting only the broad excess preserves local raised pockets and creases.
+function seatGapField(pos,triangles,anchors,lo,hi){
+ const radius=.075,cell=radius,sigma=.036,weights=new Float64Array(pos.length);
+ for(const [a,b,c] of triangles){
+  const area=new T.Triangle(pos[a],pos[b],pos[c]).getArea()/3;
+  weights[a]+=area;weights[b]+=area;weights[c]+=area;
+ }
+ const bins=new Map(),coord=p=>p.toArray().map(x=>Math.floor(x/cell)),key=(x,y,z)=>x+','+y+','+z;
+ const gaps=pos.map((p,i)=>Math.max(0,p.distanceTo(anchors[i].point)));
+ for(let i=0;i<pos.length;i++){
+  if(pos[i].y<lo-radius||pos[i].y>hi+radius)continue;
+  const k=key(...coord(pos[i]));if(!bins.has(k))bins.set(k,[]);bins.get(k).push(i);
+ }
+ return pos.map((p,i)=>{
+  if(p.y<lo||p.y>hi)return gaps[i];
+  const [x,y,z]=coord(p);let total=0,sum=0;
+  for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)for(let dz=-1;dz<=1;dz++){
+   for(const j of bins.get(key(x+dx,y+dy,z+dz))||[]){
+    const d=p.distanceToSquared(pos[j]);if(d>radius*radius)continue;
+    const w=weights[j]*Math.exp(-d/(2*sigma*sigma));sum+=w*gaps[j];total+=w;
+   }
+  }
+  return total?sum/total:gaps[i];
+ });
+}
+
 // Match the source knee and crotch heights, not just total body height.
 // Separate stance correction for each leg is blended out above the crotch,
 // so the connected pelvis does not split down the middle.
-export function fitTrousers(extracted,rig,{waistAllowance=5}={}){
+export function fitTrousers(extracted,rig,{waistAllowance=5,seatAllowance=10}={}){
  if(!Number.isFinite(waistAllowance)||waistAllowance<2||waistAllowance>40)throw Error('Waist allowance must be between 2 and 40 mm.');
+ if(!Number.isFinite(seatAllowance)||seatAllowance<4||seatAllowance>60)throw Error('Seat allowance must be between 4 and 60 mm.');
  const {vertices,triangles,legs:from,top,bottom,span,hip,knee}=extracted;
  const pivot=id=>{
   const p=rig.pivots.find(p=>(p.bone.userData.name||p.bone.name)===id);
@@ -196,6 +225,23 @@ export function fitTrousers(extracted,rig,{waistAllowance=5}={}){
   anchors.push({ids:best.ids,bary:bary.toArray(),point:nearest.clone(),normal:best.normal});
   pos.push(fitted);
  }
+ // Fit the seat separately from the waistband. The source is a clothed
+ // human surface, so its broad hip anatomy must not become extra fabric on
+ // the new figure. Keep the small-scale variation around the local fit.
+ // Fade into the original trouser shape below the seat, and leave the
+ // precisely fitted waistband alone.
+ const lo=targetCrotch-.12,hi=waistY;
+ const baseline=seatGapField(pos,triangles,anchors,lo,hi);
+ for(let i=0;i<pos.length;i++){
+  const p=pos[i],a=anchors[i];
+  const blend=T.MathUtils.smoothstep(p.y,lo,targetCrotch+.035)*(1-T.MathUtils.smoothstep(p.y,hi-.045,hi-.012));
+  if(!blend)continue;
+  delta.subVectors(p,a.point);
+  const gap=delta.length(),signed=delta.dot(a.normal);
+  if(signed<=.003||gap<1e-8)continue;
+  const correction=Math.min(Math.max(0,baseline[i]-seatAllowance*.001)*blend,gap*(1-.003/signed));
+  p.addScaledVector(delta,-correction/gap);
+ }
  // Apply the recovered texture relief AFTER collision fitting. Otherwise
  // the skin collision step would flatten recessed creases. Fade at the
  // cut edges so the waistband and hems remain clean and snug.
@@ -224,6 +270,6 @@ export function fitTrousers(extracted,rig,{waistAllowance=5}={}){
  const fmt=x=>Number(x.toFixed(7));
  const mapping=['basemesh hm08','verts',...maps.map(m=>m.map(fmt).join(' '))].join('\n');
  const obj=[...pos.map(p=>'v '+p.toArray().map(x=>fmt(x*10)).join(' ')),...triangles.map(f=>'f '+f.map(i=>i+1).join(' '))].join('\n');
- return {mapping,obj,extracted:'biped-trousers-v2',preserveDetail:true,color:0x555b60,
+ return {mapping,obj,extracted:'biped-trousers-v3',preserveDetail:true,color:0x555b60,
   bodyMask:{minY:hemY+.035,maxY:waistY-.018},hideBody:true};
 }

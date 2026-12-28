@@ -1383,7 +1383,7 @@ $('trousers-file').onchange=async e=>{
   const waist=$('trousers-waist').valueAsNumber,hem=$('trousers-hem').valueAsNumber;
   imported=(await gltfLoader().parseAsync(await file.arrayBuffer(),'')).scene;
   if(rig!==bodyRig)return;
-  const extracted=clippedTrousers(imported,{waist,hem,relief:$('trousers-relief').valueAsNumber}),source=fitTrousers(extracted,rig,{waistAllowance:$('trousers-allowance').valueAsNumber});
+  const extracted=clippedTrousers(imported,{waist,hem,relief:$('trousers-relief').valueAsNumber}),source=fitTrousers(extracted,rig,{waistAllowance:$('trousers-allowance').valueAsNumber,seatAllowance:$('trousers-seat').valueAsNumber});
   const name=file.name.replace(/\.glb$/i,'').replace(/[^a-zA-Z0-9 _-]+/g,'_').replace(/^[ _-]+/,'').trim().slice(0,105)||'Imported';
   addClothing({name:name+' trousers',slot:'Legs',source,clearance:.001,thickness:.012});
   msg('Extracted '+extracted.triangles.length+' outer triangles'+(extracted.hasRelief?' · texture relief baked':' · geometry only')+(activeAccessory.source.hideBody?' · body masked':' · body mask disabled'));

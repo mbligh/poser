@@ -26,6 +26,15 @@
 <label>Eye colour <input type="color" id="eye-color" value="#796047"></label>
 <label>Hair colour <input type="color" id="hair-color" value="#594536"></label>
 </details>
+<details id="glb-appearance" hidden open>
+<summary>Imported GLB appearance</summary>
+<label class="toggle"><input type="checkbox" id="glb-clay"> Clay view (retain normal maps)</label>
+<div id="glb-relief-control" hidden>
+<div class="joint-row"><span>Surface relief (print mm)</span><output id="glb-relief-value">0.15</output></div>
+<input aria-label="Surface relief (print mm)" type="range" id="glb-relief" min="0" max="0.5" step="0.01" value="0.15">
+<p class="muted">Experimental: recover geometry from normal maps in Smooth/Fine preview and STL. Draft or zero retains the original mesh. Voxel repair may soften fine relief.</p>
+</div>
+</details>
 <details id="shape" hidden open>
 <summary>Body shape</summary>
 <label>Preset <select id="shape-preset"></select></label>

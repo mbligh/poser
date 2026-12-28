@@ -3,7 +3,7 @@ import { loadSkins, addSkinUV, smoothSkinNormals, skinMaterial, eyeMaterial, rel
 import { catalog, itemsFor, restFrames, buildItem, oppositeBone, mirrorFrame, reflectGeometry, mirrorAttachment, mirrorGrip } from './equipment.js?v=20261226-mirror';
 import { loadDetails, detailOffsets } from './detail-shapes.js';
 import { garment } from './clothing.js?v=20261226-assets';
-import { smoothBody, detailedGarment, foldSettings, hasFolds } from './surface-detail.js';
+import { smoothBody, detailedGarment, foldSettings, hasFolds, supportsRelief, importedRelief } from './surface-detail.js';
 import * as T from 'three';
 import { Male, Female, Child, getStage } from 'mannequin';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -51,6 +51,7 @@ const cesiumNames={Skeleton_torso_joint_1:'Hips',Skeleton_torso_joint_2:'Spine',
  leg_joint_R_1:'Right hip',leg_joint_R_2:'Right knee',leg_joint_R_3:'Right ankle',leg_joint_R_5:'Right foot',leg_joint_L_1:'Left hip',leg_joint_L_2:'Left knee',leg_joint_L_3:'Left ankle',leg_joint_L_5:'Left foot'};
 let drag=null,detailPreview=null,previewRevision=0,previewPending=false;
 let shoulderAssist=null,shoulderSurface=null;
+let glbAppearance={clay:false,relief:.15},glbMaterials=new Map(),glbHeightCache=new WeakMap();
 let model,kind='makehuman',joints=[],selected=null,accessories=[],activeAccessory=null,glbData=null,busy=false,loading=false;
 const rad=T.MathUtils.degToRad, v=new T.Vector3();
 const msg=x=>$('status').textContent=x;
@@ -105,7 +106,7 @@ function partName(j){
 }
 function select(j){
  selected=j;if(j)chooseSlot(slotFor(j),j);renderJoints();renderSliders();syncAxisOptions();
- if(model)model.traverseVisible(o=>{if(o.isMesh&&!o.isSkinnedMesh&&!o.userData.catalog&&!o.userData.equipmentColor)o.material=jointAncestor(o)===j?selectedClay:clay;});
+ if(model)model.traverseVisible(o=>{if(o.isMesh&&!o.isSkinnedMesh&&!o.userData.catalog&&!o.userData.equipmentColor&&!glbMaterials.has(o))o.material=jointAncestor(o)===j?selectedClay:clay;});
  updateHandles();
 }
 function renderJoints(){
@@ -390,6 +391,41 @@ function applyAppearance(){
  clearDetailPreview();
  bodyRig.mesh.material=!bodyRig.appearance.clay&&bodyRig.skinMaterials?bodyRig.skinMaterials:clay;
 }
+// Keep imported materials and texture coordinates on the editable rig.
+function releaseGLBMaterials(){
+ const materials=new Set(),textures=new Set();
+ for(const {original,neutral,detailOriginal,detailNeutral} of glbMaterials.values()){
+  for(const value of [original,neutral,detailOriginal,detailNeutral])for(const m of Array.isArray(value)?value:[value]){
+   if(!m||materials.has(m))continue;materials.add(m);
+   for(const t of Object.values(m))if(t?.isTexture)textures.add(t);
+  }
+ }
+ for(const m of materials)m.dispose();for(const t of textures)t.dispose();
+ glbMaterials=new Map();glbHeightCache=new WeakMap();
+}
+function setupGLBMaterials(mesh){
+ const original=mesh.material;
+ const map=(value,fn)=>Array.isArray(value)?value.map(fn):fn(value);
+ const neutral=map(original,m=>new T.MeshStandardMaterial({
+  color:clay.color,roughness:.75,side:m.side,normalMap:m.normalMap||null,
+  normalMapType:m.normalMapType??T.TangentSpaceNormalMap,normalScale:m.normalScale?.clone()||new T.Vector2(1,1),
+  bumpMap:m.bumpMap||null,bumpScale:m.bumpScale??1
+ }));
+ const physical=m=>{const clone=m.clone();clone.normalMap=null;clone.bumpMap=null;return clone;};
+ glbMaterials.set(mesh,{original,neutral,detailOriginal:map(original,physical),detailNeutral:map(neutral,physical)});
+}
+function renderGLBAppearance(){
+ $('glb-appearance').hidden=kind!=='glb';
+ const supported=[...glbMaterials].some(([mesh,m])=>supportsRelief(mesh,m.original));
+ $('glb-relief-control').hidden=!supported;
+ $('quality').options[1].textContent=supported?'Smooth (≤3 levels)':'Smooth (1 subdivision)';
+ $('quality').options[2].textContent=supported?'Fine (≤4 levels)':'Fine (2 subdivisions)';
+ $('glb-clay').checked=glbAppearance.clay;$('glb-relief').value=glbAppearance.relief;
+ $('glb-relief-value').textContent=glbAppearance.relief.toFixed(2);
+ for(const [mesh,m] of glbMaterials)mesh.material=glbAppearance.clay?m.neutral:m.original;
+}
+$('glb-clay').onchange=()=>{glbAppearance.clay=$('glb-clay').checked;clearDetailPreview();renderGLBAppearance();};
+$('glb-relief').oninput=()=>{glbAppearance.relief=num('glb-relief');clearDetailPreview();$('glb-relief-value').textContent=glbAppearance.relief.toFixed(2);};
 async function renderAppearance(){
  const panel=$('appearance'),rig=bodyRig;panel.hidden=!rig?.skinSupported;
  if(panel.hidden)return;
@@ -451,9 +487,11 @@ async function changeModel(type,data=null){
    if(!count)throw Error('This GLB has no skeleton. Import a rigged GLB or attach an STL component.');
   }else next=new ({male:Male,female:Female,child:Child}[type])();
   const rig=type==='makehuman'?await loadShapeRig(next):null;
-  if(model){clearDetailPreview();releaseSkin(bodyRig?.skinMaterials);root.remove(model);disposable(model);}
+  if(model){clearDetailPreview();releaseSkin(bodyRig?.skinMaterials);root.remove(model);disposable(model);releaseGLBMaterials();}
   root.clear();model=next;kind=type;glbData=data;accessories=[];selected=null;currentProjectName=currentProjectFolder='';
-  root.add(model);model.traverse(o=>{if(o.isMesh){o.material=clay;o.frustumCulled=false;}});
+  glbAppearance={clay:false,relief:.15};
+  root.add(model);model.traverse(o=>{if(o.isMesh){if(kind==='glb')setupGLBMaterials(o);else o.material=clay;o.frustumCulled=false;}});
+  renderGLBAppearance();
   root.position.set(0,0,0);model.updateMatrixWorld(true);
   const bounds=new T.Box3().setFromObject(model,true),sz=bounds.getSize(new T.Vector3()),center=bounds.getCenter(new T.Vector3());
   if(!Number.isFinite(sz.y)||sz.y<=0)throw Error('Invalid character dimensions.');
@@ -1573,7 +1611,7 @@ $('library-file').onchange=async e=>{
 };
 function download(data,name,type){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([data],{type}));a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
 function projectRecord(){
- if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,appearance:bodyRig?bodyRig.appearance:undefined,mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
+ if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
 }
 let currentProjectName='',currentProjectFolder='';
 function saveProject(){
@@ -1640,6 +1678,12 @@ async function loadProject(file){
 }
 async function applyProject(p){if(p.version!==1||!Object.hasOwn(names,p.kind))throw Error('Unsupported project.');
  await changeModel(p.kind,p.glb?unb64(p.glb):null);
+ if(kind==='glb'){
+  glbAppearance.clay=p.glbAppearance?.clay===true;
+  // Old projects retain their original undisplaced STL by default.
+  glbAppearance.relief=Number.isFinite(p.glbAppearance?.relief)?T.MathUtils.clamp(p.glbAppearance.relief,0,.5):0;
+  renderGLBAppearance();
+ }
  if(shoulderAssist)$('shoulder-assist').checked=p.shoulderAssist!==false;
  if(bodyRig&&(p.shape||p.detailShape)){
   for(const [id,value] of Object.entries(p.detailShape||{})){
@@ -1681,19 +1725,29 @@ function clearDetailPreview(){
 function bakePose(level,preview=false){
  const group=new T.Group(),pose=Object.fromEntries(joints.map(j=>[j.id,j.values]));
  const sourceBottom=bound().min.y;
+ // Cap additional subdivision globally to keep the raw STL below the
+ // server's repair limit. Smooth/Fine target 3/4 levels for low-poly GLBs.
+ const reliefStrength=level&&kind==='glb'?glbAppearance.relief*1.7/num('height'):0;
+ const sourceTriangles=[...glbMaterials.keys()].reduce((n,o)=>n+(o.geometry.index?.count||o.geometry.attributes.position.count)/3,0);
+ const reliefLevel=Math.max(0,Math.min(level+2,Math.floor(Math.log(1200000/Math.max(1,sourceTriangles))/Math.log(4))));
  try{
   root.traverseVisible(o=>{
    if(!o.isMesh)return;
    const count=o.geometry.attributes.position.count,points=new Float32Array(count*3);
    for(let i=0;i<count;i++){o.getVertexPosition(i,v);v.applyMatrix4(o.matrixWorld).toArray(points,i*3);}
-   const a=accessories.find(a=>a.mesh===o&&a.source);let g;
-   if(level&&o===bodyRig?.mesh)g=smoothBody(o,points,level,preview&&Array.isArray(o.material)&&!blendHead(),shoulderSurface?.reference(o));
+   const a=accessories.find(a=>a.mesh===o&&a.source),glb=glbMaterials.get(o);let g,material=o.material;
+   if(glb&&reliefStrength&&supportsRelief(o,glb.original)){
+    g=importedRelief(o,points,reliefLevel,reliefStrength,glb.original,preview&&!glbAppearance.clay,glbHeightCache);
+    material=preview?(glbAppearance.clay?glb.detailNeutral:glb.detailOriginal):clay;
+   }else if(glb&&preview){
+    g=o.geometry.clone();g.setAttribute('position',new T.BufferAttribute(points,3));g.computeVertexNormals();g.deleteAttribute('tangent');
+   }else if(level&&o===bodyRig?.mesh)g=smoothBody(o,points,level,preview&&Array.isArray(o.material)&&!blendHead(),shoulderSurface?.reference(o));
    else if(level&&a&&o.userData.detailSurface)g=detailedGarment(o,points,level,a.source.cut,a.folds,pose,o.getWorldScale(new T.Vector3()).x);
    else{
     g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(points,3));
     if(o.geometry.index)g.setIndex(o.geometry.index.clone());g.computeVertexNormals();
    }
-   const baked=new T.Mesh(g,Array.isArray(o.material)&&(!preview||(o===bodyRig?.mesh&&blendHead()))?clay:o.material);
+   const baked=new T.Mesh(g,Array.isArray(material)&&(!preview||(o===bodyRig?.mesh&&blendHead()))?clay:material);
    baked.userData.sourceMesh=o;group.add(baked);
   });
   // Subdivision can lift the soles slightly. Retain the original figure /

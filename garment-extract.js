@@ -125,6 +125,15 @@ export const referenceJoints=[
    [id('upperleg01'),label+'hip','spine05'],[id('lowerleg01'),label+'knee',id('upperleg01')],[id('foot'),label+'ankle',id('lowerleg01')]];
  })
 ];
+export const referenceOffsetLimit=75; // model mm
+export function sanitizeReferenceOffsets(offsets){
+ const clean={};
+ for(const [id] of referenceJoints)if(Array.isArray(offsets?.[id])&&offsets[id].length===3&&offsets[id].every(Number.isFinite)){
+  const v=offsets[id].map(x=>clamp(x,-referenceOffsetLimit,referenceOffsetLimit));
+  if(v.some(x=>x!==0))clean[id]=v;
+ }
+ return clean;
+}
 export function sanitizeReferencePose(pose){
  const clean={};
  for(const [id] of referenceJoints)if(Array.isArray(pose?.[id])&&pose[id].length===3&&pose[id].every(Number.isFinite)){
@@ -212,7 +221,7 @@ function legProfileAt(samples,manual,a,b,y,z,scale){
 // The torso uses a shared anatomical centerline: Biped Spine1 is not at
 // the same anatomical height as HM08's waist, so matching names alone
 // would badly stretch the abdomen.
-export function referenceAlignment(model,rig,{correctTorso=true,refit=false,fitSamples=null,pose={},legSource=null,refitLegs=false,legSamples=null,correctLegs=true,legProfile=null}={}){
+export function referenceAlignment(model,rig,{correctTorso=true,refit=false,fitSamples=null,pose={},jointOffsets={},legSource=null,refitLegs=false,legSamples=null,correctLegs=true,legProfile=null}={}){
  model.updateMatrixWorld(true);
  const adapter=detectRigAdapter(model);
  if(!adapter)throw Error('A supported neutral Biped source is required.');
@@ -328,6 +337,23 @@ export function referenceAlignment(model,rig,{correctTorso=true,refit=false,fitS
   corrections.set(id,{matrix,linear});
   referencePositions.set(id,pivot.clone().applyMatrix4(parentMatrix));
  }
+ // Joint translations are absolute offsets in the aligned model axes,
+ // applied after hierarchical rotations. Unlike a joint rotation, moving
+ // the knee does not drag the ankle: remap both adjacent segments to their
+ // edited endpoints, retaining transverse dimensions.
+ const offsets=sanitizeReferenceOffsets(jointOffsets),offsetTransforms=new Map();
+ if(Object.keys(offsets).length){
+  const original=new Map(referencePositions);
+  for(const [id,p] of original)referencePositions.set(id,p.clone().add(new T.Vector3(...(offsets[id]||[0,0,0])).multiplyScalar(.001*scale)));
+  const next=new Map([['spine05','spine03'],['spine03','spine01'],['spine01','neck01'],['neck01','head']]);
+  for(const side of ['L','R'])for(const [a,b] of [['upperleg01','lowerleg01'],['lowerleg01','foot'],['clavicle','upperarm01'],['upperarm01','lowerarm01'],['lowerarm01','wrist']])next.set(a+'.'+side,b+'.'+side);
+  for(const [id,a] of original){
+   const end=next.get(id),b=original.get(end),c=referencePositions.get(id),d=referencePositions.get(end);
+   if(a.equals(c)&&(!b||b.equals(d)))continue;
+   const affine=b?segment(a,b,c,d,1):null;
+   offsetTransforms.set(id,affine||{linear:new T.Matrix3(),translation:c.clone().sub(a)});
+  }
+ }
  // Map HM08 helper/face/finger bones to their correction joint; use the
  // anatomical hierarchy for spine, neck and pelvis weights.
  const owners=new Map();
@@ -346,7 +372,7 @@ export function referenceAlignment(model,rig,{correctTorso=true,refit=false,fitS
   else if(/^(spine01|spine02|breast)/.test(n))id='spine01';
   else if(/^(spine03|spine04)/.test(n))id='spine03';
   else id='spine05';
-  owners.set(n,corrections.get(id)||corrections.get('spine05'));
+  owners.set(n,corrections.has(id)?id:'spine05');
  }
  const hasPose=Object.keys(cleanPose).length>0;
  const skinIndex=rig.mesh.geometry.attributes.skinIndex,skinWeight=rig.mesh.geometry.attributes.skinWeight,bones=rig.mesh.skeleton.bones;
@@ -367,12 +393,15 @@ export function referenceAlignment(model,rig,{correctTorso=true,refit=false,fitS
     if(/^(upperarm|lowerarm|wrist|finger|metacarpal|clavicle|shoulder)/.test(n))armWeight+=w;
     if(tr){vec.copy(p).applyMatrix3(tr.linear).add(tr.translation);matrix.copy(tr.linear);}
     else{vec.copy(body.point);matrix.copy(body.linear);}
-    if(hasPose){const correction=owners.get(n)||corrections.get('spine05');vec.applyMatrix4(correction.matrix);matrix.premultiply(correction.linear);}
+    const owner=owners.get(n)||'spine05';
+    if(hasPose){const correction=corrections.get(owner);vec.applyMatrix4(correction.matrix);matrix.premultiply(correction.linear);}
+    const shift=offsetTransforms.get(owner);
+    if(shift){vec.applyMatrix3(shift.linear).add(shift.translation);matrix.premultiply(shift.linear);}
     point.addScaledVector(vec,w);
     for(let n=0;n<9;n++)linear.elements[n]+=matrix.elements[n]*w;
     total+=w;
    }
-   if(total<1e-8){point.copy(body.point);linear.copy(body.linear);if(hasPose){const c=corrections.get('spine05');point.applyMatrix4(c.matrix);linear.premultiply(c.linear);}}
+   if(total<1e-8){point.copy(body.point);linear.copy(body.linear);if(hasPose){const c=corrections.get('spine05');point.applyMatrix4(c.matrix);linear.premultiply(c.linear);}const shift=offsetTransforms.get('spine05');if(shift){point.applyMatrix3(shift.linear).add(shift.translation);linear.premultiply(shift.linear);}}
    else{point.multiplyScalar(1/total);linear.multiplyScalar(1/total);}
    result={point,linear,sideWeight:sideWeight.map(w=>w/Math.max(total,1e-8)),lower:armWeight<.25&&(legWeight>.25||Math.abs(rig.base[3*id])<.32&&rig.base[3*id+1]<.25)};
    cache.set(id,result);

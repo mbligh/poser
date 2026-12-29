@@ -263,6 +263,29 @@ const profiledPose=referenceAlignment(source,rig,{pose:{'upperleg01.L':[4,0,0]},
 const profiledGarment=fitReferenceTrousers(seatSource,rig,profiledPose,{minimum:2});
 const profileErrors=mappedSource(profiledGarment,profiledPose,objPositions(profiledGarment.source)).map((p,i)=>p.distanceTo(seatSource.vertices[i]));
 assert(profileErrors.filter(e=>e<.005*profiledPose.scale).length>seatSource.vertices.length*.5,'Profile/pose corrections must round-trip offsets');
+// A translated knee should refit both thigh and calf, not translate the
+// entire downstream chain as a rotation would.
+const kneeOffsets={'lowerleg01.L':[18,7,-24]};
+const shifted=referenceAlignment(source,rig,{jointOffsets:kneeOffsets});
+const kneeDelta=new T.Vector3(18,7,-24).multiplyScalar(.001*alignment.scale);
+assert(shifted.referencePositions.get('lowerleg01.L').distanceTo(leftKnee.clone().add(kneeDelta))<1e-8);
+for(const [id,p] of alignment.referencePositions)if(id!=='lowerleg01.L')assert(p.equals(shifted.referencePositions.get(id)),id+' must remain fixed');
+assert(middleThigh.some(i=>shifted.positions[i].distanceTo(alignment.positions[i])>.005*alignment.scale));
+const calfCenter=leftKnee.clone().lerp(alignment.referencePositions.get('foot.L'),.5);
+assert(alignment.positions.some((p,i)=>p.distanceTo(calfCenter)<.07*alignment.scale&&shifted.positions[i].distanceTo(p)>.005*alignment.scale),'Calf must follow shifted knee');
+assert(rightThigh.every(i=>shifted.positions[i].distanceTo(alignment.positions[i])<.002*alignment.scale));
+for(const [id,b] of sourceBones)assert(b.getWorldPosition(new T.Vector3()).distanceTo(originalSource.get(id))<1e-8);
+const shiftedPoseOptions={pose:{'upperleg01.L':[4,0,0]},jointOffsets:kneeOffsets,legProfile:profile,refitLegs:true,legSource:seatSource};
+const shiftedPose=referenceAlignment(source,rig,shiftedPoseOptions);
+const rotatedOnly=referenceAlignment(source,rig,{pose:shiftedPoseOptions.pose});
+assert(shiftedPose.referencePositions.get('lowerleg01.L').distanceTo(rotatedOnly.referencePositions.get('lowerleg01.L').clone().add(kneeDelta))<1e-8);
+assert(shiftedPose.referencePositions.get('foot.L').equals(rotatedOnly.referencePositions.get('foot.L')));
+const shiftedRef=fitReferenceTrousers(seatSource,rig,shiftedPose,{minimum:2});
+const shiftedErrors=mappedSource(shiftedRef,shiftedPose,objPositions(shiftedRef.source)).map((p,i)=>p.distanceTo(seatSource.vertices[i]));
+assert(shiftedErrors.filter(e=>e<.005*shiftedPose.scale).length>seatSource.vertices.length*.5,'Joint translation included in inverse garment offsets');
+const restoredShift=referenceAlignment(source,rig,{...shiftedPoseOptions,refitLegs:false,legSamples:shiftedPose.legRegistration});
+assert(restoredShift.positions.every((p,i)=>p.distanceTo(shiftedPose.positions[i])<1e-8));
+console.log('Independent joint offsets: adjacent segments, fixed neighbors, unchanged source, profile refit and extraction round-trip passed');
 const reset=referenceAlignment(source,rig,{pose:{}});
 assert(reset.positions.every((p,i)=>p.distanceTo(alignment.positions[i])<1e-8));
 console.log('Refit calibration, saved samples, independent hierarchical pose, and posed garment offsets passed');

@@ -22,7 +22,7 @@ const joints=[parent,weighted,unused,external,rigid].map(object=>({id:object.nam
 const handles=new T.Group(),handleGeo=new T.SphereGeometry(.025),handleMat=new T.MeshBasicMaterial(),activeMat=new T.MeshBasicMaterial();
 for(const j of joints){const p=new T.Mesh(handleGeo,handleMat);p.userData.joint=j;handles.add(p);}
 class Element{
- constructor(){this.children=[];this.classList={toggle(){}};}
+ constructor(){this.children=[];this.classList={toggle(){},add(){}};}
  querySelector(){return null;}
  setAttribute(){}
  append(...children){this.children.push(...children);}
@@ -35,6 +35,7 @@ const app=fs.readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const slice=(a,b)=>app.slice(app.indexOf(a),app.indexOf(b));
 const instance=new Function('$','document','joints','handles','importedInfluencingBones','handleMat','activeMat','T',`
  let selected=joints[0],kind='glb',rigAdapter=null,detailPreview=null,extraction=null;
+ const wholeControl={label:"Whole",whole:true};
  const finishDrag=()=>{},partName=j=>j.label;
  const select=j=>{selected=j;renderJoints();updateHandles();};
  ${slice('function jointInView(j){','const handleGeo=')}
@@ -46,11 +47,12 @@ const instance=new Function('$','document','joints','handles','importedInfluenci
 const shown=()=>handles.children.filter(p=>p.visible).map(p=>p.userData.joint.label);
 instance.renderJoints();instance.updateHandles();
 assert.deepEqual(shown(),['Root','WeightedArm','RigidAnchor']);
-assert.equal($('joints').children.length,3);
+assert.equal($('joints').children.length,4);
+assert.equal($('joints').children[0].textContent,"Whole");
 assert.match($('pose-bone-count').textContent,/3 of 5/);
 const filter=$('pose-bone-filter');
 filter.value='all';filter.onchange();
-assert.equal(shown().length,5);assert.equal($('joints').children.length,5);
+assert.equal(shown().length,5);assert.equal($('joints').children.length,6);
 instance.select(joints[3]);joints[3].values[2]=20;external.rotation.z=.3;
 filter.value='influencing';filter.onchange();
 assert.deepEqual(shown(),['Root','WeightedArm','RigidAnchor']);
@@ -62,7 +64,9 @@ const before=mesh.getVertexPosition(1,new T.Vector3());
 weighted.rotation.z=.6;model.updateMatrixWorld(true);
 assert.ok(mesh.getVertexPosition(1,new T.Vector3()).distanceTo(before)>.1);
 instance.mapped();filter.value='anatomical';filter.onchange();
-assert.deepEqual(shown(),['Root']);assert.equal($('joints').children.length,1);
+assert.deepEqual(shown(),['Root']);assert.equal($('joints').children.length,2);
+$('joints').children[0].onclick();
 filter.value='all';filter.onchange();assert.equal(shown().length,5);
+assert.equal(instance.selected().label,'Whole');
 $('markers').checked=false;instance.updateHandles();assert.equal(handles.visible,false);
 console.log('Pose bone filter: unused control rig, weighted ancestors, rigid anchors, mapped anatomy, reversible handle/list filtering and intact poses passed.');

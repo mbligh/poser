@@ -57,17 +57,18 @@ let body;mh.traverse(o=>{if(o.isSkinnedMesh)body=o;});
 const inverse=body.matrixWorld.clone().invert(),frames=new Map(body.skeleton.bones.map(b=>[b.userData.name||b.name,inverse.clone().multiply(b.matrixWorld)]));
 const poses=JSON.parse(gunzipSync(fs.readFileSync(new URL('../vendor/bundled/poses/stock.json.gz',import.meta.url))));
 const root=new T.Group();root.add(model);root.updateMatrixWorld(true);
-const {apply:applyEditor,applyImportedPose,extraPose,applyExtraPose,resetPose}=new Function('T','joints','rigAdapter','adaptedRotation','applyRigTwists','root','model','canonicalPoseFrames','poseRootRotation','poseRootRecord',`
+const {apply:applyEditor,applyImportedPose,extraPose,applyExtraPose,resetPose,wholeControl,setWholeRotation}=new Function('T','joints','rigAdapter','adaptedRotation','applyRigTwists','root','model','canonicalPoseFrames','poseRootRotation','poseRootRecord',`
  const rad=T.MathUtils.degToRad,angleLimit=(j,i,v)=>v;
  let bodyRig=null,shoulderAssist=null,loading=false,extraction=null;
  const canUseStockPoses=()=>true,gripSides=()=>new Set(),keepGrip=()=>false,finishDrag=()=>{},
   align=()=>root.updateMatrixWorld(true),renderSliders=()=>{},msg=()=>{},
   resetJoint=j=>{j.values=[0,0,0];apply(j);},syncJoint=()=>{};
- ${slice('const poseBoneName=', 'function gripSides()')}
+ const wholeControl={whole:true,object:root,values:[0,0,0],initial:[0,0,0]};
+ ${slice('function setWholeRotation(', 'function gripSides()')}
  ${slice('function apply(j){','// The upstream joint setters')}
  ${slice('function poseAngles(j,q){',"$('apply-stock-pose').onclick")}
  ${slice('function resetPose(){','// Screen-space inverse kinematics')}
- return {apply,applyImportedPose,extraPose,applyExtraPose,resetPose};
+ return {apply,applyImportedPose,extraPose,applyExtraPose,resetPose,wholeControl,setWholeRotation};
 `)(T,joints,adapter,adaptedRotation,applyRigTwists,root,model,frames,poseRootRotation,poseRootRecord);
 function apply(j,angles){j.values=angles;applyEditor(j);model.updateMatrixWorld(true);}
 const neutral=point('wrist.L');
@@ -114,6 +115,7 @@ for(const id of ['fly01','fly02','gym01']){
  const v=vertex();
  applyImportedPose(record,id,true);
  assert.ok(root.quaternion.angleTo(expected)<1e-6,id+' whole-body rotation');
+ assert.ok(wholeControl.values.some(v=>Math.abs(v)>45),'Whole reflects stock orientation');
  assert.deepEqual(joint('spine05').values,hipAngles);
  assert.ok(point('head').distanceTo(p.applyQuaternion(expected))<1e-6);
  assert.ok(attachment.getWorldPosition(new T.Vector3()).distanceTo(a.applyQuaternion(expected))<1e-6);
@@ -133,6 +135,18 @@ resetPose();assert.deepEqual(extraPose(),{});assert.ok(root.quaternion.angleTo(n
 for(const bad of [undefined,null,{}, {root:[0,0,0,0]}, {root:[NaN,0,0,1]}]){
  applyExtraPose(bad);assert.deepEqual(extraPose(),{});
 }
+const hipAngles=joint('spine05').values.slice();
+setWholeRotation([120,-140,95]);
+assert.deepEqual(wholeControl.values,[120,-140,95]);
+assert.deepEqual(joint('spine05').values,hipAngles);
+const wholeSaved=JSON.parse(JSON.stringify({extras:extraPose(),figureRotation:wholeControl.values}));
+const beforeWhole=root.quaternion.clone();
+applyExtraPose();
+applyExtraPose(wholeSaved.extras,wholeSaved.figureRotation);
+assert.deepEqual(wholeControl.values,[120,-140,95]);
+assert.ok(root.quaternion.angleTo(beforeWhole)<1e-7,'saved Euler representation is preserved');
+resetPose();
+assert.deepEqual(wholeControl.values,[0,0,0]);
 assert.match(app,/poseExtras:canUseStockPoses\(\)\?extraPose\(\):undefined/);
 assert.ok(joints.every((j,i)=>j.object.quaternion.angleTo(raw[i])<1e-6));
 console.log('Genesis 9 profile: recognition, unrelated rig exclusion, arbitrary bind axes, elbow/knee/finger direction, independent twist, reset, ambiguous/partial fallback, project adapter ID, whole-figure Fly/Gym rotation, weighted geometry/attachment following, pose extras round-trip and neutral reset passed.');

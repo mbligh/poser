@@ -91,3 +91,5 @@ dialog [hidden]{display:none}
 .material-controls{margin:6px 0;padding:6px;border:1px solid var(--line);border-radius:5px}
 #model-inspector .material-controls summary{font-size:12px;overflow-wrap:anywhere;color:var(--text)}
 .material-controls input[type=range]{margin-bottom:3px}
+
+#joints .whole-control{grid-column:1/-1}

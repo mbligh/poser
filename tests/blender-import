@@ -136,7 +136,25 @@ prop = bpy.context.object
 prop.name = 'ModifiedProp'
 sub = prop.modifiers.new('Subdivide', 'SUBSURF')
 sub.levels = 2
+# Hide the armature while leaving its weighted mesh visible.
+rig.hide_set(True)
+bpy.ops.mesh.primitive_cube_add(location=(20,0,0))
+bpy.context.object.name = 'HiddenHelper'
+bpy.context.object.hide_set(True)
 bpy.ops.wm.save_as_mainfile(filepath=str(root/'figure.blend'))
+# A rig in an excluded collection, with global object hiding as well.
+# The unrelated helper in that collection must not be exported.
+hidden = bpy.data.collections.new('HiddenRigCollection')
+bpy.context.scene.collection.children.link(hidden)
+helper = bpy.context.object
+for obj in [rig, helper]:
+    hidden.objects.link(obj)
+    for collection in list(obj.users_collection):
+        if collection != hidden:
+            collection.objects.unlink(obj)
+rig.hide_viewport = True
+bpy.context.view_layer.layer_collection.children[hidden.name].exclude = True
+bpy.ops.wm.save_as_mainfile(filepath=str(root/'hidden-collection.blend'))
 # Same source with an armature in the hierarchy but no deformation binding.
 mesh.modifiers.remove(mod)
 bpy.ops.wm.save_as_mainfile(filepath=str(root/'unbound.blend'))
@@ -157,7 +175,8 @@ bpy.ops.wm.save_as_mainfile(filepath=str(root/'unbound.blend'))
                 original = (fixture / "figure.blend").read_bytes()
                 info = json.loads(request("/upload", framed([("model/figure.blend", original),
                     ("model/textures/skin.png", (fixture/"skin.png").read_bytes()),
-                    ("model/unbound.blend", (fixture/"unbound.blend").read_bytes())]), "application/octet-stream"))
+                    ("model/unbound.blend", (fixture/"unbound.blend").read_bytes()),
+                    ("model/hidden-collection.blend", (fixture/"hidden-collection.blend").read_bytes())]), "application/octet-stream"))
                 self.assertIn(info, json.loads(request())["packages"])
                 body = request("/convert", json.dumps({"id":info["id"], "file":info["files"][0]}).encode())
                 n = struct.unpack_from(">I", body)[0]
@@ -167,7 +186,8 @@ bpy.ops.wm.save_as_mainfile(filepath=str(root/'unbound.blend'))
                 self.assertEqual(glb[:4], b"glTF")
                 length = struct.unpack_from("<I", glb, 12)[0]
                 doc = json.loads(glb[20:20+length])
-                self.assertTrue(doc["skins"])
+                self.assertTrue(doc.get("skins"), metadata)
+                self.assertFalse(any(n.get("name") == "HiddenHelper" for n in doc["nodes"]))
                 self.assertTrue(doc["images"][0]["bufferView"] >= 0)
                 meshes = {m["name"]: m for m in doc["meshes"]}
                 self.assertTrue(any(p.get("targets") and "JOINTS_0" in p["attributes"]
@@ -184,6 +204,8 @@ bpy.ops.wm.save_as_mainfile(filepath=str(root/'unbound.blend'))
                 self.assertGreater(metadata["morphTargetCount"], 0)
                 self.assertEqual(metadata["skinBefore"]["weightedMeshes"], 1)
                 self.assertEqual(metadata["skinBefore"]["boundMeshes"], 1)
+                self.assertEqual(metadata["skinBefore"]["hiddenArmatureMeshes"], 1)
+                self.assertTrue(any("Temporarily exposed 1 hidden armature" in w for w in metadata["warnings"]))
                 self.assertEqual(metadata["skinAfter"]["weightedMeshes"], 1)
                 self.assertEqual(metadata["skinExport"]["skinnedMeshes"], 1)
                 self.assertGreater(metadata["skinExport"]["attributeVertices"], 0)
@@ -221,6 +243,17 @@ bpy.ops.wm.save_as_mainfile(filepath=str(root/'unbound.blend'))
                 self.assertEqual(analysis["skinExport"]["skinnedMeshes"], 1)
                 self.assertEqual(analysis["morphTargetCount"], 0)
                 self.assertTrue(any("server limit" in w for w in analysis["warnings"]))
+                hidden_body = request("/convert", json.dumps({"id":info["id"],
+                    "file":"model/hidden-collection.blend", "maxTextureSize":512, "bakeMorphs":True}).encode())
+                hidden_n = struct.unpack_from(">I", hidden_body)[0]
+                hidden_meta = json.loads(hidden_body[4:4+hidden_n])
+                hidden_glb = hidden_body[4+hidden_n:]
+                hidden_length = struct.unpack_from("<I", hidden_glb, 12)[0]
+                hidden_doc = json.loads(hidden_glb[20:20+hidden_length])
+                self.assertEqual(hidden_meta["skinBefore"]["hiddenArmatureMeshes"], 1)
+                self.assertEqual(hidden_meta["skinExport"]["skinnedMeshes"], 1, hidden_meta)
+                self.assertEqual(hidden_meta["skinBefore"]["meshCount"], 2)
+                self.assertFalse(any(n.get("name") == "HiddenHelper" for n in hidden_doc["nodes"]))
                 unbound = json.loads(request("/convert", json.dumps({"id":info["id"],
                     "file":"model/unbound.blend", "maxTextureSize":512, "reportOnly":True}).encode()))
                 self.assertEqual(unbound["skinBefore"]["armatureCount"], 1)

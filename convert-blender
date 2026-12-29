@@ -275,6 +275,43 @@ else:
 skin_after = inspect_skinning(objects)
 if skin_before["weightedMeshes"] > skin_after["weightedMeshes"]:
     warnings.append("Some meshes lost positive deform-bone weights during optimization.")
+# glTF's visible-only filter discards hidden armature objects, even if
+# visible meshes reference them. The exporter may leave orphan bone nodes
+# but omit the mesh skin and JOINTS/WEIGHTS entirely. Expose only required
+# armatures, not their hidden collections (which may contain helper meshes).
+# Do this after the source/optimization diagnostics, on the in-memory copy.
+view_layer = bpy.context.view_layer
+required_rigs = {mod.object for obj in objects if obj.type == "MESH" and obj.visible_get()
+                 for mod in obj.modifiers if mod.type == "ARMATURE" and mod.show_viewport
+                 and mod.object and mod.object.type == "ARMATURE"}
+exposed = 0
+for rig in sorted(required_rigs, key=lambda obj: obj.name):
+    if rig.visible_get():
+        continue
+    try:
+        if rig.hide_viewport:
+            rig.hide_viewport = False
+        view_layer.update()
+        # An excluded/hidden collection can prevent an object's visibility
+        # even after its own flags are cleared. Link only the rig to the
+        # scene root; leave its original collections and other objects alone.
+        if rig.name in view_layer.objects:
+            rig.hide_set(False)
+        if not rig.visible_get():
+            if rig.name not in bpy.context.scene.collection.objects:
+                bpy.context.scene.collection.objects.link(rig)
+            view_layer.update()
+            if rig.name in view_layer.objects:
+                rig.hide_set(False)
+        view_layer.update()
+        if not rig.visible_get():
+            raise RuntimeError("armature is still not visible in the active view layer")
+        exposed += 1
+    except (RuntimeError, ValueError, AttributeError) as error:
+        warnings.append(f"{rig.name}: unable to expose required armature for GLB export: {error}")
+if exposed:
+    warnings.append(f"Temporarily exposed {exposed} hidden armature(s) required by visible meshes for GLB skinning.")
+
 options = dict(filepath=str(output), export_format="GLB", export_apply=apply_modifiers,
                export_skins=True, export_morph=True, export_morph_normal=True,
                export_animations=False, export_materials="EXPORT", use_visible=True)

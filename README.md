@@ -28,11 +28,11 @@ Open http://slagg:9789 on your LAN. Git includes the rigged MakeHuman body. Exis
 
 ## Blender figure import
 
-Install Blender on the server (Debian 13: `sudo apt install blender`), update Poser, then restart the service with `sudo service poser restart`. No desktop or GPU is required. Click **Import Blender** in Character:
+Install Blender on the server (Debian 13: `sudo apt install blender`), update Poser, then restart the service with `sudo service poser restart`. No desktop or GPU is required. Click **Import Blender / DAZ** in Character:
 
 - **Upload directory** preserves all file paths, including nested texture folders and the selected root folder.
-- **Upload .blend / ZIP** accepts a packed standalone file or a ZIP of a downloaded model package.
-- Select the saved source and the desired .blend when there is more than one, then choose the triangle budget and maximum texture size and click **Convert and import**. The saved source is retained even if conversion fails. Reopen the dialog to reconvert it without uploading again.
+- **Upload .blend / .duf / ZIP** accepts a standalone source or a ZIP of a downloaded model package.
+- Select the saved source and the desired model file when there is more than one, then choose the triangle budget and maximum texture size and click **Convert and import**. The saved source is retained even if conversion fails. Reopen the dialog to reconvert it without uploading again.
 
 Sources live under the service user's `~/.poser/imports/<package>/source/` (or the configured equipment directory). ZIPs are safely unpacked into that tree; the original .blend and companion files are unchanged. The source list is rescanned on opening the dialog. Delete an unwanted package directory on the server when no conversion is running. Back up this directory separately from Git.
 
@@ -50,6 +50,35 @@ export POSER_MAX_PROJECT_MIB=2048
 Project JSON embeds the GLB as Base64, adding roughly one third to its size; browser JSON/string limits may be lower than the server limit. Conversion uses temporary output rather than modifying source files, and shares Blender's repair concurrency lock. As with other Poser imports, only use trusted sources: disabling embedded scripts is not a full OS sandbox for Blender's native file parsers. The service has no authentication; keep it on your trusted LAN.
 
 Run `./tests/blender-import` for source-package validation and a real headless conversion of a synthetic rigged, textured, morph-bearing figure (requires Blender for the conversion test), including independent shape baking without decimation, actual decimation, texture resize, skinning diagnostics, hidden armature/collection skin preservation, unbound armature detection and analysis-only conversion. Run `node tests/blender-stream.mjs` and `node tests/blender-dialog.mjs` to verify the streamed conversion framing, inline confirmation, persistent diagnostics and cancellation.
+
+## Native DAZ character import (DUF)
+
+Poser can import DAZ Studio character/scene `.duf` files directly using Diffeomorphic inside the same headless Blender process used for ordinary Blender files. DAZ Studio itself is not required on the server. Install the optional importer **as the same Unix user as the Poser service**, not root:
+
+```sh
+cd ~/poser
+git pull
+./install-daz
+```
+
+The installer requires Git and Blender 4.3 (Debian 13), and pins the [Diffeomorphic 4.3.0 source](https://github.com/Diffeomorphic/import_daz/tree/7375f72c989e6ba21b4a372d70c290b0c4d78fc4). It creates `~/.poser/diffeomorphic/import_daz/` and `~/.poser/daz/`. It will not overwrite an existing add-on. For another Blender version, obtain a compatible [Diffeomorphic DAZ Importer](https://github.com/Diffeomorphic/import_daz/wiki) release and unpack it so `~/.poser/diffeomorphic/import_daz/__init__.py` exists (other versions are untested). No Blender user preference changes are necessary; the backend enables the add-on only for DUF conversions.
+
+Copy your legally obtained DAZ content library to the service user's `~/.poser/daz/`, preserving the DAZ-relative directory structure. For Genesis 9 install its Starter Essentials and any character/morph/clothing packages the scene requires. For product ZIPs with a leading `Content/` directory, merge its **contents** into the library, rather than nesting all assets under `Content/`. For example:
+
+```text
+~/.poser/daz/
+  data/
+  Runtime/Textures/
+  People/Genesis 9/
+```
+
+Then restart Poser (`sudo service poser restart`), open **Import Blender / DAZ**, and upload the character DUF directly (or a ZIP/directory containing DUF and any dependencies). The shared library is used for referenced assets; package-local content roots and Linux case-insensitive asset resolution are also supported. A DUF is typically a small scene/preset referencing separate DSF geometry, rig, morph and texture files, not a self-contained model. Missing assets are reported instead of silently accepting an incomplete figure. Select an actual figure/scene, not a pose, material or clothing-only preset. DSF is a referenced dependency, not a separately selectable model.
+
+When a matching `character.dbz` accompanies `character.duf` in the same source directory (upload the pair in a ZIP or directory), Poser uses Diffeomorphic's DBZ mesh-fitting mode. Otherwise it uses its native **Morphed** mode, which imports without DAZ Studio or DBZ. See the [4.3 release notes](https://diffeomorphic.blogspot.com/2024/12/daz-importer-430-released.html). This is not equivalent to a DAZ Studio scene evaluation: ERC morphs, joint offsets and clothing/HD fitting can differ. Diffeomorphic merges conforming rigs and may bake active character shape/rest pose during native fitting; installed morphs are not automatically exposed as Poser sliders. DAZ materials are converted to export-friendly PBR rather than reproducing Iray. GLB does not preserve DAZ drivers, JCM rules, arbitrary shell shaders, dForce or HD detail reliably. The existing optimization options, reports, Analyze only and Genesis 9 anatomy adapter apply unchanged to the resulting GLB; no new skeletal retargeting or DAZ-specific live deformation engine is introduced.
+
+Only import trusted DUF/DBZ packages from your own library; Blender/Diffeomorphic are not OS sandboxes. Poser does not install commercial DAZ content, redistribute it or change the content library. Check your asset licenses for your intended use (including 3D printing). Ordinary Blender imports do not require Diffeomorphic.
+
+Run `./tests/daz-import` for mixed package and missing-add-on checks, and `POSER_TEST_DAZ_ADDON=/path/to/import_daz ./tests/daz-import` for a real headless conversion of synthetic compressed DUF/DSF with separate case-mismatched library paths, a weighted rig and embedded texture, with and without a DBZ sidecar, including missing dependencies. Tested with Blender 4.3.2 and the pinned add-on; actual Genesis 9 content and complex character fitting must be verified with your own assets.
 
 ## Inspect imported model structure
 

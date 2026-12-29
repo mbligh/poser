@@ -14,6 +14,7 @@ import zipfile
 
 MAX_BYTES = 2 * 1024**3
 MAX_FILES = 10000
+SOURCE_SUFFIXES = {".blend", ".duf"}
 MAX_MANIFEST = 4 * 1024**2
 def limit_mib(name, default, maximum=None):
     value = int(os.environ.get(name, str(default)))
@@ -89,9 +90,9 @@ def packages_root(storage):
     return root
 
 
-def blend_files(source):
+def model_files(source):
     return sorted(p.relative_to(source).as_posix() for p in source.rglob("*")
-                  if p.is_file() and not p.is_symlink() and p.suffix.lower() == ".blend"
+                  if p.is_file() and not p.is_symlink() and p.suffix.lower() in SOURCE_SUFFIXES
                   and p.resolve().is_relative_to(source.resolve()))
 
 
@@ -99,9 +100,9 @@ def package_info(package):
     source = package / "source"
     if package.is_symlink() or source.is_symlink() or not source.is_dir():
         raise ValueError("Invalid saved Blender package.")
-    files = blend_files(source)
+    files = model_files(source)
     if not files:
-        raise ValueError("No .blend files in the source package.")
+        raise ValueError("No .blend or .duf files in the source package.")
     return {"id": package.name, "files": files}
 
 
@@ -161,7 +162,7 @@ def conversion_source(storage, ident, name):
         raise ValueError("Unknown Blender package.")
     package = packages_root(storage) / ident
     if name not in package_info(package)["files"]:
-        raise ValueError("Choose a .blend file from the package.")
+        raise ValueError("Choose a .blend or .duf file from the package.")
     root = package / "source"
     return root, root.joinpath(*path_parts(name))
 
@@ -184,12 +185,27 @@ def conversion_options(data):
             "discardMorphNormals": discard_normals}
 
 
-def convert(source, blend, output, report, blender, settings=None, report_only=False):
-    # Factory configuration, no embedded scripts/drivers or user add-ons.
+def daz_paths(storage):
+    return storage / "daz", storage / "diffeomorphic" / "import_daz"
+
+
+def convert(source, blend, output, report, blender, settings=None, report_only=False, storage=None):
+    # Factory configuration, no embedded scripts/drivers. Only the explicit
+    # DAZ importer is enabled for DUF jobs.
     command = [blender, "-b", "--factory-startup", "--disable-autoexec", "-t", "2",
-               str(blend), "--python-exit-code", "1", "--python", str(WORKER),
+               *([str(blend)] if blend.suffix.lower() == ".blend" else []),
+               "--python-exit-code", "1", "--python", str(WORKER),
                "--", str(source), str(blend), str(output), str(report),
                json.dumps(conversion_options(settings or {}))]
+    is_daz = blend.suffix.lower() == ".duf"
+    if is_daz:
+        if storage is None:
+            raise ValueError("DAZ conversion requires a configured content library.")
+        library, addon = daz_paths(storage)
+        if not (addon / "__init__.py").is_file():
+            raise ValueError("Diffeomorphic is not installed. Run ./install-daz as the Poser service user.")
+        library.mkdir(mode=0o750, parents=True, exist_ok=True)
+        command.extend([str(library.resolve()), str(addon.absolute())])
     log = output.with_suffix(".log")
     with log.open("wb") as out:
         proc = subprocess.run(command, cwd=output.parent, stdout=out, stderr=subprocess.STDOUT, timeout=TIMEOUT)
@@ -198,7 +214,7 @@ def convert(source, blend, output, report, blender, settings=None, report_only=F
             f.seek(max(0, log.stat().st_size - 6000))
             tail = f.read().decode(errors="replace")
         print(tail, flush=True)
-        raise ValueError("Blender conversion failed. " + tail[-1800:])
+        raise ValueError(("DAZ conversion failed. " if is_daz else "Blender conversion failed. ") + tail[-1800:])
     length = output.stat().st_size
     if length < 12:
         raise ValueError("Blender produced an empty or incomplete GLB.")

@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Test DUF package selection and optionally the real Diffeomorphic pipeline.
+
+Set POSER_TEST_DAZ_ADDON to the installed add-on directory for integration tests.
+The geometric, skin and texture fixtures are original synthetic DSON assets.
+"""
+import gzip
+import io
+import json
+import os
+import pathlib
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+import zipfile
+import zlib
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import blender_import as bi
+
+ADDON = pathlib.Path(os.environ.get("POSER_TEST_DAZ_ADDON",
+                                    str(bi.daz_paths(pathlib.Path.home() / ".poser")[1])))
+BLENDER = shutil.which("blender")
+
+
+def compressed(document):
+    return gzip.compress(json.dumps(document).encode())
+
+
+def framed(files):
+    manifest = json.dumps([{"path": name, "size": len(data)} for name, data in files]).encode()
+    return struct.pack(">I", len(manifest)) + manifest + b"".join(data for _, data in files)
+
+
+def fixture():
+    def arr(values):
+        return {"count": len(values), "values": values}
+
+    def vec(values):
+        return [{"id": k, "type": "float", "value": v} for k, v in zip("xyz", values)]
+
+    verts = [[0, 0, 0], [20, 0, 0], [0, 20, 0], [20, 20, 0]]
+    ref = "/data/fixture/figure.dsf"
+    dsf = {
+        "file_version": "0.6.0.0", "asset_info": {"id": ref, "type": "figure"},
+        "uv_set_library": [{"id": "uv", "name": "uv", "uvs": arr([[0, 0], [1, 0], [0, 1], [1, 1]]),
+                            "polygon_vertex_indices": []}],
+        "geometry_library": [{"id": "mesh", "name": "mesh", "type": "polygon_mesh",
+                              "vertices": arr(verts), "polylist": arr([[0, 0, 0, 1, 3, 2]]),
+                              "polygon_groups": arr(["hip"]), "polygon_material_groups": arr(["surface"]),
+                              "default_uv_set": "#uv"}],
+        "node_library": [
+            {"id": "figure", "name": "figure", "type": "figure",
+             "center_point": vec([0, 0, 0]), "end_point": vec([0, 20, 0])},
+            {"id": "hip", "name": "hip", "type": "bone", "parent": "#figure", "rotation_order": "XYZ",
+             "center_point": vec([0, 0, 0]), "end_point": vec([0, 20, 0]), "orientation": vec([0, 0, 0]),
+             "rotation": vec([0, 0, 0]), "translation": vec([0, 0, 0]), "scale": vec([1, 1, 1])}],
+        "modifier_library": [{"id": "skin", "name": "skin", "parent": "#figure",
+                              "skin": {"node": "#figure", "geometry": "#mesh", "vertex_count": 4,
+                                       "joints": [{"id": "hip", "node": "#hip",
+                                                   "node_weights": arr([[i, 1] for i in range(4)])}]}}]}
+    duf = {
+        "file_version": "0.6.0.0", "asset_info": {"id": "/test.duf", "type": "scene"},
+        "scene": {
+            "nodes": [{"id": "figure-1", "url": ref + "#figure",
+                       "geometries": [{"id": "mesh-1", "url": ref + "#mesh"}]},
+                      {"id": "hip-1", "url": ref + "#hip", "parent": "#figure-1"}],
+            "modifiers": [{"id": "skin-1", "url": ref + "#skin", "parent": "#figure-1"}],
+            "materials": [{"id": "surface-1", "name": "surface", "geometry": "#mesh-1", "groups": ["surface"],
+                           "diffuse": {"channel": {"id": "Diffuse Color", "type": "color", "value": [1, 1, 1],
+                                                   "image_file": "/runtime/textures/fixture/skin.png"}}}]}}
+    # One RGB pixel, no external asset.
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(b"\x00\xff\x80\x00")) + chunk(b"IEND", b""))
+    transform = {"center_point": [0, 0, 0], "end_point": [0, 20, 0],
+                 "ws_transform": [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]}
+    dbz = {"application": "export_to_blender", "figures": [
+        {"name": "figure", **transform, "num verts": 4,
+         "vertices": [[0, 0, 0], [25, 0, 0], [0, 20, 0], [25, 20, 0]],
+         "bones": [{"name": "hip", **transform}]}]}
+    return compressed(duf), compressed(dsf), png, json.dumps(dbz).encode()
+
+
+class DazTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.storage = pathlib.Path(temp.name)
+        self.output = self.storage / "out.glb"
+        self.report = self.storage / "report.json"
+
+    def upload(self, files):
+        body = framed(files)
+        return bi.upload(self.storage, io.BytesIO(body), len(body))
+
+    def test_mixed_sources_and_missing_addon(self):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as z:
+            z.writestr("scene/figure.DUF", b"duf")
+            z.writestr("scene/figure.dbz", b"dbz")
+            z.writestr("scene/figure.dsf", b"dsf")
+            z.writestr("model.blend", b"blend")
+        info = self.upload([("source.zip", data.getvalue())])
+        self.assertEqual(info["files"], ["model.blend", "scene/figure.DUF"])
+        self.assertEqual(bi.list_packages(self.storage), [info])
+        root, source = bi.conversion_source(self.storage, info["id"], "scene/figure.DUF")
+        self.assertTrue(source.with_suffix(".dbz").is_file())
+        with self.assertRaisesRegex(ValueError, "Diffeomorphic is not installed"):
+            bi.convert(root, source, self.output, self.report, BLENDER or "blender", storage=self.storage)
+        for invalid in ("scene/figure.dsf", "../figure.duf"):
+            with self.assertRaises(ValueError):
+                bi.conversion_source(self.storage, info["id"], invalid)
+
+    @unittest.skipUnless(BLENDER and (ADDON / "__init__.py").is_file(),
+                         "Set POSER_TEST_DAZ_ADDON and install Blender to run integration")
+    def test_real_daz_conversion(self):
+        duf, dsf, png, dbz = fixture()
+        library, addon = bi.daz_paths(self.storage)
+        addon.parent.mkdir(parents=True)
+        addon.symlink_to(ADDON.resolve(), target_is_directory=True)
+        paths = [(library / "Data/Fixture/Figure.dsf", dsf),
+                 (library / "Runtime/Textures/Fixture/Skin.png", png)]
+        for path, data in paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        for sidecar in (False, True):
+            files = [("test.duf", duf)]
+            if sidecar:
+                files.append(("test.dbz", dbz))
+            info = self.upload(files)
+            root, source = bi.conversion_source(self.storage, info["id"], "test.duf")
+            meta = bi.convert(root, source, self.output, self.report, BLENDER, storage=self.storage)
+            self.assertEqual(meta["triangles"], 2)
+            self.assertEqual(meta["skinExport"]["weightedPrimitives"], 1)
+            self.assertEqual(meta["skinExport"]["joints"], 1)
+            self.assertEqual(meta["skinBefore"]["weightedVertices"], 4)
+            self.assertEqual(meta["imageCount"], 1)
+            self.assertIn("matching DBZ" if sidecar else "no DBZ", meta["warnings"][0])
+            glb = self.output.read_bytes()
+            size = struct.unpack_from("<I", glb, 12)[0]
+            doc = json.loads(glb[20:20 + size])
+            self.assertIn("hip", [node.get("name") for node in doc["nodes"]])
+            self.assertIn("bufferView", doc["images"][0])
+            self.assertEqual(source.read_bytes(), duf)
+            for path, data in paths:
+                self.assertEqual(path.read_bytes(), data)
+            self.output.unlink()
+            self.report.unlink()
+        paths[0][0].unlink()
+        with self.assertRaisesRegex(ValueError, "Missing DAZ assets"):
+            bi.convert(root, source, self.output, self.report, BLENDER, storage=self.storage)
+        self.assertEqual(source.read_bytes(), duf)
+        self.assertFalse(self.output.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

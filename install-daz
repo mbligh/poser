@@ -1,0 +1,23 @@
+#!/bin/sh
+# Install a known DAZ Importer version for the Debian 13 Blender 4.3 backend.
+set -eu
+base="$HOME/.poser"
+target="$base/diffeomorphic/import_daz"
+rev=7375f72c989e6ba21b4a372d70c290b0c4d78fc4
+mkdir -p "$base/daz" "$base/diffeomorphic"
+if [ -e "$target" ]; then
+    echo "Diffeomorphic already exists at $target; leaving it unchanged."
+    exit 0
+fi
+command -v blender >/dev/null || { echo 'Install Blender first: sudo apt install blender' >&2; exit 1; }
+case "$(blender --version | head -n 1)" in
+    "Blender 4.3"*) ;;
+    *) echo 'This installer pins Diffeomorphic for Blender 4.3. Install a compatible release manually at:' >&2
+       echo "$target" >&2; exit 1 ;;
+esac
+tmp=$(mktemp -d "$base/diffeomorphic/.install-XXXXXX")
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+git clone --filter=blob:none --no-checkout https://github.com/Diffeomorphic/import_daz.git "$tmp/import_daz"
+git -C "$tmp/import_daz" checkout --detach "$rev"
+mv -T "$tmp/import_daz" "$target"
+echo "Diffeomorphic installed. Copy DAZ content (data, Runtime, People, etc.) into $base/daz"

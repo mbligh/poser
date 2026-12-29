@@ -15,12 +15,20 @@ texture_limit = settings.get("maxTextureSize", 0)
 bake_morphs = settings.get("bakeMorphs", False)
 discard_morph_normals = settings.get("discardMorphNormals", False)
 warnings = []
-if pathlib.Path(bpy.data.filepath).resolve() != blend:
+daz_roots = []
+if blend.suffix.lower() == ".duf":
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    from daz_import import import_duf
+    library = pathlib.Path(args[5]).resolve()
+    addon = pathlib.Path(args[6]).absolute()
+    daz_roots = [library]
+    warnings.extend(import_duf(root, blend, library, addon))
+elif pathlib.Path(bpy.data.filepath).resolve() != blend:
     raise RuntimeError("Blender could not open the selected source file.")
 
 
 def inside(path):
-    return path.resolve().is_relative_to(root)
+    return any(path.resolve().is_relative_to(folder) for folder in [root, *daz_roots])
 
 
 def absolute(path, library=None):

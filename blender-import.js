@@ -104,7 +104,13 @@ export function setupBlenderImport(loadGLB) {
  const status=$('blender-status'), result=$('blender-warnings'), report=$('blender-report');
  const decision=$('blender-decision');
  const controls=['blender-directory-button','blender-file-button','blender-packages','blender-models','blender-triangles','blender-textures','blender-bake-morphs','blender-discard-morph-normals','blender-analyze','blender-convert'];
- let entries=[], available=false, busy=false;
+ let entries=[], available=false, dazAvailable=false, busy=false;
+ const isDaz=()=>/\.duf$/i.test(files.value);
+ function sourceStatus(){
+  if(!available)status.textContent='Blender is not installed on the server. Install it with sudo apt install blender.';
+  else if(isDaz())status.textContent=dazAvailable?'DAZ source selected. Dependencies must be in ~/.poser/daz or the uploaded package.':'DAZ requires Diffeomorphic on the server. Run ./install-daz.';
+  else status.textContent='Choose a source package or upload a new one.';
+ }
  function sync(){
   for(const id of controls)$(id).disabled=busy;
   packages.disabled=busy||!entries.length;
@@ -126,11 +132,11 @@ export function setupBlenderImport(loadGLB) {
  }
  async function refresh(id){
   const data=await (await checked('/api/blender')).json();
-  entries=data.packages;available=data.available;
+  entries=data.packages;available=data.available;dazAvailable=data.dazAvailable;
   packages.replaceChildren(new Option('Choose a saved source…',''),...entries.map(e=>new Option(e.id,e.id)));
   if(id)packages.value=id;
   selectPackage();
-  status.textContent=available?'Choose a source package or upload a new one.':'Blender is not installed on the server. Install it with sudo apt install blender.';
+  sourceStatus();
  }
  async function run(fn){
   if(busy)return;
@@ -144,8 +150,8 @@ export function setupBlenderImport(loadGLB) {
  };
  $('blender-close').onclick=()=>dialog.close();
  dialog.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
- packages.onchange=selectPackage;
- files.onchange=sync;
+ packages.onchange=()=>{selectPackage();sourceStatus();};
+ files.onchange=()=>{sync();sourceStatus();};
  $('blender-triangles').onchange=sync;
  $('blender-directory-button').onclick=()=>$('blender-directory').click();
  $('blender-file-button').onclick=()=>$('blender-file').click();
@@ -159,7 +165,7 @@ export function setupBlenderImport(loadGLB) {
    const body=new Blob([prefix,manifest,...chosen],{type:'application/octet-stream'});
    const info=await (await checked('/api/blender/upload',{method:'POST',body})).json();
    await refresh(info.id);
-   if(available)status.textContent=info.files.length>1?'Source saved. Select the Blender file to convert.':'Source saved. Click Convert and import.';
+   if(available&&!isDaz())status.textContent=info.files.length>1?'Source saved. Select the model file to convert.':'Source saved. Click Convert and import.';
   });
  };
  function confirmLarge(reasons){
@@ -220,7 +226,7 @@ export function setupBlenderImport(loadGLB) {
   // Paint the stage change before synchronous work in the GLTF loader.
   await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
   await loadGLB(data);
-  status.textContent='Imported Blender figure. '+summary;
+  status.textContent='Imported '+(isDaz()?'DAZ':'Blender')+' figure. '+summary;
   // Keep the conversion result and any warnings visible until closed.
 
  });}

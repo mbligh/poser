@@ -30,7 +30,7 @@ const $=id=>{
 globalThis.document={getElementById:$};
 globalThis.Option=class {constructor(label,value){this.label=label;this.value=value;}};
 globalThis.requestAnimationFrame=fn=>setTimeout(fn,0);
-let cancelled=0,loaded=0;
+let cancelled=0,loaded=0,dazAvailable=false;
 const glb=new Uint8Array(128);
 new DataView(glb.buffer).setUint32(0,0x46546c67,true);
 const meta={glbBytes:glb.length,triangles:1600000,imageCount:4,imageBytes:64,warnings:['Shape keys protected']};
@@ -39,7 +39,7 @@ const wire=new Uint8Array(4+header.length+glb.length);
 new DataView(wire.buffer).setUint32(0,header.length);
 wire.set(header,4);wire.set(glb,4+header.length);
 globalThis.fetch=async(url,options)=>{
- if(url==='/api/blender')return Response.json({available:true,packages:[{id:'model',files:['figure.blend']}]});
+ if(url==='/api/blender')return Response.json({available:true,dazAvailable,packages:[{id:'model',files:['figure.blend']},{id:'daz',files:['figure.duf']}]});
  if(url!=='/api/blender/convert')throw Error('Unexpected fetch: '+url);
  const settings=JSON.parse(options.body);
  if(settings.reportOnly){
@@ -105,4 +105,16 @@ assert.match($('blender-report').textContent,/Source Blender: 31 visible meshes/
 assert.match($('blender-report').textContent,/Source rig Rig: 554 bones · 200 deform-enabled · 150 with positive mesh weights/);
 assert.match($('blender-report').textContent,/After optimization: 31 visible meshes/);
 assert.match($('blender-report').textContent,/Exported GLB: 1 skins · 20 skinned nodes/);
+$('blender-packages').value='daz';$('blender-packages').onchange();
+assert.match($('blender-status').textContent,/install-daz/);
+$('blender-packages').value='model';$('blender-packages').onchange();
+assert.doesNotMatch($('blender-status').textContent,/install-daz/);
+dazAvailable=true;
+$('blender-packages').value='daz';
+$('import-blender').onclick();
+await new Promise(resolve=>setTimeout(resolve,0));
+assert.match($('blender-status').textContent,/~\/\.poser\/daz/);
+await $('blender-analyze').onclick();
+assert.match($('blender-report').textContent,/figure\.duf/);
+assert.equal(loaded,1);
 console.log('Inline decision, report preservation, cancellation, explicit load, independent baking and analysis-only verified.');

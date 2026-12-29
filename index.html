@@ -18,7 +18,7 @@
 <button data-model="makehuman">MakeHuman · anatomical</button>
 </div>
 <button id="import-glb" class="wide">+ Import rigged GLB</button>
-<button id="import-blender" class="wide">+ Import Blender</button>
+<button id="import-blender" class="wide">+ Import Blender / DAZ</button>
 <div id="topology-control" hidden><label>Topology <select id="topology-select"><option value="">None (original HM08)</option></select></label><p class="muted" id="topology-note" aria-live="polite"></p></div>
 <details id="appearance" hidden open>
 <summary>Appearance</summary>
@@ -175,12 +175,12 @@
 <input hidden type="file" id="glb-file" accept=".glb"><input hidden type="file" id="stl-file" accept=".stl,.obj,.glb"><input hidden type="file" id="project-file" accept=".json">
 <input hidden type="file" id="library-file" accept=".json">
 <input hidden type="file" id="blender-directory" webkitdirectory multiple>
-<input hidden type="file" id="blender-file" accept=".blend,.zip">
+<input hidden type="file" id="blender-file" accept=".blend,.duf,.zip">
 <dialog id="blender-dialog">
-<h2>Import Blender figure</h2>
-<div class="library-actions"><button id="blender-directory-button">Upload directory</button><button id="blender-file-button">Upload .blend / ZIP</button></div>
+<h2>Import Blender / DAZ figure</h2>
+<div class="library-actions"><button id="blender-directory-button">Upload directory</button><button id="blender-file-button">Upload .blend / .duf / ZIP</button></div>
 <label>Saved source <select id="blender-packages"></select></label>
-<label>Blender file <select id="blender-models"></select></label>
+<label>Model file <select id="blender-models"></select></label>
 <label>Triangle budget <select id="blender-triangles"><option value="0">Original detail</option><option value="1000000">1,000,000 (very high)</option><option value="500000" selected>500,000 (high)</option><option value="250000">250,000 (balanced)</option><option value="100000">100,000 (light)</option><option value="50000">50,000 (very light)</option></select></label>
 <label>Maximum texture size <select id="blender-textures"><option value="0">Original size</option><option value="4096">4096 px</option><option value="2048" selected>2048 px</option><option value="1024">1024 px</option><option value="512">512 px</option></select></label>
 <label class="toggle"><input type="checkbox" id="blender-bake-morphs"> Bake shape keys (independent of triangle budget)</label>

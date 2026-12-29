@@ -313,6 +313,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             try:
                 return self.json_response(json.dumps({
                     "available": bool(shutil.which("blender")),
+                    "dazAvailable": (blender_import.daz_paths(EQUIPMENT_DIR)[1] / "__init__.py").is_file(),
                     "packages": blender_import.list_packages(EQUIPMENT_DIR),
                 }).encode())
             except (OSError, ValueError):
@@ -467,7 +468,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def blender_upload(self):
         if self.headers.get("Content-Type") != "application/octet-stream":
-            return self.fail(415, "Expected a binary Blender package.")
+            return self.fail(415, "Expected a binary Blender or DAZ package.")
         # An aborted/invalid request may leave unread bytes. Do not reuse it.
         self.close_connection = True
         try:
@@ -505,7 +506,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 report_only = data.get("reportOnly", False)
                 if type(report_only) is not bool:
                     raise ValueError("Invalid report-only option.")
-                result = blender_import.convert(source, blend, output, report, blender, settings, report_only)
+                result = blender_import.convert(source, blend, output, report, blender, settings, report_only, storage=EQUIPMENT_DIR)
                 if report_only:
                     return self.json_response(json.dumps(result).encode())
                 metadata = json.dumps(result).encode()

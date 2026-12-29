@@ -139,13 +139,80 @@ function sanitizeRegistration(samples,scale){
  return samples.map(s=>({t:s.t,delta:clamp(s.delta,-.095*scale,.095*scale)}));
 }
 
+// Leg surface fitting is separate from skeletal alignment. Fit broad
+// sagittal midpoints of the cropped garment, not its depth or individual folds.
+const legSegments=['thigh','calf'],legSides=['L','R'];
+export function sanitizeLegProfile(profile){
+ return Object.fromEntries(legSides.map(side=>[side,Object.fromEntries(legSegments.map(part=>{
+  const v=profile?.[side]?.[part];
+  return [part,{offset:Number.isFinite(v?.offset)?clamp(v.offset,-50,50):0,depth:Number.isFinite(v?.depth)?clamp(v.depth,50,150):100}];
+ }))]));
+}
+function sanitizeLegSamples(samples){
+ return Object.fromEntries(legSides.map(side=>[side,Object.fromEntries(legSegments.map(part=>{
+  const a=samples?.[side]?.[part];
+  return [part,Array.isArray(a)&&a.length>=4&&a.length<=32&&a.every(s=>Number.isFinite(s?.t)&&s.t>=0&&s.t<=1&&Number.isFinite(s.delta))?
+   a.map(s=>({t:s.t,delta:clamp(s.delta,-.05,.05)})):[]];
+ }))]));
+}
+function segmentEnds(leg,part){return part==='thigh'?[leg.knee,leg.hip]:[leg.ankle,leg.knee];}
+function legRegistration(cut,rig,positions,ref,source,scale){
+ const result=sanitizeLegSamples(null);
+ if(!cut)return result;
+ const lo=Math.min(...legSides.map(s=>ref[s].ankle.y),cut.bottom),hi=Math.max(...legSides.map(s=>ref[s].hip.y),cut.top);
+ if(!(hi>lo))return result;
+ const srcIndex=sagittalIndex(cut.vertices,cut.triangles.flat(),lo,hi,Infinity,0);
+ const refIndex=sagittalIndex(positions,(rig.restIndex||rig.mesh.geometry.index).array,lo,hi,Infinity,0);
+ for(const side of legSides)for(const part of legSegments){
+  const [a,b]=segmentEnds(ref[side],part),[c,d]=segmentEnds(source[side],part),span=b.y-a.y;
+  // The extractor works on standing figures. For extreme manual bends,
+  // use the manual profile controls instead of unreliable cross sections.
+  if(span<.10*scale||d.y-c.y<.10*scale)continue;
+  const samples=[];
+  for(let t=.18;t<=.83;t+=.065){
+   const y=lerp(a.y,b.y,t);
+   if(y<cut.bottom+.012*scale||y>cut.top-.012*scale||y<c.y-.015*scale||y>d.y+.015*scale)continue;
+   const rx=lerp(a.x,b.x,t),sx=atY(c,d,y).x,other=side==='L'?'R':'L';
+   const separation=Math.min(Math.abs(rx-atY(...segmentEnds(ref[other],part),y).x),Math.abs(sx-atY(...segmentEnds(source[other],part),y).x));
+   const width=Math.min(.025*scale,separation*.22);
+   if(width<.005*scale)continue;
+   const deltas=[];
+   for(const lane of [-1,-.5,0,.5,1]){
+    const r=refIndex(rx+width*lane,y),s=srcIndex(sx+width*lane,y);
+    if(!r||!s||r.front-r.back<.025*scale||s.front-s.back<.025*scale)continue;
+    deltas.push((s.center-r.center)/scale);
+   }
+   if(deltas.length>=3)samples.push({t,delta:clamp(median(deltas),-.05,.05)});
+  }
+  if(samples.length>=4)result[side][part]=samples;
+ }
+ return result;
+}
+// Smooth spatial deformation, exactly zero at the hip, knee and ankle.
+// The depth knob acts around the local joint line; the offset knob moves
+// front and back equally. Derivatives are included in inverse garment mapping.
+function legProfileAt(samples,manual,a,b,y,z,scale){
+ const span=b.y-a.y,t=(y-a.y)/span;
+ if(!(span>.025*scale&&t>0&&t<1))return {delta:0,dy:0,dz:0};
+ const evaluate=(u)=>{
+  if(u<=0||u>=1)return [0,0];
+  let sum=0,w=0;
+  for(const s of samples){const weight=Math.exp(-.5*((u-s.t)/.16)**2);w+=weight;sum+=s.delta*weight;}
+  const fade=T.MathUtils.smoothstep(u,0,.24)*(1-T.MathUtils.smoothstep(u,.76,1));
+  const depth=(manual.depth/100-1)*fade;
+  return [fade*((w>1e-12?sum/w:0)+manual.offset*.001)*scale+depth*(z-lerp(a.z,b.z,u)),depth];
+ };
+ const [delta,dz]=evaluate(t);
+ return {delta,dz,dy:(evaluate(t+.0005)[0]-evaluate(t-.0005)[0])/(.001*span)};
+}
+
 // Retarget the manually morphed anatomical reference using its actual
 // skin weights. Each native bone segment is mapped in 3D to the corresponding
 // source joint pair, including rest-pose angle and length differences.
 // The torso uses a shared anatomical centerline: Biped Spine1 is not at
 // the same anatomical height as HM08's waist, so matching names alone
 // would badly stretch the abdomen.
-export function referenceAlignment(model,rig,{correctTorso=true,refit=false,fitSamples=null,pose={}}={}){
+export function referenceAlignment(model,rig,{correctTorso=true,refit=false,fitSamples=null,pose={},legSource=null,refitLegs=false,legSamples=null,correctLegs=true,legProfile=null}={}){
  model.updateMatrixWorld(true);
  const adapter=detectRigAdapter(model);
  if(!adapter)throw Error('A supported neutral Biped source is required.');
@@ -283,7 +350,7 @@ export function referenceAlignment(model,rig,{correctTorso=true,refit=false,fitS
  }
  const hasPose=Object.keys(cleanPose).length>0;
  const skinIndex=rig.mesh.geometry.attributes.skinIndex,skinWeight=rig.mesh.geometry.attributes.skinWeight,bones=rig.mesh.skeleton.bones;
- const positions=[],linears=[],lower=[];
+ const positions=[],linears=[],lower=[],sideWeights=[];
  // Reuse the same skin transform for welded UV copies. A shared vertex must
  // not split simply because the material atlas duplicates its index.
  const cache=new Map();
@@ -292,11 +359,11 @@ export function referenceAlignment(model,rig,{correctTorso=true,refit=false,fitS
   let result=cache.get(id);
   if(!result){
    const p=new T.Vector3().fromArray(rig.points,id*3),body=torso(p),point=new T.Vector3(),linear=new T.Matrix3().multiplyScalar(0);
-   let total=0,legWeight=0,armWeight=0;
+   let total=0,legWeight=0,armWeight=0,sideWeight=[0,0];
    for(let k=0;k<4;k++){
     const w=skinWeight.getComponent(i,k);if(w<=0)continue;
     const n=name(bones[skinIndex.getComponent(i,k)]),tr=transforms.get(n);
-    if(/^(upperleg|lowerleg|foot|toe)/.test(n))legWeight+=w;
+    if(/^(upperleg|lowerleg|foot|toe)/.test(n)){legWeight+=w;if(n.endsWith('.L'))sideWeight[0]+=w;else if(n.endsWith('.R'))sideWeight[1]+=w;}
     if(/^(upperarm|lowerarm|wrist|finger|metacarpal|clavicle|shoulder)/.test(n))armWeight+=w;
     if(tr){vec.copy(p).applyMatrix3(tr.linear).add(tr.translation);matrix.copy(tr.linear);}
     else{vec.copy(body.point);matrix.copy(body.linear);}
@@ -307,10 +374,35 @@ export function referenceAlignment(model,rig,{correctTorso=true,refit=false,fitS
    }
    if(total<1e-8){point.copy(body.point);linear.copy(body.linear);if(hasPose){const c=corrections.get('spine05');point.applyMatrix4(c.matrix);linear.premultiply(c.linear);}}
    else{point.multiplyScalar(1/total);linear.multiplyScalar(1/total);}
-   result={point,linear,lower:armWeight<.25&&(legWeight>.25||Math.abs(rig.base[3*id])<.32&&rig.base[3*id+1]<.25)};
+   result={point,linear,sideWeight:sideWeight.map(w=>w/Math.max(total,1e-8)),lower:armWeight<.25&&(legWeight>.25||Math.abs(rig.base[3*id])<.32&&rig.base[3*id+1]<.25)};
    cache.set(id,result);
   }
-  positions.push(result.point);linears.push(result.linear);lower.push(result.lower);
+  positions.push(result.point);linears.push(result.linear);lower.push(result.lower);sideWeights.push(result.sideWeight);
+ }
+ // Calibrate against the already morphed AND manually posed reference,
+ // before applying any prior profile correction. Refit is not cumulative.
+ const refLegs=legs(id=>referencePositions.get(id));
+ const legRegistrationSamples=refitLegs?legRegistration(legSource,rig,positions,refLegs,to,scale):sanitizeLegSamples(legSamples);
+ const profile=sanitizeLegProfile(legProfile);
+ const active=legSides.some(side=>legSegments.some(part=>correctLegs&&legRegistrationSamples[side][part].length||profile[side][part].offset||profile[side][part].depth!==100));
+ if(active){
+  // Each welded vertex shares an object across UV copies; deform it once.
+  const done=new Set(),jacobian=new T.Matrix3();
+  for(let i=0;i<positions.length;i++){
+   const p=positions[i];if(done.has(p))continue;done.add(p);
+   let delta=0,dy=0,dz=0;
+   legSides.forEach((side,j)=>{
+    const weight=sideWeights[i][j];if(weight<1e-6)return;
+    for(const part of legSegments){
+     const [a,b]=segmentEnds(refLegs[side],part);
+     const c=legProfileAt(correctLegs?legRegistrationSamples[side][part]:[],profile[side][part],a,b,p.y,p.z,scale);
+     delta+=weight*c.delta;dy+=weight*c.dy;dz+=weight*c.dz;
+    }
+   });
+   p.z+=delta;
+   jacobian.set(1,0,0,0,1,0,0,dy,Math.max(.2,1+dz));
+   linears[i].premultiply(jacobian);
+  }
  }
  function offset(indices,weights,delta,inverse=false){
   const linear=new T.Matrix3().multiplyScalar(0);
@@ -319,7 +411,7 @@ export function referenceAlignment(model,rig,{correctTorso=true,refit=false,fitS
   if(inverse)linear.invert();
   return delta.clone().applyMatrix3(linear);
  }
- return {positions,linears,scale,offset,sourceHip:th,sourceAnkle:ta,lower,transforms,torso,headAnchor,registration,referencePositions};
+ return {positions,linears,scale,offset,sourceHip:th,sourceAnkle:ta,lower,transforms,torso,headAnchor,registration,referencePositions,legRegistration:legRegistrationSamples};
 }
 
 // Y-binned surface index. Exact nearest triangle, expanding beyond the

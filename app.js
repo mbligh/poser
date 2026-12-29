@@ -1,5 +1,5 @@
 import {topologies,loadTopology,createTopology} from './topology.js';
-import { clippedTrousers, fitTrousers, referenceAlignment, referenceClearance, cutSegments, fitReferenceTrousers, referenceJoints, sanitizeReferencePose } from './garment-extract.js';
+import { clippedTrousers, fitTrousers, referenceAlignment, referenceClearance, cutSegments, fitReferenceTrousers, referenceJoints, sanitizeReferencePose, sanitizeLegProfile } from './garment-extract.js';
 import { applyGarmentMask, restoreGarmentMask } from './garment-mask.js';
 import { detectRigAdapter, adaptedRotation } from './rig-adapter.js';
 import { createShoulderAssist, createShoulderSurface } from './shoulder-assist.js';
@@ -1498,9 +1498,12 @@ function refreshExtraction(recut,refit=false){
    state.line.geometry.dispose();state.line.geometry=new T.BufferGeometry().setAttribute('position',new T.Float32BufferAttribute(positions,3));
   }
   const correctTorso=$('reference-torso-correction').checked;
-  const alignment=referenceAlignment(model,state.rig,{correctTorso,refit,fitSamples:state.fitSamples,pose:state.pose});
+  const alignment=referenceAlignment(model,state.rig,{correctTorso,refit,fitSamples:state.fitSamples,pose:state.pose,legSource:state.cut,refitLegs:refit&&$('reference-leg-correction').checked,legSamples:state.legSamples,correctLegs:$('reference-leg-correction').checked,legProfile:state.legProfile});
   if(refit&&correctTorso)state.fitSamples=alignment.registration;
+  if(refit&&$('reference-leg-correction').checked)state.legSamples=alignment.legRegistration;
   state.alignment=alignment;updateReferenceMarker();
+  const fittedSegments=Object.values(alignment.legRegistration).flatMap(Object.values).filter(samples=>samples.length>=4).length;
+  $('reference-leg-fit-status').textContent=!$('reference-leg-correction').checked?'Automatic leg fit disabled.':fittedSegments?'Automatic fit: '+fittedSegments+' of 4 leg segments.':'Click Refit to estimate leg alignment.';
   const minimum=num('reference-minimum'),issues=referenceClearance(state.cut,alignment,minimum);
   const geometry=state.proxy.geometry,position=geometry.attributes.position,color=geometry.attributes.color;
   const normalColor=new T.Color(0xc7bba6),bad=new T.Color(0xff3535);
@@ -1530,7 +1533,7 @@ async function startExtraction(saved=null){
   const marker=new T.Mesh(new T.SphereGeometry(.013,12,8),new T.MeshBasicMaterial({color:0x79e1ff,depthTest:false,depthWrite:false,transparent:true}));
   marker.renderOrder=21;marker.visible=false;
   line.renderOrder=20;const group=new T.Group();group.add(proxy,line,marker);scene.add(group);
-  extraction={rig,proxy,line,marker,group,pose:sanitizeReferencePose(saved?.referencePose),fitSamples:Array.isArray(saved?.fitSamples)?saved.fitSamples:null,materials:[],orders:new Map([...glbMaterials.keys()].map(m=>[m,m.renderOrder]))};
+  extraction={rig,proxy,line,marker,group,pose:sanitizeReferencePose(saved?.referencePose),fitSamples:Array.isArray(saved?.fitSamples)?saved.fitSamples:null,legSamples:saved?.legSamples||null,legProfile:sanitizeLegProfile(saved?.legProfile),materials:[],orders:new Map([...glbMaterials.keys()].map(m=>[m,m.renderOrder]))};
   if(saved){
    for(const [id,value] of Object.entries(saved.details||{})){
     const field=rig.details.fields.get(id);
@@ -1542,6 +1545,9 @@ async function startExtraction(saved=null){
    $('reference-folder').value=typeof saved.folder==='string'?saved.folder.slice(0,200):'';
   }
   $('reference-torso-correction').checked=saved?.correctTorso!==false;
+  $('reference-leg-correction').checked=saved?.correctLegs!==false;
+  $('reference-leg-side').value=['both','L','R'].includes(saved?.legSide)?saved.legSide:'both';
+  $('reference-leg-panel').open=!!saved?.legProfile&&['L','R'].some(side=>['thigh','calf'].some(part=>extraction.legProfile[side][part].offset||extraction.legProfile[side][part].depth!==100));
   const values=rig.values.map((value,i)=>Number.isFinite(saved?.values?.[i])?T.MathUtils.clamp(saved.values[i],0,100):value);
   deformShape(rig,values);
   $('reference-opacity-value').textContent=$('reference-opacity').value+'%';
@@ -1550,7 +1556,7 @@ async function startExtraction(saved=null){
   $('reference-pose-joint').replaceChildren(...referenceJoints.map(([id,label])=>new Option(label,id)));
   $('reference-pose-joint').value=referenceJoints.some(([id])=>id===saved?.referenceJoint)?saved.referenceJoint:'upperleg01.L';
   $('reference-pose-panel').open=Object.keys(extraction.pose).length>0;
-  refreshReferenceMaterials();renderShape();renderReferencePose();updateHandles();lockReferencePose(true);refreshExtraction(true);
+  refreshReferenceMaterials();renderShape();renderReferencePose();renderLegProfile();updateHandles();lockReferencePose(true);refreshExtraction(true);
   msg('Fit the reference body using the shape controls; yellow lines mark the cuts.');
  }catch(err){stopExtraction();msg(err.message);console.error(err);}
  finally{button.disabled=false;}
@@ -1582,10 +1588,36 @@ $('reference-reset-joint').onclick=()=>{
 $('reference-reset-pose').onclick=()=>{
  if(!extraction)return;extraction.pose={};renderReferencePose();refreshExtraction(false);msg('Reference pose reset to automatic alignment.');
 };
+function renderLegProfile(){
+ const state=extraction;if(!state)return;
+ const box=$('reference-leg-sliders'),side=$('reference-leg-side').value,sides=side==='both'?['L','R']:[side];
+ box.replaceChildren();
+ for(const part of ['thigh','calf'])for(const key of ['offset','depth']){
+  const name=part[0].toUpperCase()+part.slice(1);
+  const value=Math.round(sides.reduce((sum,side)=>sum+state.legProfile[side][part][key],0)/sides.length);
+  const {el}=slider(box,name+(key==='offset'?' forward/back (mm)':' depth (%)'),value,key==='offset'?-50:50,key==='offset'?50:150,1,v=>{
+   for(const side of sides)state.legProfile[side][part][key]=v;
+   refreshExtraction(false);
+  });
+  el.id='reference-leg-'+part+'-'+key;
+ }
+}
+$('reference-leg-side').onchange=renderLegProfile;
+$('reference-leg-correction').onchange=()=>refreshExtraction(false);
+$('reference-leg-reset').onclick=()=>{
+ if(!extraction)return;
+ const sides=$('reference-leg-side').value==='both'?['L','R']:[$('reference-leg-side').value];
+ const neutral=sanitizeLegProfile(null);
+ for(const side of sides)extraction.legProfile[side]=neutral[side];
+ renderLegProfile();refreshExtraction(false);
+};
+$('reference-leg-clear-fit').onclick=()=>{
+ if(!extraction)return;extraction.legSamples=null;refreshExtraction(false);msg('Automatic leg profile correction cleared.');
+};
 $('reference-refit').onclick=()=>{
  if(!extraction)return;
  refreshExtraction(false,true);
- if(extraction.alignment)msg('Refitted alignment to current body shape; manual pose corrections retained.');
+ if(extraction.alignment)msg('Refitted alignment to current body shape; manual pose and leg adjustments retained.');
 };
 $('start-reference').onclick=()=>startExtraction();
 $('stop-reference').onclick=()=>stopExtraction('Clothing fitting closed');
@@ -1913,7 +1945,7 @@ $('library-file').onchange=async e=>{
 function download(data,name,type){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([data],{type}));a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
 function referenceRecord(){
  if(!extraction)return undefined;
- return {values:extraction.rig.values.slice(),details:{...extraction.rig.detailValues},correctTorso:$('reference-torso-correction').checked,fitSamples:extraction.fitSamples||undefined,referencePose:extraction.pose,referenceJoint:$('reference-pose-joint').value,name:$('reference-name').value,folder:$('reference-folder').value,
+ return {values:extraction.rig.values.slice(),details:{...extraction.rig.detailValues},correctTorso:$('reference-torso-correction').checked,fitSamples:extraction.fitSamples||undefined,correctLegs:$('reference-leg-correction').checked,legSamples:extraction.legSamples||undefined,legProfile:extraction.legProfile,legSide:$('reference-leg-side').value,referencePose:extraction.pose,referenceJoint:$('reference-pose-joint').value,name:$('reference-name').value,folder:$('reference-folder').value,
   ...Object.fromEntries(['waist','hem','minimum','relief','opacity'].map(id=>[id,num('reference-'+id)]))};
 }
 function projectRecord(){

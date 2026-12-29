@@ -26,6 +26,12 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await page.locator('#reference-pose-panel summary').click();
   await page.locator('#reference-pose-joint').selectOption('upperleg01.L');
   await page.locator('#reference-pose-x').fill('4');
+  await page.click('#reference-refit');
+  await page.locator('#reference-leg-panel summary').click();
+  await page.locator('#reference-leg-thigh-offset').fill('-12');
+  await page.locator('#reference-leg-calf-depth').fill('90');
+  await page.locator('#reference-leg-side').selectOption('L');
+  await page.locator('#reference-leg-calf-offset').fill('14');
   await page.locator('#reference-torso-correction').uncheck();
   const saved=page.waitForEvent('download');await page.click('#save');
   const project=JSON.parse(fs.readFileSync(await (await saved).path()));
@@ -35,6 +41,12 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   assert.equal(project.extractionReference.correctTorso,false);
   assert(project.extractionReference.fitSamples.length>=4);
   assert.deepEqual(project.extractionReference.referencePose['upperleg01.L'],[4,0,0]);
+  assert(project.extractionReference.legSamples.L.calf.length>=4);
+  assert.equal(project.extractionReference.legProfile.L.thigh.offset,-12);
+  assert.equal(project.extractionReference.legProfile.R.thigh.offset,-12);
+  assert.equal(project.extractionReference.legProfile.L.calf.offset,14);
+  assert.equal(project.extractionReference.legProfile.R.calf.offset,0);
+  assert.equal(project.extractionReference.legProfile.R.calf.depth,90);
   assert(Object.values(project.pose).every(angles=>angles.every(v=>Math.abs(v)<1e-6)));
   assert.deepEqual(project.extractionReference.values.slice(0,2),[0,35]);
   // Reopen the source project: helper geometry itself was never serialized.
@@ -47,6 +59,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await page.locator('#reference-torso-correction').check();
   assert.equal(await page.locator('#reference-pose-joint').inputValue(),'upperleg01.L');
   assert.equal(await page.locator('#reference-pose-x').inputValue(),'4');
+  assert.equal(await page.locator('#reference-leg-side').inputValue(),'L');
+  assert.equal(await page.locator('#reference-leg-calf-offset').inputValue(),'14');
+  assert.equal(await page.locator('#reference-leg-calf-depth').inputValue(),'90');
   // Intercept the POST so this test never alters real equipment storage.
   let record;
   await page.route('**/api/equipment?**',async route=>{

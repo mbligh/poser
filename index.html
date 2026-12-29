@@ -66,6 +66,15 @@
 <div class="library-actions"><button id="reference-reset-joint">Reset joint</button><button id="reference-reset-pose">Reset pose</button></div>
 <p class="muted">Adjust the clay figure only. Rotations are relative to its automatically aligned position.</p>
 </details>
+<details id="reference-leg-panel">
+<summary>Leg profile</summary>
+<label class="toggle" title="Match broad thigh and calf surface midpoints when you click Refit. Does not change leg thickness."><input type="checkbox" id="reference-leg-correction" checked> Automatic leg alignment on refit</label>
+<p class="muted" id="reference-leg-fit-status" role="status"></p>
+<label>Adjust <select id="reference-leg-side"><option value="both">Both legs</option><option value="L">Left leg</option><option value="R">Right leg</option></select></label>
+<div id="reference-leg-sliders"></div>
+<div class="library-actions"><button id="reference-leg-reset">Reset adjustments</button><button id="reference-leg-clear-fit">Clear automatic fit</button></div>
+<p class="muted">Positive offset moves flesh forward; 100% depth is unchanged. Edits to both legs set the same values. Hip, knee and ankle joints stay fixed.</p>
+</details>
 <label>Waist cut (% ankle to hip) <input type="number" id="reference-waist" min="75" max="120" step="1" value="105"></label>
 <label>Hem cut (% ankle to hip) <input type="number" id="reference-hem" min="-10" max="30" step="1" value="-4"></label>
 <label>Minimum layer (model mm) <input type="number" id="reference-minimum" min="0" max="30" step="1" value="2"></label>

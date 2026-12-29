@@ -230,6 +230,39 @@ assert(posed.positions.some((p,i)=>p.distanceTo(alignment.positions[i])>.01));
 const posedRef=fitReferenceTrousers(seatSource,rig,posed,{minimum:2});
 const posedErrors=mappedSource(posedRef,posed,objPositions(posedRef.source)).map((p,i)=>p.distanceTo(seatSource.vertices[i]));
 assert(posedErrors.filter(e=>e<.005*posed.scale).length>seatSource.vertices.length*.5,'Manual correction must round-trip garment offsets');
+// Calibrate the thigh and calf independent of joint rotations. The sampled
+// offsets are computed against the actual posed proxy and are not cumulative.
+const legFitted=referenceAlignment(source,rig,{legSource:seatSource,refitLegs:true});
+const legCal=legFitted.legRegistration;
+for(const side of ['L','R'])for(const part of ['thigh','calf']){
+ assert(legCal[side][part].length>=4,'Auto profile samples: '+side+' '+part);
+ console.log('Leg correction '+side+' '+part+' (mm)',legCal[side][part].map(s=>Math.round(s.delta*1000)).join(', '));
+}
+const savedLegFit=referenceAlignment(source,rig,{legSamples:legCal});
+assert(savedLegFit.positions.every((p,i)=>p.distanceTo(legFitted.positions[i])<1e-8),'Saved correction must restore exactly');
+const recalibrated=referenceAlignment(source,rig,{legSource:seatSource,refitLegs:true,legSamples:legCal});
+assert.deepEqual(recalibrated.legRegistration,legCal,'Repeated refit is not cumulative');
+for(const [id,p] of alignment.referencePositions)assert(p.equals(legFitted.referencePositions.get(id)));
+const disableFit=referenceAlignment(source,rig,{legSamples:legCal,correctLegs:false});
+assert(disableFit.positions.every((p,i)=>p.equals(alignment.positions[i])));
+const profile={L:{thigh:{offset:-20,depth:85},calf:{offset:20,depth:90}}};
+const manual=referenceAlignment(source,rig,{legProfile:profile});
+const leftHip=alignment.referencePositions.get('upperleg01.L'),leftKnee=alignment.referencePositions.get('lowerleg01.L');
+const thighCenter=leftHip.clone().lerp(leftKnee,.5);
+const middleThigh=alignment.positions.map((p,i)=>p.distanceTo(thighCenter)<.1*alignment.scale?i:-1).filter(i=>i>=0);
+assert(middleThigh.some(i=>manual.positions[i].z<alignment.positions[i].z-.009*alignment.scale));
+const rightHip=alignment.referencePositions.get('upperleg01.R'),rightKnee=alignment.referencePositions.get('lowerleg01.R');
+const rightThighCenter=rightHip.clone().lerp(rightKnee,.5);
+const rightThigh=alignment.positions.map((p,i)=>p.distanceTo(rightThighCenter)<.065*alignment.scale?i:-1).filter(i=>i>=0);
+assert(rightThigh.length>0&&rightThigh.every(i=>manual.positions[i].distanceTo(alignment.positions[i])<.002*alignment.scale),'Unedited leg stays fixed');
+for(const [id,p] of alignment.referencePositions)assert(p.equals(manual.referencePositions.get(id)));
+const fittedFlags=referenceClearance(seatSource,legFitted,2).filter(Boolean).length;
+console.log('Reference clearance before/after automatic leg fit',flags.filter(Boolean).length,fittedFlags);
+if(/Sports_Female_02/i.test(process.argv[2]))assert(fittedFlags<flags.filter(Boolean).length,'Automatic leg profile must improve clearance on the actual source');
+const profiledPose=referenceAlignment(source,rig,{pose:{'upperleg01.L':[4,0,0]},legSource:seatSource,refitLegs:true,legProfile:profile});
+const profiledGarment=fitReferenceTrousers(seatSource,rig,profiledPose,{minimum:2});
+const profileErrors=mappedSource(profiledGarment,profiledPose,objPositions(profiledGarment.source)).map((p,i)=>p.distanceTo(seatSource.vertices[i]));
+assert(profileErrors.filter(e=>e<.005*profiledPose.scale).length>seatSource.vertices.length*.5,'Profile/pose corrections must round-trip offsets');
 const reset=referenceAlignment(source,rig,{pose:{}});
 assert(reset.positions.every((p,i)=>p.distanceTo(alignment.positions[i])<1e-8));
 console.log('Refit calibration, saved samples, independent hierarchical pose, and posed garment offsets passed');

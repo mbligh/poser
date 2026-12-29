@@ -584,42 +584,10 @@ async function changeModel(type,data=null,adapterMode='auto'){
   const scale=1.7/sz.y;model.scale.multiplyScalar(scale);model.position.sub(center.multiplyScalar(scale));
   bodyRig=rig;setupJoints(adapter);$('reference-extraction').hidden=!adapter;renderShape();renderTopology();await renderAppearance();align();frame();
   $('figure-name').textContent=names[kind];document.querySelectorAll('[data-model]').forEach(b=>b.classList.toggle('active',b.dataset.model===kind));
-  syncPoseButtons();renderPoseLibrary();
+  renderPoseLibrary();
   renderAccessories();msg(joints.length+' pose controls'+(rigAdapter?' · Biped anatomical mapping':''));
  }catch(e){console.error(e);msg(e.message);throw e;}finally{loading=false;controls.forEach(b=>b.disabled=false);}
 }
-// HM08 bone rotations use local XYZ, not the mannequin's anatomical getters.
-// In the neutral HM08 skeleton the elbows are already partly bent.
-const anatomicalPoses={
- ready:{
-  'spine01':[0,0,-5],
-  'upperarm01.L':[-30,5,-20],'lowerarm01.L':[0,0,-20],
-  'upperarm01.R':[30,0,-20],'lowerarm01.R':[0,0,-25],
-  'upperleg01.L':[-5,0,10],'lowerleg01.L':[0,0,-18],
-  'upperleg01.R':[5,0,10],'lowerleg01.R':[0,0,-18],
-  'foot.L':[0,0,8],'foot.R':[0,0,8]
- },
- stride:{
-  'spine01':[0,-10,0],
-  'upperleg01.L':[0,0,30],'lowerleg01.L':[0,0,-12],
-  'upperleg01.R':[0,0,-18],'lowerleg01.R':[0,0,-30],
-  'foot.L':[0,0,-18],'foot.R':[0,0,28],
-  'upperarm01.L':[-35,10,25],'lowerarm01.L':[0,0,10],
-  'upperarm01.R':[30,-10,-20],'lowerarm01.R':[0,0,20]
- },
- wave:{
-  'upperarm01.R':[-5,65,-55],'lowerarm01.R':[0,0,-25],
-  'upperarm01.L':[-30,35,0],'lowerarm01.L':[0,0,40],
-  'head':[0,12,0]
- }
-};
-// Biped starts in an A-pose with less elbow and knee flexion than HM08.
-const bipedPoses={
- ready:{...anatomicalPoses.ready,'lowerarm01.L':[0,0,-45],'lowerarm01.R':[0,0,-50]},
- stride:{...anatomicalPoses.stride},
- wave:{...anatomicalPoses.wave,'lowerarm01.R':[0,0,-55]}
-};
-const mannequinPoses={ready:{l_arm:{raise:35,straddle:20},r_arm:{raise:25,straddle:15},l_elbow:{bend:65},r_elbow:{bend:75},l_leg:{raise:12},r_leg:{raise:-12},l_knee:{bend:15}},stride:{l_leg:{raise:30},r_leg:{raise:-25},l_knee:{bend:15},r_knee:{bend:32},l_arm:{raise:-25},r_arm:{raise:30},r_elbow:{bend:30}},wave:{r_arm:{raise:90,straddle:45},r_elbow:{bend:75},head:{turn:15}}};
 // Auxiliary HM08 bones (twists, toes, etc.) are normally neutral in the
 // editor. Imported poses can drive them and retain those rotations in JSON.
 const poseBoneName=p=>p.bone.userData.name||p.bone.name;
@@ -643,17 +611,26 @@ function gripSides(){return new Set(accessories.filter(a=>a.savedGrip||a.catalog
 function keepGrip(id,held){return id.startsWith('finger')&&held.has(id.split('.').at(-1));}
 let stockPoses=null,stockPoseRequest=0;
 function showStockPose(){
- const choice=stockPoses?.find(p=>p.id===$('stock-pose').value);
- $('pose-thumb').hidden=!choice;$('apply-stock-pose').disabled=!choice||!bodyRig;
+ const id=$('stock-pose').value,choice=bodyRig&&stockPoses?.find(p=>p.id===id);
+ $('pose-thumb').hidden=!choice;
+ $('stock-pose').disabled=!!extraction;
+ $('apply-stock-pose').disabled=!!extraction||(!choice&&id!=='neutral');
  if(choice){$('stock-pose-thumb').src='data:image/png;base64,'+choice.thumbnail;$('stock-pose-thumb').alt=choice.name;}
 }
 async function renderPoseLibrary(){
- $('pose-library').hidden=!bodyRig;
+ const current=model;
+ $('pose-library').hidden=false;
+ $('pose-file-actions').hidden=!bodyRig;
+ const resetOptions=()=>[new Option('Choose pose…',''),new Option('Neutral (reset)','neutral')];
+ $('stock-pose').replaceChildren(...resetOptions());
+ showStockPose();
  if(!bodyRig)return;
  try{
   stockPoses ||= await readGzipJSON('./vendor/bundled/poses/stock.json.gz');
-  if(!bodyRig)return;
-  $('stock-pose').replaceChildren(new Option('Choose pose…',''),...stockPoses.map(p=>new Option(p.name,p.id)));
+  if(model!==current||!bodyRig)return;
+  const id=$('stock-pose').value;
+  $('stock-pose').replaceChildren(...resetOptions(),...stockPoses.map(p=>new Option(p.name,p.id)));
+  $('stock-pose').value=id;
   showStockPose();
  }catch(e){console.error(e);msg(e.message);}
 }
@@ -694,7 +671,7 @@ function applyImportedPose(record,name,quaternions=false){
  align();renderSliders();msg(name+' applied'+(clamped?' · '+clamped+' joint(s) limited':''));
 }
 $('apply-stock-pose').onclick=()=>{
- try{const choice=stockPoses?.find(p=>p.id===$('stock-pose').value);if(choice)applyImportedPose(bindPoseBVH(choice.bvh,bodyRig.frames).pose,choice.name,true);}
+ try{const id=$('stock-pose').value;if(id==='neutral'){resetPose();return;}const choice=bodyRig&&stockPoses?.find(p=>p.id===id);if(choice)applyImportedPose(bindPoseBVH(choice.bvh,bodyRig.frames).pose,choice.name,true);}
  catch(e){msg(e.message);console.error(e);}
 };
 $('import-pose').onclick=()=>$('pose-file').click();
@@ -717,35 +694,14 @@ $('save-pose').onclick=()=>{
  if(!bodyRig||loading)return;
  download(JSON.stringify({version:1,kind:'makehuman-pose',pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),extras:extraPose(),shoulderAssist:$('shoulder-assist').checked}),'poser-pose.json','application/json');
 };
-function syncPoseButtons(){
- const available=kind==='makehuman'||!!rigAdapter||joints[0]?.mannequin;
- document.querySelectorAll('[data-pose]').forEach(b=>{
-  b.disabled=b.dataset.pose!=='neutral'&&!available;
-  b.title=b.disabled?'Pose presets are unavailable for this rig':'';
- });
-}
-function preset(name){
+function resetPose(){
  if(loading||!model)return;
  if(extraction){msg('Close reference fitting before changing the source pose.');return;}
- const mannequin=joints[0]?.mannequin,pose=(mannequin?mannequinPoses:kind==='makehuman'?anatomicalPoses:rigAdapter?bipedPoses:{})[name];
- if(name!=='neutral'&&!pose)return;
  finishDrag();
- // Keep the grip on already equipped hand props when applying a body pose.
- // Reset remains a full neutral pose, as before.
- const held=name==='neutral'?new Set():gripSides();
  applyExtraPose();
- for(const j of joints){
-  if(j.id.startsWith('finger')&&held.has(j.id.split('.').at(-1)))continue;
-  resetJoint(j);
- }
- for(const [id,values] of Object.entries(pose||{})){
-  const j=joints.find(x=>x.id===id);if(!j)continue;
-  if(mannequin){for(const [a,val] of Object.entries(values))j.values[j.axes.indexOf(a)]=val;}
-  else j.values=values.map((value,i)=>angleLimit(j,i,value));
-  apply(j);
- }
+ for(const j of joints)resetJoint(j);
  joints.forEach(syncJoint);align();renderSliders();
- msg(name==='neutral'?'Pose reset':name[0].toUpperCase()+name.slice(1)+' pose applied');
+ msg('Pose reset');
 }
 // Screen-space inverse kinematics. Follow the actual point the pointer grabbed,
 // using the weighted/barycentric surface point on a skinned mesh.
@@ -1571,8 +1527,8 @@ function refreshReferenceMaterials(){
  }
 }
 function lockReferencePose(locked){
- for(const el of document.querySelectorAll('#sliders input,[data-pose],#reset-joint,#drag-axis,#ik'))el.disabled=locked;
- if(!locked)syncPoseButtons();
+ for(const el of document.querySelectorAll('#sliders input,#reset-joint,#drag-axis,#ik'))el.disabled=locked;
+ showStockPose();
 }
 function stopExtraction(message){
  if(!extraction)return;
@@ -1618,7 +1574,7 @@ async function startExtraction(saved=null){
  const selectedModel=model,button=$('start-reference');button.disabled=true;
  try{
   finishDrag();clearDetailPreview();
-  if(joints.some(j=>j.values.some(v=>Math.abs(v)>.001)))preset('neutral');
+  if(joints.some(j=>j.values.some(v=>Math.abs(v)>.001)))resetPose();
   msg('Loading anatomical reference…');
   const gltf=await gltfLoader().loadAsync('vendor/bundled/MakeHuman.glb'),rig=await loadShapeRig(gltf.scene);
   if(model!==selectedModel){disposable(gltf.scene);return;}
@@ -2334,7 +2290,6 @@ async function exportGLB(){
  finally{if(group)disposeGLBSnapshot(group);busy=false;$('export').disabled=$('export-glb').disabled=false;}
 }
 document.querySelectorAll('[data-model]').forEach(b=>b.onclick=()=>changeModel(b.dataset.model).catch(()=>{}));
-document.querySelectorAll('[data-pose]').forEach(b=>b.onclick=()=>preset(b.dataset.pose));
 document.querySelectorAll('[data-hand-curl]').forEach(b=>b.onclick=()=>changeHandCurl(Number(b.dataset.handCurl)));
 $('hand-curl').oninput=e=>changeHandCurl(Number(e.target.value));
 $('shoulder-assist').onchange=()=>{finishDrag();shoulderAssist?.applyAll($('shoulder-assist').checked);align();renderSliders();};

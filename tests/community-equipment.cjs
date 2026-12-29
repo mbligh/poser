@@ -1,3 +1,4 @@
+const choosePose=require('./choose-pose.cjs');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const assert=require('node:assert/strict'),fs=require('node:fs');
 (async()=>{
@@ -27,7 +28,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await page.selectOption('#shape-preset','Dwarf');
   const shaped=await page.evaluate(()=>window.community());
   assert(shaped.every(a=>a.finite));assert(shaped.every((a,i)=>JSON.stringify(a.sample)!==JSON.stringify(original[i].sample)));
-  await page.click('[data-pose="stride"]');
+  await choosePose(page,'run01');
   const download=async(selector)=>{const result=page.waitForEvent('download');await page.click(selector);return fs.readFileSync(await (await result).path());};
   const saved=JSON.parse(await download('#save')),stl=await download('#export');
   assert.equal(saved.accessories.length,4);assert(saved.accessories.every(a=>a.source.mapping&&a.source.obj));assert(stl.length>84);
@@ -37,7 +38,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   for(const [slot,id] of [['Torso','viking-tunic'],['Legs','viking-pants'],['Feet','viking-boots'],['Head','warrior-helmet']]){
    await page.click('[data-slot="'+slot+'"]');await page.locator('#accessories button').first().click();await page.getByRole('button',{name:'Remove item',exact:true}).click();
   }
-  await page.selectOption('#shape-preset','Human');await page.click('[data-pose="neutral"]');
+  await page.selectOption('#shape-preset','Human');await choosePose(page,'neutral');
   await equip('Torso','monk-robe');await equip('Head','monk-hood');
   if(process.env.SCREENSHOT)await page.screenshot({path:process.env.SCREENSHOT+'-monk.png'});
   await page.getByRole('button',{name:'Remove item',exact:true}).click();await equip('Back','monk-hood-off');

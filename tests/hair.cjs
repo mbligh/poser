@@ -1,3 +1,4 @@
+const choosePose=require('./choose-pose.cjs');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const assert=require('node:assert/strict'),fs=require('node:fs');
 (async()=>{
@@ -34,7 +35,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await page.selectOption('#shape-preset','Dwarf');
   const after=(await get()).find(a=>a.hair);
   assert(after.finite);assert.notDeepEqual(after.sample,before.sample);
-  await page.click('[data-pose="stride"]');
+  await choosePose(page,'run01');
   const download=async selector=>{const result=page.waitForEvent('download');await page.click(selector);return fs.readFileSync(await (await result).path());};
   const saved=JSON.parse(await download('#save')),stl=await download('#export');
   assert.equal(saved.accessories.length,2);assert(saved.accessories.find(a=>a.source?.asset===ids.at(-1)).source.mapping);assert(stl.length>84);

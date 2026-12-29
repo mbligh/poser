@@ -1,3 +1,4 @@
+const choosePose=require('./choose-pose.cjs');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const assert=require('node:assert/strict'),fs=require('node:fs');
 (async()=>{
@@ -36,7 +37,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   }
   await select('');assert.equal((await stl()).n,original.n);
   await select('proxy741');const neutral=await stl();
-  await page.click('[data-pose="wave"]');const posed=await stl();assert(!posed.f.equals(neutral.f));
+  await choosePose(page,'fight02');const posed=await stl();assert(!posed.f.equals(neutral.f));
   await page.locator('#shape-gender').fill('100');const morphed=await stl();assert(!morphed.f.equals(posed.f));
   const record=JSON.parse(await download('#save'));assert.equal(record.topology,'proxy741');assert.equal(record.shape.gender,100);
   await select('male_generic');const after=JSON.parse(await download('#save'));assert.deepEqual(after.pose,record.pose);

@@ -1,3 +1,4 @@
+const choosePose=require('./choose-pose.cjs');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const assert=require('node:assert/strict'),fs=require('node:fs');
 
@@ -35,7 +36,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   };
   await page.goto(process.env.POSER_URL||'http://127.0.0.1:9789');await status('pose controls');
   await page.uncheck('#base');await page.selectOption('#quality','0');
-  await page.click('[data-pose="wave"]');
+  await choosePose(page,'fight02');
   await page.selectOption('#anchor','wrist.R');
   await page.setInputFiles('#stl-file',{name:'prop.obj',mimeType:'text/plain',buffer:Buffer.from('v 0 0 0\nv 0.1 0 0\nv 0 0.1 0\nf 1 2 3\n')});
   await page.waitForFunction(()=>document.querySelector('#item-count').textContent.includes('1'));

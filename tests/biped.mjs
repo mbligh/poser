@@ -51,19 +51,22 @@ if(process.argv[2]){
  const load=async()=>(await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength),'')).scene;
  const model=await load(),rig=detectRigAdapter(model);assert.equal(rig?.id,'biped-v1');
  const joints=[...rig.byBone].map(([object,{id,frame}])=>({object,id,adapterFrame:frame,rest:object.quaternion.clone(),axes:['X rotation','Y rotation','Z rotation'],initial:[0,0,0],values:[0,0,0]}));
- // Exercise the real editor's rotation, preset and hand-curl functions without
+ // Exercise the real editor's rotation, reset and hand-curl functions without
  // WebGL. Only presentation callbacks are stubbed.
  const app=fs.readFileSync(new URL('../app.js',import.meta.url),'utf8');
- const {apply,preset,setHandCurl,currentHandCurl}=new Function('T','adaptedRotation','joints','model','rigAdapter',`
+ const {apply,resetPose,setHandCurl,currentHandCurl}=new Function('T','adaptedRotation','joints','model','rigAdapter',`
   let loading=false,kind='glb',shoulderAssist=null,extraction=null,accessories=[];
   const rad=T.MathUtils.degToRad,angleLimit=(j,i,v)=>v,finishDrag=()=>{},align=()=>model.updateMatrixWorld(true),renderSliders=()=>{},msg=()=>{},syncJoint=()=>{},resetJoint=j=>{j.values=j.initial.slice();apply(j)};
   ${app.slice(app.indexOf('function apply(j){'),app.indexOf('// The upstream joint setters'))}
-  ${app.slice(app.indexOf('const anatomicalPoses='),app.indexOf('function syncPoseButtons'))}
-  ${app.slice(app.indexOf('function preset(name){'),app.indexOf('// Screen-space inverse kinematics'))}
+  const applyExtraPose=()=>{};
+  ${app.slice(app.indexOf('function resetPose(){'),app.indexOf('// Screen-space inverse kinematics'))}
   ${app.slice(app.indexOf('function handPoseAngles('),app.indexOf('function selectedHandSide('))}
-  return {apply,preset,setHandCurl,currentHandCurl};
+  return {apply,resetPose,setHandCurl,currentHandCurl};
  `)(T,adaptedRotation,joints,model,rig);
  const j=id=>joints.find(x=>x.id===id),point=id=>j(id).object.getWorldPosition(new T.Vector3());
+ const manuallyPose=values=>{resetPose();for(const [id,angles] of Object.entries(values)){j(id).values=angles;apply(j(id));}model.updateMatrixWorld(true);};
+ const raisedArm={'upperarm01.R':[-5,65,-55],'lowerarm01.R':[0,0,-55],'upperarm01.L':[-30,35,0],'lowerarm01.L':[0,0,40],'head':[0,12,0]};
+
  const meshes=[];model.traverse(o=>{if(o.isSkinnedMesh)meshes.push(o);});
  assert(meshes.length>0);
  const positions=()=>meshes.map(m=>Array.from({length:m.geometry.attributes.position.count},(_,i)=>m.getVertexPosition(i,new T.Vector3()).applyMatrix4(m.matrixWorld).toArray()).flat());
@@ -72,15 +75,15 @@ if(process.argv[2]){
  model.updateMatrixWorld(true);
  const neutral=positions();
  const unchanged=(a,b)=>assert(a.every((mesh,i)=>mesh.every((v,k)=>Math.abs(v-b[i][k])<1e-5)));
- preset('ready');
+ manuallyPose({'spine01':[0,0,-5],'upperarm01.L':[-30,5,-20],'lowerarm01.L':[0,0,-45],'upperarm01.R':[30,0,-20],'lowerarm01.R':[0,0,-50],'upperleg01.L':[-5,0,10],'lowerleg01.L':[0,0,-18],'upperleg01.R':[5,0,10],'lowerleg01.R':[0,0,-18],'foot.L':[0,0,8],'foot.R':[0,0,8]});
  assert(Math.abs(point('foot.L').y-point('foot.R').y)<.025);
- preset('stride');assert(point('foot.L').z>point('foot.R').z+.1);
- preset('wave');assert(point('wrist.R').y>point('upperarm01.R').y);
+ manuallyPose({'spine01':[0,-10,0],'upperleg01.L':[0,0,30],'lowerleg01.L':[0,0,-12],'upperleg01.R':[0,0,-18],'lowerleg01.R':[0,0,-30],'foot.L':[0,0,-18],'foot.R':[0,0,28],'upperarm01.L':[-35,10,25],'lowerarm01.L':[0,0,10],'upperarm01.R':[30,-10,-20],'lowerarm01.R':[0,0,20]});assert(point('foot.L').z>point('foot.R').z+.1);
+ manuallyPose(raisedArm);assert(point('wrist.R').y>point('upperarm01.R').y);
  assert(positions().some((m,i)=>m.some((v,k)=>Math.abs(v-neutral[i][k])>.01)),'skin actually deforms');
  // The wrist anchor is the original native bone, not a disconnected proxy.
  const prop=new T.Mesh(new T.BoxGeometry(.01,.01,.01));j('wrist.R').object.add(prop);prop.position.x=.1;
  model.updateMatrixWorld(true);const posedProp=prop.getWorldPosition(new T.Vector3());
- preset('neutral');assert(prop.getWorldPosition(new T.Vector3()).distanceTo(posedProp)>.1);
+ resetPose();assert(prop.getWorldPosition(new T.Vector3()).distanceTo(posedProp)>.1);
  unchanged(positions(),neutral);
  for(const side of ['L','R']){
   const other=side==='L'?'R':'L',otherQ=j('finger2-1.'+other).object.quaternion.clone(),wristQ=j('wrist.'+side).object.quaternion.clone();
@@ -92,12 +95,12 @@ if(process.argv[2]){
   assert(j('wrist.'+side).object.quaternion.angleTo(wristQ)<1e-7);
   setHandCurl(side,0);model.updateMatrixWorld(true);
  }
- preset('wave');setHandCurl('R',50);model.updateMatrixWorld(true);
+ manuallyPose(raisedArm);setHandCurl('R',50);model.updateMatrixWorld(true);
  const saved=JSON.parse(JSON.stringify(Object.fromEntries(joints.map(j=>[j.id,j.values])))),posed=positions();
- preset('neutral');for(const joint of joints){joint.values=saved[joint.id];apply(joint);}model.updateMatrixWorld(true);
+ resetPose();for(const joint of joints){joint.values=saved[joint.id];apply(joint);}model.updateMatrixWorld(true);
  unchanged(positions(),posed);
- preset('neutral');unchanged(positions(),neutral);
+ resetPose();unchanged(positions(),neutral);
  assert.deepEqual(meshes.map(m=>m.skeleton.boneInverses.map(b=>b.toArray())),inverse);
  for(let i=0;i<meshes.length;i++)assert.deepEqual(meshes[i].geometry.attributes.skinWeight.array,nativeWeights[i]);
- console.log('Actual GLB: Ready/Stride/Wave, hand curl, wrist attachments, saved angles, skin deformation, reversible reset and unchanged bind matrices/weights passed');
+ console.log('Actual GLB: manual posing, hand curl, wrist attachments, saved angles, skin deformation, reversible reset and unchanged bind matrices/weights passed');
 }

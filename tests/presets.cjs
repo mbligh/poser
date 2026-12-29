@@ -1,4 +1,5 @@
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const choosePose=require('./choose-pose.cjs');
 const assert=require('node:assert/strict'),fs=require('node:fs');
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||undefined,args:['--no-sandbox','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
@@ -20,9 +21,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('pose controls'));
   const state=()=>page.evaluate(()=>window.inspectPose());
   const press=async name=>{
-   const b=page.locator('[data-pose="'+name+'"]');
-   assert(await b.isEnabled(),name+' enabled');
-   await b.click({timeout:5000});
+   await choosePose(page,name);
    const s=await state();
    assert(s.limits,name+' respects limits');
    assert(s.quaternions.flat().every(Number.isFinite));
@@ -31,19 +30,16 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   const neutral=await state();
   assert.equal(neutral.kind,'makehuman');
   await page.uncheck('#markers');await page.uncheck('#base');
-  const ready=await press('ready'),stride=await press('stride'),wave=await press('wave');
+  const ready=await press('standing01'),stride=await press('run01'),wave=await press('fight02');
   assert.notDeepEqual(ready.values,neutral.values);
-  assert(Math.abs(ready.points['foot.L'][1]-ready.points['foot.R'][1])<.02,'ready stance keeps both ankles level');
   assert.notDeepEqual(stride.values,ready.values);
   assert.notDeepEqual(wave.values,stride.values);
-  assert(wave.points['wrist.R'][1]>wave.points['upperarm01.R'][1], 'wave lifts right hand above shoulder');
-  assert(stride.points['foot.L'][2]>stride.points['foot.R'][2]+.1,'stride separates feet');
-  for(const name of ['ready','stride','wave']){await press(name);if(process.env.SCREENSHOT)await page.screenshot({path:process.env.SCREENSHOT+'-'+name+'.png'});}
+  for(const name of ['standing01','run01','fight02']){await press(name);if(process.env.SCREENSHOT)await page.screenshot({path:process.env.SCREENSHOT+'-'+name+'.png'});}
   assert.deepEqual((await press('neutral')).values,neutral.values);
   await page.selectOption('#shape-preset','Dwarf');
   await page.click('[data-slot="Right hand"]');await page.selectOption('#catalog-items','sword');await page.click('#equip-catalog');
   const equipped=await state();assert.equal(equipped.items.length,1);
-  for(const name of ['ready','stride','wave']){
+  for(const name of ['standing01','run01','fight02']){
    const posed=await press(name);
    assert.deepEqual(posed.shape,equipped.shape);
    assert.deepEqual(posed.details,equipped.details);
@@ -59,8 +55,10 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await page.locator('#project-file').setInputFiles({name:'legacy.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({version:1,kind:'male'}))});
   await page.waitForFunction(()=>document.querySelector('#status').textContent==='Project loaded');
   assert.equal((await state()).kind,'male');
-  for(const name of ['ready','stride','wave','neutral'])await press(name);
+  assert.deepEqual(await page.locator('#stock-pose option').evaluateAll(options=>options.map(o=>o.value)),['','neutral']);
+  assert(await page.locator('#pose-file-actions').isHidden());
+  await press('neutral');
   assert.deepEqual(errors,[]);
-  console.log('Anatomical and legacy presets, joint limits, reset, shape/equipment/grip retention and saved pose passed');
+  console.log('Stock poses and legacy neutral reset, joint limits, reset, shape/equipment/grip retention and saved pose passed');
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -1,3 +1,4 @@
+const choosePose=require('./choose-pose.cjs');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 (async()=>{
@@ -33,7 +34,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   }
   const textured=await download('#export');assert.deepEqual(textured,plain,'skin-only change leaves STL unchanged');
   await page.check('#clay-view');assert(!(await state()).textured);await page.uncheck('#clay-view');assert((await state()).textured);
-  await page.selectOption('#shape-preset','Dwarf');await page.click('[data-pose="stride"]');
+  await page.selectOption('#shape-preset','Dwarf');await choosePose(page,'run01');
   await page.locator('#eye-color').fill('#4779a8');await page.locator('#hair-color').fill('#bd905e');
   await page.click('[data-slot="Head"]');await page.selectOption('#catalog-items','hair-quiff');await page.click('#equip-catalog');
   await page.waitForFunction(()=>window.skinState().hair==='bd905e');

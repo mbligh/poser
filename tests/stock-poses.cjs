@@ -12,7 +12,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),{gunzipSync}=re
    `});
   });
   await page.goto(process.env.POSER_URL||'http://127.0.0.1:9789');
-  await page.waitForFunction(()=>document.querySelectorAll('#stock-pose option').length===18);
+  await page.waitForFunction(()=>document.querySelectorAll('#stock-pose option').length===19);
+  assert.equal(await page.locator('#pose-library summary').textContent(),'Poses');
+  assert.equal(await page.locator('[data-pose]').count(),0);
   const state=()=>page.evaluate(()=>window.poseTest());
   const neutral=await state();await page.uncheck('#base');await page.uncheck('#repair');await page.selectOption('#quality','0');
   async function apply(id){await page.selectOption('#stock-pose',id);await page.click('#apply-stock-pose');const s=await state();assert(s.finite);return s;}
@@ -22,12 +24,12 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),{gunzipSync}=re
    const s=await apply(p.id);assert.notDeepEqual(s.values,neutral.values);assert(Object.keys(s.extras).length>0);
    assert(s.points['head'].every(Number.isFinite));console.log(p.id,await page.textContent('#status'));
   }
-  await page.click('[data-pose="neutral"]');assert.deepEqual((await state()).values,neutral.values);assert.deepEqual((await state()).extras,{});
+  await apply('neutral');assert.deepEqual((await state()).values,neutral.values);assert.deepEqual((await state()).extras,{});
   await page.selectOption('#shape-preset','Dwarf');await page.click('[data-slot="Right hand"]');await page.selectOption('#catalog-items','sword');await page.click('#equip-catalog');
   const equipped=await state(),posed=await apply('fight02');assert.deepEqual(posed.shape,equipped.shape);assert.deepEqual(posed.items,equipped.items);
   for(const id of Object.keys(posed.values).filter(id=>id.startsWith('finger')&&id.endsWith('.R')))assert.deepEqual(posed.values[id],equipped.values[id]);
   const saved=JSON.parse(await download('#save-pose'));assert.equal(saved.kind,'makehuman-pose');assert(Object.keys(saved.extras).length);
-  await page.click('[data-pose="neutral"]');
+  await apply('neutral');
   await page.setInputFiles('#pose-file',{name:'saved-pose.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(saved))});
   await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('saved-pose.json applied'));
   // Exporting and loading the project must retain auxiliary rotations.

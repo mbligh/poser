@@ -1,3 +1,4 @@
+const choosePose=require('./choose-pose.cjs');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const assert=require('node:assert/strict'),fs=require('node:fs');
 const url=process.env.POSER_URL||'http://127.0.0.1:9789';
@@ -43,7 +44,7 @@ const url=process.env.POSER_URL||'http://127.0.0.1:9789';
   await page.close();
   // New browser context, load the item onto a different pose.
   const fresh=await open();
-  await fresh.selectOption('#shape-preset','Dwarf');await fresh.click('[data-pose="wave"]');await fresh.click('[data-slot="Right hand"]');
+  await fresh.selectOption('#shape-preset','Dwarf');await choosePose(fresh,'fight02');await fresh.click('[data-slot="Right hand"]');
   await fresh.waitForFunction(name=>[...document.querySelector('#library-items').options].some(o=>o.text===name),name);
   await clickSaved(fresh,name);
   await fresh.getByRole('button',{name:name+' · Right hand',exact:true}).waitFor();

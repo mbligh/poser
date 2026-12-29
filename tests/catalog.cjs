@@ -48,7 +48,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   }
   // Inspect each asset independently, including both hand anchors.
   for(const [s,ids] of Object.entries({
-   Head:['helmet','hat','hood'],Torso:['breastplate','leather'],Shoulders:['pauldron'],
+   Head:['hat'],Torso:['breastplate','leather'],Shoulders:['pauldron'],
    Back:['backpack','quiver','cloak'],'Left hand':['sword','dagger','axe','bow','spear','staff','shield'],
    'Right hand':['sword','dagger','axe','bow','spear','staff','shield']
   })){
@@ -69,7 +69,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
     await remove();
    }
   }
-  await equip('Head','helmet');await equip('Torso','breastplate');await equip('Back','cloak');
+  await equip('Head','hat');await equip('Torso','breastplate');await equip('Back','cloak');
   await equip('Shoulders','pauldron');await page.selectOption('#anchor','upperarm01.R');
   await slot('Shoulders');await page.selectOption('#anchor','upperarm01.L');await page.selectOption('#catalog-items','pauldron');await page.click('#equip-catalog');
   await equip('Left hand','shield');await equip('Right hand','sword');

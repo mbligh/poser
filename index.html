@@ -44,6 +44,14 @@
 <p class="muted" id="shape-note">Choose Human to reset the shape. Height changes the printed size relative to the Human scale in Print settings.</p>
 </details>
 <h2>Pose presets</h2><div class="presets"><button data-pose="neutral">Reset</button><button data-pose="ready">Ready</button><button data-pose="stride">Stride</button><button data-pose="wave">Wave</button></div>
+<details id="pose-library" hidden open>
+<summary>MakeHuman poses</summary>
+<label>Pose <select id="stock-pose"><option value="">Choose pose…</option></select></label>
+<div id="pose-thumb" hidden><img id="stock-pose-thumb" alt=""></div>
+<button id="apply-stock-pose" class="wide" disabled>Apply pose</button>
+<div class="library-actions"><button id="import-pose">Import pose</button><button id="save-pose">Save pose</button></div>
+<input type="file" id="pose-file" accept=".bvh,.json" hidden>
+</details>
 <h2>Body parts</h2><div id="joints"></div>
 </aside>
 <section id="viewport">
@@ -105,6 +113,7 @@
 <label>Attach to <select id="anchor"></select></label>
 <div id="catalog-controls" hidden>
 <label>Built-in equipment <select id="catalog-items"></select></label>
+<div id="hair-thumb" hidden><img id="stock-hair-thumb" alt=""></div>
 <button id="equip-catalog" class="wide">+ Equip selected item</button>
 </div>
 <div id="library-controls">
@@ -177,7 +186,7 @@
 <div class="library-actions"><button id="cancel-project-open" type="button">Cancel</button></div>
 </dialog>
 <script type="module">
-import('./app.js?v=20261228-topologies').catch(error=>{
+import('./app.js?v=20261229-stock-assets').catch(error=>{
   document.getElementById('status').textContent='Studio failed to load: '+error.message+'. Check the browser console; restart the Poser server after updating.';
   console.error('Poser startup failed:',error);
 });

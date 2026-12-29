@@ -108,11 +108,11 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await rotate('X',35);await rotate('Z',-35);
   await reset();await resize(0,1.5);
   // Catalog equipment also uses the figure axes.
-  await slot('Head');await page.selectOption('#catalog-items','helmet');await page.click('#equip-catalog');
+  await slot('Head');await page.selectOption('#catalog-items','hat');await page.click('#equip-catalog');
   await rotate('Y',90);await rotate('X',45);await resize(2,.75);await rotate('Z',45);
-  const helmet=await state();await page.selectOption('#shape-preset','Dwarf');
-  await slot('Head');await page.getByRole('button',{name:/^Helmet · /}).click();
-  expectQ(await state(),helmet);await reset();
+  const hat=await state();await page.selectOption('#shape-preset','Dwarf');
+  await slot('Head');await page.getByRole('button',{name:/^Wide-brim hat · /}).click();
+  expectQ(await state(),hat);await reset();
   assert.deepEqual(errors,[]);
   console.log('Figure-relative rotation, scale and offsets at singularities and posed head, legacy conversion, shape refit and STL roundtrip passed');
  }finally{await browser.close();}

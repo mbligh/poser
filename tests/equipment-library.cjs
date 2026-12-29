@@ -71,13 +71,13 @@ const url=process.env.POSER_URL||'http://127.0.0.1:9789';
   await clickSaved(fresh,name+' no grip','delete-library');
   await fresh.waitForFunction(name=>![...document.querySelector('#library-items').options].some(o=>o.text===name+' no grip'),name);
   // Fitted garment and built-in catalog item preserve their editable source.
-  for(const [slot,id,name] of [['Torso','viking-tunic','Saved tunic'],['Head','helmet','Saved helmet']]){
+  for(const [slot,id,name] of [['Torso','viking-tunic','Saved tunic'],['Head','hat','Saved hat']]){
    await fresh.click('[data-slot="'+slot+'"]');await fresh.selectOption('#catalog-items',id);await fresh.click('#equip-catalog');
    await fresh.getByRole('button',{name:'Save to equipment library',exact:true}).click();
    await fresh.locator('#equipment-name').fill(name);await fresh.locator('#confirm-equipment').click();
    await fresh.waitForFunction(name=>document.querySelector('#status').textContent==='Saved '+name+' to equipment library',name);
    const item=JSON.parse(await download(fresh,'export-library')).item;
-   assert(id==='helmet'?item.catalog===id:!!item.source.mapping);
+   assert(id==='hat'?item.catalog===id:!!item.source.mapping);
    await fresh.getByRole('button',{name:'Remove item',exact:true}).click();
    await clickSaved(fresh,name);
    await fresh.getByRole('button',{name:new RegExp('^'+name+' ·')}).waitFor();

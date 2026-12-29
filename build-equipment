@@ -19,14 +19,6 @@ ASSETS = {
     'warrior-helmet': ('hats', 'culturalibre_warrior_helmet'),
     'hair-short': ('hair01', 'culturalibre_hair_02'),
     'hair-long': ('hair01', 'culturalibre_hair_01'),
-    'hair-swept': ('hair01', 'culturalibre_hair_05'),
-    'hair-tousled': ('hair01', 'culturalibre_hair_06'),
-    'hair-inverted-bob': ('hair01', 'toigo_inverted_bob'),
-    'hair-bangs': ('hair01', 'toigo_blunt_bob_with_bangs'),
-    'hair-quiff': ('hair02', 'elvs_maxwell_hair'),
-    'hair-afro': ('hair02', 'elvs_micky_afro'),
-    'hair-updo': ('hair02', 'elvs_50s_updo'),
-    'hair-braided-bun': ('hair02', 'elvs_braid_bun'),
 }
 
 def pack(z, folder, directory='clothes'):
@@ -54,7 +46,6 @@ def main():
     p.add_argument('suits', nargs='?', type=pathlib.Path, help='Official suits02_cc0.zip')
     p.add_argument('hats', nargs='?', type=pathlib.Path, help='Official hats02_cc0.zip')
     p.add_argument('--hair01', type=pathlib.Path, help='Official hair01 CC0 ZIP')
-    p.add_argument('--hair02', type=pathlib.Path, help='Official hair02 CC-BY ZIP')
     args = p.parse_args()
     if not any(vars(args).values()):
         p.error('Supply at least one asset pack')

@@ -4,9 +4,9 @@ import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 export const catalog={
- helmet:{name:'Helmet',slots:['Head'],color:0x8794a0},
+ helmet:{retired:true,name:'Helmet',slots:['Head'],color:0x8794a0},
  hat:{name:'Wide-brim hat',slots:['Head'],color:0x92745a},
- hood:{name:'Hood',slots:['Head'],color:0x776b7f},
+ hood:{retired:true,name:'Hood',slots:['Head'],color:0x776b7f},
  breastplate:{name:'Breastplate',slots:['Torso'],cut:'Breastplate',clearance:.017,thickness:.011,oldClearance:.035},
  leather:{name:'Leather armour',slots:['Torso'],cut:'Leather armour',clearance:.012,thickness:.011,oldClearance:.024},
  pauldron:{name:'Pauldron',slots:['Shoulders'],color:0x8794a0},
@@ -34,9 +34,14 @@ export const catalog={
   ['hair-quiff','Quiff'],['hair-afro','Short afro'],['hair-inverted-bob','Inverted bob'],
   ['hair-bangs','Bob with bangs'],['hair-long','Long straight'],
   ['hair-updo','1950s updo'],['hair-braided-bun','Braided bun']
- ].map(([id,name])=>[id,{name:'Hair · '+name,slots:['Head'],asset:true,hair:true,color:0x594536,clearance:0,thickness:.009}]))
+ ].map(([id,name])=>[id,{name:'Hair · '+name,slots:['Head'],asset:true,hair:true,color:0x594536,clearance:0,thickness:.009,retired:!['hair-short','hair-long'].includes(id)}])),
+ ...Object.fromEntries([
+  ['afro01','Afro 01'],['bob01','Bob 01'],['bob02','Bob 02'],['braid01','Braid 01'],
+  ['long01','Long 01'],['ponytail01','Ponytail 01'],['short01','Short 01'],['short02','Short 02'],
+  ['short03','Short 03'],['short04','Short 04']
+ ].map(([id,name])=>['hair-mh-'+id,{name:'Hair · '+name,slots:['Head'],asset:true,hair:true,color:0x594536,clearance:0,thickness:.009,stock:true}]))
 };
-export function itemsFor(slot){return Object.entries(catalog).filter(([,d])=>d.slots?.includes(slot)||(d.hands&&slot.endsWith(' hand')));}
+export function itemsFor(slot){return Object.entries(catalog).filter(([,d])=>!d.retired&&(d.slots?.includes(slot)||(d.hands&&slot.endsWith(' hand'))));}
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z),Y=V(0,1,0);
 function parts(){
  const pieces=[];

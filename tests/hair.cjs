@@ -15,19 +15,19 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await page.uncheck('#markers');await page.uncheck('#repair');await page.uncheck('#base');
   await page.click('[data-slot="Head"]');
   const ids=await page.locator('#catalog-items option').evaluateAll(opts=>opts.map(o=>o.value).filter(id=>id.startsWith('hair-')));
-  assert.equal(ids.length,10);
+  assert.equal(ids.length,12);
   const get=()=>page.evaluate(()=>window.hairState());
   const equip=async id=>{
    await page.selectOption('#catalog-items',id);await page.click('#equip-catalog');
    await page.waitForFunction(id=>window.hairState().some(a=>a.id===id),id,{timeout:20000});
   };
-  await equip('helmet');
+  await equip('hat');
   for(const id of ids){
    await equip(id);
    const state=await get(),hair=state.filter(a=>a.hair);
    assert.equal(hair.length,1);assert.equal(hair[0].id,id);
    assert(hair[0].finite&&hair[0].vertices>100);
-   assert(state.some(a=>a.id==='helmet'));
+   assert(state.some(a=>a.id==='hat'));
    console.log(id,hair[0].vertices);
   }
   const before=(await get()).find(a=>a.hair);
@@ -44,7 +44,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await page.click('[data-slot="Head"]');
   await page.locator('#accessories button').filter({hasText:'Hair ·'}).click();
   await page.getByRole('button',{name:'Remove item',exact:true}).click();
-  assert.equal((await get()).length,1);assert.equal((await get())[0].id,'helmet');
+  assert.equal((await get()).length,1);assert.equal((await get())[0].id,'hat');
   assert.deepEqual(errors,[]);console.log('Hair replacement, morphs, project and STL roundtrips passed');
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1);});

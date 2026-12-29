@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Pack the CC0 MakeHuman 1.3.0 stock poses and hairstyles from extracted data."""
+import argparse
+import base64
+import gzip
+import json
+from pathlib import Path
+import numpy as np
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("data", type=Path, help="extracted makehuman/data directory")
+args = parser.parse_args()
+root = Path(__file__).resolve().parent / "vendor/bundled"
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(gzip.compress(json.dumps(data, separators=(",", ":")).encode(), mtime=0))
+    print(path.name, path.stat().st_size)
+
+poses = []
+for bvh in sorted((args.data / "poses").glob("*.bvh")):
+    meta = bvh.with_suffix(".meta").read_text()
+    assert "license CC0" in meta, bvh
+    label = bvh.stem
+    if label == "tpose": label = "T-pose"
+    elif label == "benchmark": label = "Benchmark"
+    else: label = label[:-2].capitalize() + " " + label[-2:]
+    poses.append(dict(id=bvh.stem, name=label, meta=meta, bvh=bvh.read_text(),
+                      thumbnail=base64.b64encode(bvh.with_suffix(".thumb").read_bytes()).decode()))
+assert len(poses) == 17
+write(root / "poses/stock.json.gz", poses)
+
+hair = []
+for path in sorted((args.data / "hair").glob("*/*.mhpxy")):
+    with np.load(path) as m, np.load(path.with_suffix(".npz")) as mesh:
+        assert b"licenseCC0" in m["lic_str"].tobytes()
+        assert m["basemesh"].tobytes() == b"hm08"
+        assert int(m["num_refverts"]) == 3 and len(m["weights"]) == len(mesh["coord"])
+        mapping = ["# MakeHuman Team, copyright (c) www.makehumancommunity.org 2001-2020",
+                   "# CC0 https://creativecommons.org/publicdomain/zero/1.0/", "basemesh hm08"]
+        for axis, (a, b), d in zip("xyz", m["tmat_scale_idx"].reshape(3, 2), m["tmat_scale"]):
+            mapping.append(f"{axis}_scale {a} {b} {d:.6f}")
+        mapping.append("verts")
+        for refs, weights, offsets in zip(m["ref_vIdxs"], m["weights"], m["offsets"]):
+            mapping.append(" ".join(map(str, refs)) + " " + " ".join(f"{x:.6f}" for x in (*weights, *offsets)))
+        obj = ["v " + " ".join(f"{x:.6f}" for x in v) for v in mesh["coord"]]
+        for face in mesh["fvert"]:
+            # NPZ stores quads, with the final corner repeated for triangles.
+            ids = list(dict.fromkeys(int(i) + 1 for i in face))
+            assert len(ids) >= 3
+            obj.append("f " + " ".join(map(str, ids)))
+        asset = "hair-mh-" + path.stem
+        write(root / "equipment" / (asset + ".json.gz"), dict(mapping="\n".join(mapping)+"\n", obj="\n".join(obj)+"\n"))
+        hair.append(dict(id=asset, thumbnail=base64.b64encode(path.with_suffix(".thumb").read_bytes()).decode()))
+assert len(hair) == 10
+write(root / "stock-hair-thumbs.json.gz", hair)

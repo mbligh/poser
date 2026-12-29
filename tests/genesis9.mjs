@@ -1,0 +1,100 @@
+// Synthetic Genesis-style bind skeleton with arbitrary bone roll, plus
+// disconnected Rigify controls. No proprietary model assets are included.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+import {GLTFLoader} from '../vendor/three/examples/jsm/loaders/GLTFLoader.js';
+import {bindPoseBVH} from '../poses.js';
+import * as T from 'three';
+import {detectRigAdapter,adaptedRotation,applyRigTwists} from '../rig-adapter.js';
+function fixture(){
+ const model=new T.Group(),bones=[];
+ function make(name,parent,xyz){
+  const b=new T.Bone();b.name=name;parent.add(b);parent.updateWorldMatrix(true,false);
+  b.position.copy(parent.worldToLocal(new T.Vector3(...xyz)));
+  // Deliberately vary bind axes, independent of anatomy.
+  b.quaternion.setFromEuler(new T.Euler(.3+bones.length*.04,-.6,.7));bones.push(b);return b;
+ }
+ const hip=make('hip',model,[0,1,0]),pelvis=make('pelvis',hip,[0,.98,0]);
+ const s1=make('spine1',hip,[0,1.1,0]),s2=make('spine2',s1,[0,1.2,0]),s3=make('spine3',s2,[0,1.35,0]),s4=make('spine4',s3,[0,1.5,0]);
+ const n1=make('neck1',s4,[0,1.65,0]),n2=make('neck2',n1,[0,1.7,0]);make('head',n2,[0,1.8,0]);
+ for(const [side,sign] of [['l',1],['r',-1]]){
+  const b=(name,parent,x,y,z=0)=>make(side+'_'+name,parent,[sign*x,y,z]);
+  const collar=b('shoulder',s4,.08,1.53),upper=b('upperarm',collar,.2,1.5),elbow=b('forearm',upper,.5,1.5,.02),hand=b('hand',elbow,.78,1.5,.02);
+  b('upperarmtwist1',upper,.22,1.5);b('upperarmtwist2',upper,.36,1.5);
+  b('forearmtwist1',elbow,.52,1.5,.02);b('forearmtwist2',elbow,.66,1.5,.02);
+  for(const [i,name] of ['thumb','index','mid','ring','pinky'].entries()){
+   const z=.08-i*.035;
+   let p=hand;
+   for(let n=1;n<=3;n++)p=b(name+n,p,.81+n*.04,1.5,z);
+  }
+  const thigh=b('thigh',pelvis,.12,.97),shin=b('shin',thigh,.12,.53,.025),foot=b('foot',shin,.12,.09,0);
+  b('toes',foot,.12,.02,.16);b('thightwist1',thigh,.12,.9);b('thightwist2',thigh,.12,.7);
+ }
+ // Genuine mesh skin, including unused native slots.
+ const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute([0,0,0,1,0,0,0,1,0],3));
+ g.setAttribute('skinIndex',new T.Uint16BufferAttribute([0,0,0,0,0,0,0,0,0,0,0,0],4));
+ g.setAttribute('skinWeight',new T.Float32BufferAttribute([1,0,0,0,1,0,0,0,1,0,0,0],4));
+ const mesh=new T.SkinnedMesh(g);model.add(mesh);model.updateMatrixWorld(true);mesh.bind(new T.Skeleton(bones));
+ const control=new T.Bone();control.name='l_upperarm';model.add(control); // not in a skin
+ return {model,mesh,bones,control};
+}
+const f=fixture(),{model,bones,control}=f,adapter=detectRigAdapter(model);
+assert.equal(adapter?.id,'genesis9-v1');assert.equal(adapter.byBone.size,51);
+assert.equal(adapter.byBone.has(control),false);assert.equal(adapter.twists.length,2);
+const joints=bones.map(object=>{const m=adapter.byBone.get(object);return {object,target:object,id:m?.id||object.name,adapterFrame:m?.frame,rest:object.quaternion.clone(),values:[0,0,0]};});
+const raw=joints.map(j=>j.object.quaternion.clone());
+const originalInverses=f.mesh.skeleton.boneInverses.map(m=>m.toArray());
+const joint=id=>joints.find(j=>j.id===id);
+const point=id=>joint(id).object.getWorldPosition(new T.Vector3());
+const app=fs.readFileSync(new URL('../app.js',import.meta.url),'utf8');
+const slice=(a,b)=>app.slice(app.indexOf(a),app.indexOf(b));
+const {apply:applyEditor,applyImportedPose}=new Function('T','joints','rigAdapter','adaptedRotation','applyRigTwists',`
+ const rad=T.MathUtils.degToRad,angleLimit=(j,i,v)=>v;
+ let bodyRig=null,shoulderAssist=null,loading=false,extraction=null;
+ const canUseStockPoses=()=>true,gripSides=()=>new Set(),keepGrip=()=>false,finishDrag=()=>{},
+  applyExtraPose=()=>{},align=()=>{},renderSliders=()=>{},msg=()=>{};
+ ${slice('function apply(j){','// The upstream joint setters')}
+ ${slice('function poseAngles(j,q){',"$('apply-stock-pose').onclick")}
+ return {apply,applyImportedPose};
+`)(T,joints,adapter,adaptedRotation,applyRigTwists);
+function apply(j,angles){j.values=angles;applyEditor(j);model.updateMatrixWorld(true);}
+const neutral=point('wrist.L');
+apply(joint('lowerarm01.L'),[0,0,-60]);
+assert.ok(point('wrist.L').z>neutral.z+.1,'negative elbow Z bends toward front');
+apply(joint('lowerarm01.L'),[0,0,0]);assert.ok(point('wrist.L').distanceTo(neutral)<1e-7);
+const ankle=point('foot.L');apply(joint('lowerleg01.L'),[0,0,-45]);
+assert.ok(point('foot.L').z<ankle.z-.15,'negative knee Z bends backward');
+apply(joint('lowerleg01.L'),[0,0,0]);
+const finger=point('finger2-3.L');apply(joint('finger2-1.L'),[0,0,-45]);
+assert.ok(point('finger2-3.L').y<finger.y-.02,'finger flexion toward palm');
+apply(joint('finger2-1.L'),[0,0,0]);
+const t1=joint('l_forearmtwist1'),t2=joint('l_forearmtwist2'),wrist=joint('wrist.L'),before=point('wrist.L');
+apply(wrist,[0,60,0]);
+assert.ok(Math.abs(t1.object.quaternion.angleTo(t1.rest)-Math.PI/12)<1e-6);
+assert.ok(Math.abs(t2.object.quaternion.angleTo(t2.rest)-Math.PI/4)<1e-6);
+assert.ok(point('wrist.L').distanceTo(before)<1e-7,'twist branches do not rotate the wrist twice');
+apply(t1,[10,0,0]);assert.equal(t1.values[0],10);
+apply(wrist,[0,0,0]);apply(t1,[0,0,0]);
+assert.ok(joints.every((j,i)=>j.object.quaternion.angleTo(raw[i])<1e-6));
+assert.deepEqual(f.mesh.skeleton.boneInverses.map(m=>m.toArray()),originalInverses);
+const partial=fixture();partial.bones.find(b=>b.name==='l_forearm').name='missing';assert.equal(detectRigAdapter(partial.model),null);
+const invalid=fixture();invalid.model.attach(invalid.bones.find(b=>b.name==='l_forearm'));assert.equal(detectRigAdapter(invalid.model),null);
+const double=fixture();double.model.add(fixture().model);assert.equal(detectRigAdapter(double.model),null);
+const nested=fixture();const elbow=nested.bones.find(b=>b.name==='l_forearm'),twist=nested.bones.find(b=>b.name==='l_forearmtwist1');
+twist.attach(nested.bones.find(b=>b.name==='l_hand'));
+assert.ok(elbow.children.includes(twist));assert.equal(detectRigAdapter(nested.model).twists.length,1,'unsafe branch must not double-rotate wrist');
+// Reuse a real bundled MakeHuman BVH's canonical controls on the foreign rig.
+globalThis.ProgressEvent=class {};
+const data=fs.readFileSync(new URL('../vendor/bundled/MakeHuman.glb',import.meta.url));
+const mh=(await new GLTFLoader().parseAsync(data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength),'')).scene;
+mh.updateMatrixWorld(true);
+let body;mh.traverse(o=>{if(o.isSkinnedMesh)body=o;});
+const inverse=body.matrixWorld.clone().invert(),frames=new Map(body.skeleton.bones.map(b=>[b.userData.name||b.name,inverse.clone().multiply(b.matrixWorld)]));
+const poses=JSON.parse(gunzipSync(fs.readFileSync(new URL('../vendor/bundled/poses/stock.json.gz',import.meta.url))));
+const pose=bindPoseBVH(poses.find(p=>p.bvh).bvh,frames).pose;
+apply(t1,[10,0,0]);applyImportedPose(pose,'shared stock pose',true);model.updateMatrixWorld(true);
+assert.equal(t1.values[0],10,'native advanced settings survive a shared pose');
+assert.ok(joints.some(j=>j.adapterFrame&&j.values.some(v=>Math.abs(v)>1)));
+assert.match(app,/\['biped-v1','genesis9-v1'\]\.includes\(p\.rigAdapter\)/);
+console.log('Genesis 9 profile: recognition, unrelated rig exclusion, arbitrary bind axes, elbow/knee/finger direction, independent twist, reset, ambiguous/partial fallback and project adapter ID passed.');

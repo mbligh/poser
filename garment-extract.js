@@ -224,7 +224,7 @@ function legProfileAt(samples,manual,a,b,y,z,scale){
 export function referenceAlignment(model,rig,{correctTorso=true,refit=false,fitSamples=null,pose={},jointOffsets={},legSource=null,refitLegs=false,legSamples=null,correctLegs=true,legProfile=null}={}){
  model.updateMatrixWorld(true);
  const adapter=detectRigAdapter(model);
- if(!adapter)throw Error('A supported neutral Biped source is required.');
+ if(!adapter)throw Error('A supported neutral humanoid source is required.');
  const sourceBones=new Map([...adapter.byBone].map(([b,j])=>[j.id,b]));
  const sourceMap=new Map([...sourceBones].map(([id,b])=>[id,b.getWorldPosition(new T.Vector3())]));
  const name=b=>b.userData.name||b.name;
@@ -559,11 +559,11 @@ export function clippedTrousers(model,{waist=97,hem=-4,relief=8,textureCache=new
  if(!Number.isFinite(waist)||!Number.isFinite(hem)||waist<75||waist>120||hem< -10||hem>30)throw Error('Invalid trouser cut limits.');
  model.updateMatrixWorld(true);
  const adapter=detectRigAdapter(model);
- if(!adapter)throw Error('The source GLB needs a supported Biped humanoid skeleton.');
+ if(!adapter)throw Error('The source GLB needs a supported Biped or Genesis 9-style humanoid skeleton.');
  const bones=new Map([...adapter.byBone].map(([b,j])=>[j.id,b]));
  const l=legs(id=>bones.get(id).getWorldPosition(new T.Vector3()));
  const hip=mid(l,'hip'),knee=mid(l,'knee'),ankle=mid(l,'ankle'),span=hip.y-ankle.y;
- if(!(span>0&&ankle.y<knee.y&&knee.y<hip.y))throw Error('Use a neutral standing Biped source model.');
+ if(!(span>0&&ankle.y<knee.y&&knee.y<hip.y))throw Error('Use a neutral standing humanoid source model.');
  const top=ankle.y+span*waist/100,bottom=ankle.y+span*hem/100;
  // Reject hands or other distant geometry: use a lateral crop around the
  // source legs. In the neutral pose the trouser surface is near the hips.

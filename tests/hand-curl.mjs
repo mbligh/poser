@@ -17,7 +17,7 @@ const buttons=[0,50,100].map(n=>({dataset:{handCurl:String(n)},classList:{toggle
 const elements={'hand-controls':{hidden:true,querySelectorAll:()=>buttons},'hand-curl':{},'hand-curl-value':{}};
 const $=id=>elements[id];
 const {handJoints,setHandCurl,gripHand,currentHandCurl,refreshHandControls,changeHandCurl,choose,setRig}=new Function('T','joints','$',`
- let bodyRig={},shoulderAssist=null,slot='Head',loading=false;
+ let bodyRig={},shoulderAssist=null,rigAdapter=null,slot='Head',loading=false;
  const rad=T.MathUtils.degToRad,angleLimit=(j,i,x)=>T.MathUtils.clamp(x,-180,180);
  const align=()=>{},refreshSliders=()=>refreshHandControls();
  ${app.slice(app.indexOf('function apply(j){'),app.indexOf('// The upstream joint setters'))}

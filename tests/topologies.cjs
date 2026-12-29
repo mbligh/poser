@@ -37,7 +37,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   }
   await select('');assert.equal((await stl()).n,original.n);
   await select('proxy741');const neutral=await stl();
-  await choosePose(page,'fight02');const posed=await stl();assert(!posed.f.equals(neutral.f));
+  await choosePose(page,'standing01');const posed=await stl();assert(!posed.f.equals(neutral.f));
   await page.locator('#shape-gender').fill('100');const morphed=await stl();assert(!morphed.f.equals(posed.f));
   const record=JSON.parse(await download('#save'));assert.equal(record.topology,'proxy741');assert.equal(record.shape.gender,100);
   await select('male_generic');const after=JSON.parse(await download('#save'));assert.deepEqual(after.pose,record.pose);

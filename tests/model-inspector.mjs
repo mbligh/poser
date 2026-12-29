@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import * as T from 'three';
+import {createImportedMaterialEditor} from '../material-editor.js';
 import {inspectModel,influencingBones,skinWeights,descendantMeshes,connectedIslands,createInspectorVisibility,textureDescription,createModelInspector} from '../model-inspector.js';
 import {snapshotGLB,disposeGLBSnapshot} from '../glb-export.js';
 
@@ -98,10 +99,15 @@ class Element {
 const els=new Map();
 const lookup=id=>{if(!els.has(id))els.set(id,new Element('div'));return els.get(id);};
 globalThis.document={createElement:tag=>new Element(tag),getElementById:lookup};
-let selectedBone,exported,changes=0;
+let selectedBone,exported,changes=0,materialChanges=0;
+const editor=createImportedMaterialEditor();
+jacket.material.roughness=.18;jacket.material.roughnessMap=texture;
+editor.add(jacket.material,jacket.material.clone());
+editor.add(buttons.material,buttons.material.clone());
 const inspector=createModelInspector({
  panel:lookup('model-inspector'),scene,materialFor:o=>o.material,
  onViewChange:()=>changes++,onSelectBone:b=>{selectedBone=b;inspector.setPoseBone(b);},
+ materialEditor:()=>editor,onMaterialChange:()=>materialChanges++,
  onDownload:async meshes=>{exported=meshes;}
 });
 function find(node,predicate){if(predicate(node))return node;for(const child of node.children){const found=find(child,predicate);if(found)return found;}}
@@ -114,6 +120,16 @@ assert.match(lookup('inspector-summary').textContent,/1 weighted meshes/);
 button('inspector-tree','Jacket fabric').onclick();
 assert.match(lookup('inspector-details').textContent,/Leather/);
 assert.match(lookup('inspector-details').textContent,/Unskinned mesh/);
+const roughness=find(lookup('inspector-details'),e=>e.type==='range');
+assert.ok(roughness);roughness.value='.65';roughness.oninput();
+assert.equal(jacket.material.roughness,.65);assert.equal(buttons.material.roughness,1);
+const useMap=find(lookup('inspector-details'),e=>e.type==='checkbox');
+assert.ok(useMap);useMap.checked=false;useMap.onchange();
+assert.equal(jacket.material.roughnessMap,null);
+assert.deepEqual(editor.snapshot(),[{id:0,roughness:.65,useRoughnessMap:false}]);
+button('inspector-details','Reset material').onclick();
+assert.equal(jacket.material.roughness,.18);assert.equal(jacket.material.roughnessMap,texture);
+assert.equal(materialChanges,3);assert.deepEqual(editor.snapshot(),[]);
 button('inspector-details','Isolate').onclick();
 assert.equal(mesh.layers.isEnabled(0),false);
 assert.equal(jacket.layers.isEnabled(0),true);

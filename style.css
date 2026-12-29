@@ -86,3 +86,8 @@ dialog [hidden]{display:none}
 .inspector-info{margin:7px 0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:250px;overflow:auto;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:7px;font:11px/1.45 system-ui}
 .inspector-info:empty{display:none}
 #inspector-details strong{overflow-wrap:anywhere}
+
+.material-editor{margin:10px 0;padding:8px 0;border-block:1px solid var(--line)}
+.material-controls{margin:6px 0;padding:6px;border:1px solid var(--line);border-radius:5px}
+#model-inspector .material-controls summary{font-size:12px;overflow-wrap:anywhere;color:var(--text)}
+.material-controls input[type=range]{margin-bottom:3px}

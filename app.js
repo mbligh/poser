@@ -1,5 +1,6 @@
 import { setupBlenderImport } from './blender-import.js';
 import { createModelInspector } from './model-inspector.js';
+import { createImportedMaterialEditor } from './material-editor.js';
 import { readGzipJSON, bindPoseBVH } from './poses.js';
 import {topologies,loadTopology,createTopology} from './topology.js';
 import { clippedTrousers, fitTrousers, referenceAlignment, referenceClearance, cutSegments, fitReferenceTrousers, referenceJoints, sanitizeReferencePose, sanitizeReferenceOffsets, referenceOffsetLimit, sanitizeLegProfile } from './garment-extract.js';
@@ -59,7 +60,7 @@ const cesiumNames={Skeleton_torso_joint_1:'Hips',Skeleton_torso_joint_2:'Spine',
  leg_joint_R_1:'Right hip',leg_joint_R_2:'Right knee',leg_joint_R_3:'Right ankle',leg_joint_R_5:'Right foot',leg_joint_L_1:'Left hip',leg_joint_L_2:'Left knee',leg_joint_L_3:'Left ankle',leg_joint_L_5:'Left foot'};
 let drag=null,detailPreview=null,previewRevision=0,previewPending=false;
 let shoulderAssist=null,shoulderSurface=null,rigAdapter=null;
-let glbAppearance={clay:false,relief:.15},glbMaterials=new Map(),glbHeightCache=new WeakMap();
+let glbAppearance={clay:false,relief:.15},glbMaterials=new Map(),glbHeightCache=new WeakMap(),glbMaterialEditor=createImportedMaterialEditor();
 let model,kind='makehuman',joints=[],selected=null,accessories=[],activeAccessory=null,glbData=null,busy=false,loading=false;
 let importedInfluencingBones=new Set();
 const rad=T.MathUtils.degToRad, v=new T.Vector3();
@@ -67,6 +68,8 @@ const msg=x=>$('status').textContent=x;
 const modelInspector=createModelInspector({
  panel:$('model-inspector'),scene,materialFor:o=>glbMaterials.get(o)?.original||o.material,
  onViewChange:()=>clearDetailPreview(),
+ materialEditor:()=>glbMaterialEditor,
+ onMaterialChange:()=>{clearDetailPreview();if(extraction)refreshReferenceMaterials();},
  onSelectBone:bone=>{const j=joints.find(j=>j.object===bone);if(j){if(!jointInView(j)){$('pose-bone-filter').value=importedInfluencingBones.has(j.object)?'influencing':'all';}select(j);}},
  onDownload:downloadInspectedMeshes
 });
@@ -515,7 +518,7 @@ function applyAppearance(){
 }
 // Keep imported materials and texture coordinates on the editable rig.
 function releaseGLBMaterials(){
- const materials=new Set(),textures=new Set();
+ const materials=new Set(),textures=new Set(glbMaterialEditor.originalTextures());
  for(const {original,neutral,detailOriginal,detailNeutral} of glbMaterials.values()){
   for(const value of [original,neutral,detailOriginal,detailNeutral])for(const m of Array.isArray(value)?value:[value]){
    if(!m||materials.has(m))continue;materials.add(m);
@@ -523,7 +526,7 @@ function releaseGLBMaterials(){
   }
  }
  for(const m of materials)m.dispose();for(const t of textures)t.dispose();
- glbMaterials=new Map();glbHeightCache=new WeakMap();
+ glbMaterials=new Map();glbHeightCache=new WeakMap();glbMaterialEditor=createImportedMaterialEditor();
 }
 function setupGLBMaterials(mesh){
  const original=mesh.material;
@@ -534,7 +537,10 @@ function setupGLBMaterials(mesh){
   bumpMap:m.bumpMap||null,bumpScale:m.bumpScale??1
  }));
  const physical=m=>{const clone=m.clone();clone.normalMap=null;clone.bumpMap=null;return clone;};
- glbMaterials.set(mesh,{original,neutral,detailOriginal:map(original,physical),detailNeutral:map(neutral,physical)});
+ const detailOriginal=map(original,physical);
+ glbMaterials.set(mesh,{original,neutral,detailOriginal,detailNeutral:map(neutral,physical)});
+ const originals=Array.isArray(original)?original:[original],details=Array.isArray(detailOriginal)?detailOriginal:[detailOriginal];
+ originals.forEach((m,i)=>glbMaterialEditor.add(m,details[i]));
 }
 function renderGLBAppearance(){
  $('glb-appearance').hidden=kind!=='glb';
@@ -2069,7 +2075,7 @@ function referenceRecord(){
   ...Object.fromEntries(['waist','hem','minimum','relief','opacity'].map(id=>[id,num('reference-'+id)]))};
 }
 function projectRecord(){
- if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,rigAdapter:kind==='glb'?(rigAdapter?.id||'native-v1'):undefined,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,topology:bodyRig?bodyRig.topologyId||'':undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,extractionReference:referenceRecord(),mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),poseExtras:bodyRig?extraPose():undefined,print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
+ if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,rigAdapter:kind==='glb'?(rigAdapter?.id||'native-v1'):undefined,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,topology:bodyRig?bodyRig.topologyId||'':undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,glbMaterialOverrides:kind==='glb'?glbMaterialEditor.snapshot():undefined,extractionReference:referenceRecord(),mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),poseExtras:bodyRig?extraPose():undefined,print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
 }
 let currentProjectName='',currentProjectFolder='';
 function saveProject(){
@@ -2142,6 +2148,7 @@ async function applyProject(p){if(p.version!==1||!Object.hasOwn(names,p.kind))th
   glbAppearance.clay=p.glbAppearance?.clay===true;
   // Old projects retain their original undisplaced STL by default.
   glbAppearance.relief=Number.isFinite(p.glbAppearance?.relief)?T.MathUtils.clamp(p.glbAppearance.relief,0,.5):0;
+  glbMaterialEditor.restore(p.glbMaterialOverrides);
   renderGLBAppearance();
  }
  if(shoulderAssist)$('shoulder-assist').checked=p.shoulderAssist!==false;

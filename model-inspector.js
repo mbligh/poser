@@ -126,7 +126,7 @@ export function createInspectorVisibility(records){
 function element(tag,text='',className=''){
  const e=document.createElement(tag);if(text)e.textContent=text;if(className)e.className=className;return e;
 }
-export function createModelInspector({panel,scene,materialFor,onViewChange,onSelectBone,onDownload}){
+export function createModelInspector({panel,scene,materialFor,onViewChange,onSelectBone,onDownload,materialEditor,onMaterialChange=()=>{}}){
  const $=id=>document.getElementById(id);
  const tree=$('inspector-tree'),summary=$('inspector-summary'),detail=$('inspector-details'),pose=$('inspector-pose-bone');
  const search=$('inspector-search'),mode=$('inspector-view');
@@ -255,6 +255,45 @@ export function createModelInspector({panel,scene,materialFor,onViewChange,onSel
   }
   return lines;
  }
+ function materialControls(meshes){
+  const editor=materialEditor?.();if(!editor)return;
+  const records=new Set();
+  for(const r of meshes){
+   const materials=materialFor(r.object);
+   for(const m of Array.isArray(materials)?materials:[materials]){
+    const record=editor.recordFor(m);if(record)records.add(record);
+   }
+  }
+  if(!records.size)return;
+  const section=element('details','','material-editor');
+  section.open=true;section.append(element('summary','Material appearance'));
+  section.append(element('p','Edits affect every mesh sharing this material in textured view, and are saved with the project and GLB exports.','muted'));
+  for(const record of records){
+   const panel=element('details','','material-controls');
+   panel.open=records.size===1;
+   panel.append(element('summary',(record.material.name||'Material')+' · #'+(record.id+1)));
+   for(const [key,label] of [['roughness','Roughness'],['metalness','Metallic'],['specularIntensity','Specular intensity']]){
+    if(!Object.hasOwn(record.original,key))continue;
+    const row=element('div','','joint-row'),out=element('output',record.material[key].toFixed(2));
+    row.append(element('span',label),out);panel.append(row);
+    const input=element('input');input.type='range';input.min='0';input.max='1';input.step='0.01';input.value=record.material[key];
+    input.setAttribute('aria-label',label+' — '+(record.material.name||'Material')+' #'+(record.id+1));
+    input.title='Imported value: '+record.original[key].toFixed(2);
+    input.oninput=()=>{editor.set(record,key,Number(input.value));out.textContent=record.material[key].toFixed(2);onMaterialChange();};
+    panel.append(input);
+   }
+   if(record.roughnessMap){
+    const label=element('label','','toggle'),input=element('input');input.type='checkbox';input.checked=!!record.material.roughnessMap;
+    input.onchange=()=>{editor.set(record,'useRoughnessMap',input.checked);onMaterialChange();};
+    label.append(input,element('span','Use imported roughness map'));panel.append(label);
+    panel.append(element('p','If increasing roughness is not enough, turn off the map for uniform roughness.','muted'));
+   }
+   const reset=element('button','Reset material','wide');
+   reset.onclick=()=>{editor.reset(record);onMaterialChange();updateDetail();};
+   panel.append(reset);section.append(panel);
+  }
+  detail.append(section);
+ }
  function updateDetail(){
   detail.replaceChildren();
   if(!selected||!info){detail.append(element('p','Select a mesh or bone to inspect it.','muted'));return;}
@@ -283,6 +322,7 @@ export function createModelInspector({panel,scene,materialFor,onViewChange,onSel
   }else lines.push(fmt(meshes.length)+' descendant meshes · '+fmt(meshes.reduce((n,m)=>n+m.triangles,0))+' triangles');
   detail.append(element('pre',lines.join('\n'),'inspector-info'));
   if(!meshes.length)return;
+  materialControls(meshes);
   const actions=element('div','','library-actions');
   const hidden=meshes.every(m=>visibility.hidden.has(m));
   const toggle=element('button',hidden?'Show':'Hide'),isolate=element('button','Isolate');

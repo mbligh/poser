@@ -37,6 +37,17 @@
 <p class="muted">Experimental: recover geometry from normal maps in Smooth/Fine preview and STL. Draft or zero retains the original mesh. Voxel repair may soften fine relief.</p>
 </div>
 </details>
+<details id="model-inspector" hidden>
+<summary>Model Inspector</summary>
+<p id="inspector-summary" class="muted" role="status"></p>
+<label>Show <select id="inspector-view"><option value="meshes">Meshes</option><option value="hierarchy">Scene hierarchy</option><option value="bones">Bones</option></select></label>
+<input id="inspector-search" type="search" placeholder="Find object or bone…" aria-label="Find object or bone">
+<div id="inspector-tree" aria-label="Imported model structure"></div>
+<button id="inspector-show-all" class="wide">Show all meshes</button>
+<p class="muted">Visibility is viewport-only; saving and exporting still include the original figure. Closing the inspector restores visibility.</p>
+<pre id="inspector-pose-bone" class="inspector-info" aria-live="polite"></pre>
+<div id="inspector-details"></div>
+</details>
 <details id="shape" hidden open>
 <summary id="shape-heading">Body shape</summary>
 <label>Preset <select id="shape-preset"></select></label>
@@ -206,7 +217,7 @@
 <div class="library-actions"><button id="cancel-project-open" type="button">Cancel</button></div>
 </dialog>
 <script type="module">
-import('./app.js?v=20261229-blender-report').catch(error=>{
+import('./app.js?v=20261229-model-inspector').catch(error=>{
   document.getElementById('status').textContent='Studio failed to load: '+error.message+'. Check the browser console; restart the Poser server after updating.';
   console.error('Poser startup failed:',error);
 });

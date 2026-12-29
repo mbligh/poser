@@ -51,6 +51,18 @@ Project JSON embeds the GLB as Base64, adding roughly one third to its size; bro
 
 Run `./tests/blender-import` for source-package validation and a real headless conversion of a synthetic rigged, textured, morph-bearing figure (requires Blender for the conversion test), including actual decimation, texture resize, and retained skinning. Run `node tests/blender-stream.mjs` and `node tests/blender-dialog.mjs` to verify the streamed conversion framing, inline confirmation, persistent diagnostics and cancellation.
 
+## Inspect imported model structure
+
+After importing a rigged GLB (including converted Blender sources), expand **Model Inspector** in the Character panel. Inspect the loaded scene without changing the source or pose:
+
+- **Meshes**, **Scene hierarchy**, and **Bones** views expose separate meshes, object groups, materials and skeleton nodes. Search by object/bone name. Select an object for a viewport bounding-box highlight; select a bone to select its existing pose control.
+- The summary distinguishes weighted meshes from skeleton-only or unskinned geometry. The current pose bone and selected bone report direct positive vertex weights, meshes influenced through descendants, and rigidly parented objects. A bone with none of these has no detected geometry influence. Counts are the runtime Three.js bindings after GLB loading, not Blender's original control-rig constraints.
+- Select a mesh to inspect vertex/triangle/morph counts, skin-weight coverage and invalid indices, influencing bones, original material names and attached texture dimensions (even in clay view). **Scan connected islands** counts approximate connected geometry using coincident-position welding; UV seams do not normally split the count, while touching shells can merge. This is a diagnostic rather than automatic garment segmentation.
+- Hide/show or isolate meshes or object groups in the viewport. **Show all meshes** restores them; closing the inspector or starting the print-detail preview also restores visibility. These controls are view-only, so hidden meshes remain in normal project saves and figure exports.
+- **Download selected GLB** exports the selected mesh/group, baked in the current pose and editor scale with its original materials and textures. This is a static component for further use, not automatic rigging/fitting onto a new character. In Blender or Poser you can inspect whether a garment is a separate object or material; if it is painted onto one continuous body mesh, visibility alone will not separate it.
+
+To test without a GPU, link the pinned Three.js into `node_modules/three` as described below and run `node tests/model-inspector.mjs` (geometry, skinning, hierarchy and panel interaction tests).
+
 ## Use
 
 - The rigged anatomical MakeHuman base body is the default and only built-in character choice. Existing mannequin and CesiumMan project files still open, and rigged GLB import remains available.

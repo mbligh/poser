@@ -71,3 +71,18 @@ dialog [hidden]{display:none}
 #blender-report:empty{display:none}
 #blender-decision{border:1px solid var(--accent);border-radius:6px;padding:9px;margin:8px 0}
 #blender-decision p{font-size:12px;margin:0 0 8px}
+
+#model-inspector{margin-top:14px;border-block:1px solid var(--line);padding-block:10px}
+#model-inspector summary{cursor:pointer;color:var(--accent);font-weight:600}
+#inspector-search{width:100%;color:var(--text);background:var(--bg);border:1px solid #3b4858;border-radius:5px;padding:6px;margin-bottom:6px;min-width:0}
+#inspector-tree{max-height:340px;overflow:auto;border:1px solid var(--line);border-radius:5px;padding:3px}
+.inspector-row{display:flex;align-items:center;gap:3px;padding:2px 0;min-width:0}
+.inspector-row .inspector-node{flex:1;text-align:left;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;padding:4px}
+.inspector-row small{font-size:10px;color:var(--muted);flex:none}
+.inspector-row input{flex:none;margin:2px}
+.inspector-branch>summary{font-weight:normal!important;display:list-item;font-size:12px;overflow-wrap:anywhere;padding:2px 0}
+.inspector-children{padding-left:9px;border-left:1px solid var(--line);margin-left:3px}
+.inspector-path{overflow-wrap:anywhere;margin-top:3px}
+.inspector-info{margin:7px 0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:250px;overflow:auto;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:7px;font:11px/1.45 system-ui}
+.inspector-info:empty{display:none}
+#inspector-details strong{overflow-wrap:anywhere}

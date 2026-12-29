@@ -1,4 +1,5 @@
 import { setupBlenderImport } from './blender-import.js';
+import { createModelInspector } from './model-inspector.js';
 import { readGzipJSON, bindPoseBVH } from './poses.js';
 import {topologies,loadTopology,createTopology} from './topology.js';
 import { clippedTrousers, fitTrousers, referenceAlignment, referenceClearance, cutSegments, fitReferenceTrousers, referenceJoints, sanitizeReferencePose, sanitizeReferenceOffsets, referenceOffsetLimit, sanitizeLegProfile } from './garment-extract.js';
@@ -62,6 +63,12 @@ let glbAppearance={clay:false,relief:.15},glbMaterials=new Map(),glbHeightCache=
 let model,kind='makehuman',joints=[],selected=null,accessories=[],activeAccessory=null,glbData=null,busy=false,loading=false;
 const rad=T.MathUtils.degToRad, v=new T.Vector3();
 const msg=x=>$('status').textContent=x;
+const modelInspector=createModelInspector({
+ panel:$('model-inspector'),scene,materialFor:o=>glbMaterials.get(o)?.original||o.material,
+ onViewChange:()=>clearDetailPreview(),
+ onSelectBone:bone=>{const j=joints.find(j=>j.object===bone);if(j)select(j);},
+ onDownload:downloadInspectedMeshes
+});
 function disposable(o){o.traverse(n=>{if(n.isMesh)n.geometry.dispose()});}
 function bound(){
  root.updateMatrixWorld(true);
@@ -129,7 +136,7 @@ function align(){
  if(bodyRig){const ratio=activeTopology()?activeTopology().geometry.boundingBox.getSize(new T.Vector3()).y/bodyRig.baseHeight:bodyRig.heightRatio;$('standing-height').textContent='Standing height without base: '+(s.height*ratio).toFixed(1)+' mm';}
  base.visible=s.base;base.scale.set(s.diameter*k/2,s.thickness*k,s.diameter*k/2);base.position.y=s.thickness*k/2;
  root.position.y=0;const b=bound();root.position.y=(s.base?s.thickness*k-.015:0)-b.min.y;root.updateMatrixWorld(true);
- updateHandles();refreshAccessoryOffsets();refreshHandControls();
+ updateHandles();refreshAccessoryOffsets();refreshHandControls();modelInspector.updateHighlight();
  if(extraction){
   if(joints.some(j=>j.values.some(v=>Math.abs(v)>.001)))stopExtraction('Clothing fitting closed: return to the neutral source pose to continue.');
   else refreshExtraction(true);
@@ -153,6 +160,7 @@ function partName(j){
 }
 function select(j){
  selected=j;if(j)chooseSlot(slotFor(j),j);renderJoints();renderSliders();syncAxisOptions();
+ modelInspector.setPoseBone(j?.object?.isBone?j.object:null);
  if(model)model.traverseVisible(o=>{if(o.isMesh&&!o.isSkinnedMesh&&!o.userData.catalog&&!o.userData.equipmentColor&&!glbMaterials.has(o))o.material=jointAncestor(o)===j?selectedClay:clay;});
  updateHandles();
 }
@@ -574,6 +582,7 @@ async function changeModel(type,data=null,adapterMode='auto'){
   const adapter=type==='glb'&&adapterMode!=='native-v1'?detectRigAdapter(next):null;
   if(adapterMode==='biped-v1'&&!adapter)throw Error('Saved Biped rig mapping is unavailable for this GLB.');
   const rig=type==='makehuman'?await loadShapeRig(next):null;
+  modelInspector.setModel(null);
   if(model){stopExtraction();clearDetailPreview();releaseSkin(bodyRig?.skinMaterials);root.remove(model);disposable(model);releaseGLBMaterials();}
   root.clear();model=next;kind=type;glbData=data;accessories=[];selected=null;currentProjectName=currentProjectFolder='';
   glbAppearance={clay:false,relief:.15};
@@ -583,10 +592,10 @@ async function changeModel(type,data=null,adapterMode='auto'){
   const bounds=new T.Box3().setFromObject(model,true),sz=bounds.getSize(new T.Vector3()),center=bounds.getCenter(new T.Vector3());
   if(!Number.isFinite(sz.y)||sz.y<=0)throw Error('Invalid character dimensions.');
   const scale=1.7/sz.y;model.scale.multiplyScalar(scale);model.position.sub(center.multiplyScalar(scale));
-  bodyRig=rig;setupJoints(adapter);$('reference-extraction').hidden=!adapter;renderShape();renderTopology();await renderAppearance();align();frame();
+  bodyRig=rig;modelInspector.setModel(kind==='glb'?model:null);setupJoints(adapter);$('reference-extraction').hidden=!adapter;renderShape();renderTopology();await renderAppearance();align();frame();
   $('figure-name').textContent=names[kind];document.querySelectorAll('[data-model]').forEach(b=>b.classList.toggle('active',b.dataset.model===kind));
   renderPoseLibrary();
-  renderAccessories();msg(joints.length+' pose controls'+(rigAdapter?' · Biped anatomical mapping':''));
+  renderAccessories();msg(joints.length+' pose controls'+(rigAdapter?' · Biped anatomical mapping':'')+(kind==='glb'&&![...glbMaterials.keys()].some(o=>o.isSkinnedMesh)?' · No skinned meshes; open Model Inspector':''));
  }catch(e){console.error(e);msg(e.message);throw e;}finally{loading=false;controls.forEach(b=>b.disabled=false);}
 }
 // Auxiliary HM08 bones (twists, toes, etc.) are normally neutral in the
@@ -2222,6 +2231,7 @@ async function previewDetail(force=false){
  if(extraction){msg('Finish reference fitting before opening the print detail preview.');return;}
  if(loading||busy||previewPending||!model)return;
  if(detailPreview){clearDetailPreview();if(!force){msg('Editing pose');return;}}
+ modelInspector.resetView();
  const settings=printSettings(),head=blendHead();
  if(!settings.quality&&!head){msg('Choose Smooth or Fine detail first');return;}
  finishDrag();
@@ -2257,6 +2267,19 @@ async function exportModel(){
 // GLB preserves project materials instead of transient clay/selection
 // overrides. Use native imported topology and texture detail; print-only
 // relief/Boolean/voxel operations are deliberately not applied to GLB.
+async function downloadInspectedMeshes(meshes,label){
+ if(loading||busy||!model||kind!=='glb'){msg('Wait for the current operation to finish.');return;}
+ finishDrag();busy=true;$('export').disabled=$('export-glb').disabled=true;
+ let group;
+ try{
+  clearDetailPreview();const chosen=new Set(meshes);msg('Exporting selected model geometry…');
+  group=snapshotGLB(model,null,{include:o=>chosen.has(o),materialFor:o=>glbMaterials.get(o)?.original||o.material});
+  const data=await encodeGLB(group);
+  download(data,(label.replace(/[^a-zA-Z0-9 _-]+/g,'_').slice(0,100)||'selected-mesh')+'.glb','model/gltf-binary');
+  msg('Selected geometry exported as static GLB');
+ }catch(e){msg('Selection export failed: '+e.message);console.error(e);}
+ finally{if(group)disposeGLBSnapshot(group);busy=false;$('export').disabled=$('export-glb').disabled=false;}
+}
 async function exportGLB(){
  if(busy||previewPending||!model||loading)return;
  finishDrag();busy=true;$('export').disabled=$('export-glb').disabled=true;msg('Baking GLB…');

@@ -114,13 +114,24 @@ export function connectedIslands(geometry){
 // object visibility, so child bones/meshes and project/export data stay intact.
 export function createInspectorVisibility(records){
  const original=new Map(records.map(r=>[r,r.object.layers.mask])),hidden=new Set();
- function set(record,hide){
+ let beforeIsolation=null;
+ function apply(record,hide){
   if(!original.has(record))return;
   if(hide){hidden.add(record);record.object.layers.disable(0);}
   else{hidden.delete(record);record.object.layers.mask=original.get(record);}
  }
- return {hidden,set,showAll(){for(const r of original.keys())set(r,false);},
-  isolate(visible){const chosen=new Set(visible);for(const r of original.keys())set(r,!chosen.has(r));}};
+ function unisolate(){
+  if(!beforeIsolation)return;
+  for(const r of original.keys())apply(r,beforeIsolation.has(r));
+  beforeIsolation=null;
+ }
+ return {hidden,get isolated(){return beforeIsolation!==null;},unisolate,
+  set(record,hide){unisolate();apply(record,hide);},
+  showAll(){beforeIsolation=null;for(const r of original.keys())apply(r,false);},
+  isolate(visible){
+   if(!beforeIsolation)beforeIsolation=new Set(hidden);
+   const chosen=new Set(visible);for(const r of original.keys())apply(r,!chosen.has(r));
+  }};
 }
 
 function element(tag,text='',className=''){
@@ -179,6 +190,11 @@ export function createModelInspector({panel,scene,materialFor,onViewChange,onSel
  function choose(record){
   onViewChange();selected=record;
   if(record.object.isBone)onSelectBone(record.object);
+  if(visibility.isolated){
+   const meshes=selectedMeshes();
+   if(meshes.length)visibility.isolate(meshes);else visibility.unisolate();
+   updateSummary();
+  }
   updateRows();updateDetail();updateHighlight();
  }
  function createRow(record){
@@ -325,9 +341,10 @@ export function createModelInspector({panel,scene,materialFor,onViewChange,onSel
   materialControls(meshes);
   const actions=element('div','','library-actions');
   const hidden=meshes.every(m=>visibility.hidden.has(m));
-  const toggle=element('button',hidden?'Show':'Hide'),isolate=element('button','Isolate');
+  const toggle=element('button',hidden?'Show':'Hide'),isolate=element('button',visibility.isolated?'Unisolate':'Isolate');
+  isolate.setAttribute('aria-pressed',String(visibility.isolated));
   toggle.onclick=()=>changeView(()=>meshes.forEach(m=>visibility.set(m,!hidden)));
-  isolate.onclick=()=>changeView(()=>visibility.isolate(meshes));
+  isolate.onclick=()=>changeView(()=>visibility.isolated?visibility.unisolate():visibility.isolate(meshes));
   actions.append(toggle,isolate);detail.append(actions);
   const download=element('button','Download selected GLB','wide');
   download.disabled=downloading;

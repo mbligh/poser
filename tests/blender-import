@@ -171,6 +171,11 @@ bpy.ops.wm.save_as_mainfile(filepath=str(root/'figure.blend'))
                 _, source = bi.conversion_source(self.storage, info["id"], info["files"][0])
                 self.assertEqual(source.read_bytes(), original)
                 self.assertEqual(metadata["glbBytes"], len(glb))
+                self.assertGreater(metadata["imageBytes"], 0)
+                self.assertLess(metadata["imageBytes"], metadata["glbBytes"])
+                self.assertEqual(metadata["imageCount"], len(doc["images"]))
+                self.assertGreater(metadata["vertices"], 0)
+                self.assertGreater(metadata["morphTargetCount"], 0)
                 full_triangles = metadata["triangles"]
                 def reconvert(**options):
                     body = request("/convert", json.dumps({"id":info["id"], "file":info["files"][0], **options}).encode())
@@ -186,10 +191,14 @@ bpy.ops.wm.save_as_mainfile(filepath=str(root/'figure.blend'))
                 self.assertTrue(any(p.get("targets") and "JOINTS_0" in p["attributes"]
                                     for m in doc["meshes"] for p in m["primitives"]))
                 self.assertLess(preserved["triangles"], full_triangles)
+                self.assertGreater(preserved["protectedMorphTriangles"], 100)
+                self.assertGreater(preserved["triangles"], 100)
                 # Explicit baking allows the dense skinned mesh to be
                 # decimated while keeping the armature and its weights.
                 reduced, doc, binary = reconvert(targetTriangles=100, maxTextureSize=512, bakeMorphs=True)
                 self.assertLessEqual(reduced["triangles"], 110, reduced)
+                self.assertEqual(reduced["protectedMorphTriangles"], 0)
+                self.assertLess(reduced["imageBytes"], metadata["imageBytes"])
                 self.assertGreater(reduced["triangles"], 0)
                 self.assertEqual(reduced["resizedTextures"], 1, reduced)
                 self.assertTrue(doc["skins"])

@@ -170,6 +170,11 @@
 <label class="toggle"><input type="checkbox" id="blender-bake-morphs"> Bake shape keys for simplification</label>
 <p class="muted">Triangle targets apply to the whole figure. Shape-key meshes are kept intact unless baked. Original sources are never modified.</p>
 <p class="muted" id="blender-status" role="status"></p>
+<pre id="blender-report" aria-live="polite"></pre>
+<div id="blender-decision" hidden>
+<p id="blender-decision-message" role="alert"></p>
+<div class="library-actions"><button id="blender-decline" type="button">Cancel import</button><button id="blender-continue" type="button" class="primary">Load anyway</button></div>
+</div>
 <pre id="blender-warnings" role="status"></pre>
 <div class="library-actions"><button id="blender-close">Close</button><button id="blender-convert" class="primary">Convert and import</button></div>
 </dialog>
@@ -201,7 +206,7 @@
 <div class="library-actions"><button id="cancel-project-open" type="button">Cancel</button></div>
 </dialog>
 <script type="module">
-import('./app.js?v=20261229-blender-optimize').catch(error=>{
+import('./app.js?v=20261229-blender-report').catch(error=>{
   document.getElementById('status').textContent='Studio failed to load: '+error.message+'. Check the browser console; restart the Poser server after updating.';
   console.error('Poser startup failed:',error);
 });

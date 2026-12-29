@@ -1,0 +1,85 @@
+// Exercise the decision panel with the real streamed response and UI workflow
+// without requiring WebGL. The test uses a small GLB and a large triangle count.
+import assert from 'node:assert/strict';
+import {setupBlenderImport,conversionDiagnostics} from '../blender-import.js';
+
+const MiB=1024**2;
+const diagnostics=conversionDiagnostics({triangles:234892,beforeTriangles:266674,afterTriangles:234892,
+ imageBytes:320*MiB,imageCount:63,resizedTextures:63,protectedMorphTriangles:200000},
+ 351.1*MiB,{file:'figure.blend',targetTriangles:100000,maxTextureSize:2048,bakeMorphs:false},3000);
+assert.match(diagnostics.report,/351.1 MiB/);
+assert.match(diagnostics.report,/320.0 MiB · other GLB data: 31.1 MiB/);
+assert.match(diagnostics.report,/above requested budget/);
+assert.match(diagnostics.report,/200,000 shape-key/);
+assert.deepEqual(diagnostics.reasons,['GLB exceeds 256 MiB']);
+
+class Element {
+ constructor(){this.textContent='';this.value='';this.options=[];this.hidden=true;}
+ replaceChildren(...children){this.options=children;this.value=children[0]?.value??'';}
+ addEventListener(){}
+ focus(){}
+ showModal(){this.hidden=false;}
+ close(){this.hidden=true;}
+}
+const elements=new Map();
+const $=id=>{
+ if(!elements.has(id))elements.set(id,new Element());
+ return elements.get(id);
+};
+globalThis.document={getElementById:$};
+globalThis.Option=class {constructor(label,value){this.label=label;this.value=value;}};
+globalThis.requestAnimationFrame=fn=>setTimeout(fn,0);
+let cancelled=0,loaded=0;
+const glb=new Uint8Array(128);
+new DataView(glb.buffer).setUint32(0,0x46546c67,true);
+const meta={glbBytes:glb.length,triangles:1600000,imageCount:4,imageBytes:64,warnings:['Shape keys protected']};
+const header=new TextEncoder().encode(JSON.stringify(meta));
+const wire=new Uint8Array(4+header.length+glb.length);
+new DataView(wire.buffer).setUint32(0,header.length);
+wire.set(header,4);wire.set(glb,4+header.length);
+globalThis.fetch=async(url)=>{
+ if(url==='/api/blender')return Response.json({available:true,packages:[{id:'model',files:['figure.blend']}]});
+ if(url!=='/api/blender/convert')throw Error('Unexpected fetch: '+url);
+ let offset=0;
+ return new Response(new ReadableStream({
+  pull(controller){
+   if(offset===wire.length){controller.close();return;}
+   const end=Math.min(wire.length,offset+3);controller.enqueue(wire.subarray(offset,end));offset=end;
+  },
+  cancel(){cancelled++;}
+ }));
+};
+setupBlenderImport(async data=>{assert.deepEqual(new Uint8Array(data),glb);loaded++;});
+$('import-blender').onclick();
+await new Promise(resolve=>setTimeout(resolve,0));
+$('blender-packages').value='model';$('blender-packages').onchange();
+$('blender-triangles').value='100000';$('blender-textures').value='1024';
+const waitDecision=async()=>{
+ for(let i=0;i<100;i++){
+  if(!$('blender-decision').hidden)return;
+  await new Promise(resolve=>setTimeout(resolve,1));
+ }
+ throw Error('Inline decision did not appear');
+};
+let job=$('blender-convert').onclick();
+await waitDecision();
+assert.match($('blender-decision-message').textContent,/1,500,000/);
+assert.match($('blender-report').textContent,/1,600,000/);
+assert.equal($('blender-warnings').textContent,'Shape keys protected');
+assert.equal(loaded,0);
+const previous=$('blender-report').textContent;
+$('blender-decline').onclick();
+await job;
+assert.equal(cancelled,1);
+assert.equal(loaded,0);
+assert.equal($('blender-report').textContent,previous);
+assert.match($('blender-status').textContent,/cancelled/);
+assert.equal($('blender-decision').hidden,true);
+job=$('blender-convert').onclick();
+await waitDecision();
+$('blender-continue').onclick();
+await job;
+assert.equal(loaded,1);
+assert.match($('blender-status').textContent,/Imported/);
+assert.match($('blender-report').textContent,/1,600,000/);
+console.log('Inline decision, report preservation, cancellation and explicit load verified.');

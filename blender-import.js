@@ -1,3 +1,5 @@
+class ImportCancelled extends Error {}
+
 // Read the length-framed metadata first, then stream the GLB directly into
 // one ArrayBuffer. Do not allocate a second model-sized buffer by slicing
 // the complete HTTP response. The caller may decline heavy conversions.
@@ -26,7 +28,7 @@ export async function readConversion(response, approve, progress=()=>{}) {
   const metadata=JSON.parse(new TextDecoder().decode(header));
   const length=metadata.glbBytes??(Number(response.headers.get('Content-Length'))-4-n);
   if(!Number.isSafeInteger(length)||length<12||length>0xffffffff)throw Error('Invalid converted GLB length.');
-  if(!await approve(metadata,length))throw Error('Import cancelled. Choose a smaller triangle budget or texture size and retry.');
+  if(!await approve(metadata,length))throw new ImportCancelled('Import cancelled. Choose a smaller triangle budget or texture size and retry.');
   const data=new Uint8Array(length);
   await fill(data,true);
   if(new DataView(data.buffer).getUint32(0,true)!==0x46546c67)throw Error('Invalid converted GLB.');
@@ -39,12 +41,41 @@ export async function readConversion(response, approve, progress=()=>{}) {
 const mib=bytes=>(bytes/1024**2).toFixed(1)+' MiB';
 const fmt=n=>Number(n).toLocaleString();
 
+// Keep the diagnostic report independent of the changing status line so
+// a rejected import still exposes the conversion results.
+export function conversionDiagnostics(meta,length,settings,elapsed) {
+ const lines=[
+  'Last conversion: '+settings.file,
+  'Requested: '+(settings.targetTriangles?fmt(settings.targetTriangles)+' triangles':'original detail')+
+    ' · '+(settings.maxTextureSize?fmt(settings.maxTextureSize)+' px textures':'original textures')+
+    ' · '+(settings.bakeMorphs?'bake shape keys':'preserve shape keys'),
+  'GLB size: '+mib(length),
+ ];
+ if(Number.isFinite(meta.imageBytes))lines.push('Embedded images: '+mib(meta.imageBytes)+' · other GLB data: '+mib(Math.max(0,length-meta.imageBytes)));
+ if(meta.beforeTriangles!=null)lines.push('Mesh triangles: '+fmt(meta.beforeTriangles)+' before → '+fmt(meta.afterTriangles)+' after simplification');
+ if(meta.triangles!=null)lines.push('Exported triangles: '+fmt(meta.triangles)+
+  (settings.targetTriangles&&meta.triangles>settings.targetTriangles?' (above requested budget)':''));
+ if(meta.beforeTriangles!=null&&meta.protectedMorphTriangles!=null)
+  lines.push('Excluded from simplification: '+fmt(meta.protectedMorphTriangles)+' shape-key · '+
+    fmt(meta.protectedLinkedTriangles||0)+' linked · '+fmt(meta.protectedOtherTriangles||0)+' other triangles');
+ if(meta.vertices!=null)lines.push('Exported vertices: '+fmt(meta.vertices)+' · meshes: '+fmt(meta.meshCount));
+ if(meta.morphTargetCount!=null)lines.push('Morph targets (per primitive): '+fmt(meta.morphTargetCount));
+ lines.push('Textures: '+(meta.imageCount!=null?fmt(meta.imageCount)+' embedded · ':'')+fmt(meta.resizedTextures||0)+' resized');
+ lines.push('Conversion time: '+(elapsed/1000).toFixed(1)+' s');
+ const reasons=[];
+ if(length>256*1024**2)reasons.push('GLB exceeds 256 MiB');
+ if(meta.triangles>1500000)reasons.push('exported triangle count exceeds 1,500,000');
+ if(reasons.length)lines.push('Large model warning: '+reasons.join('; '));
+ return {report:lines.join('\n'),reasons};
+}
+
 // Source packages live on the server; the converted GLB enters the same
 // character pipeline as an ordinary imported GLB.
 export function setupBlenderImport(loadGLB) {
  const $=id=>document.getElementById(id);
  const dialog=$('blender-dialog'), packages=$('blender-packages'), files=$('blender-models');
- const status=$('blender-status'), result=$('blender-warnings');
+ const status=$('blender-status'), result=$('blender-warnings'), report=$('blender-report');
+ const decision=$('blender-decision');
  const controls=['blender-directory-button','blender-file-button','blender-packages','blender-models','blender-triangles','blender-textures','blender-bake-morphs','blender-convert'];
  let entries=[], available=false, busy=false;
  function sync(){
@@ -76,9 +107,9 @@ export function setupBlenderImport(loadGLB) {
  }
  async function run(fn){
   if(busy)return;
-  busy=true;result.textContent='';sync();
-  try{await fn();}catch(e){status.textContent=e.message;console.error(e);}
-  finally{busy=false;sync();}
+  busy=true;sync();
+  try{await fn();}catch(e){status.textContent=e.message;if(!(e instanceof ImportCancelled))console.error(e);}
+  finally{busy=false;decision.hidden=true;sync();}
  }
  $('import-blender').onclick=()=>{
   dialog.showModal();
@@ -104,22 +135,44 @@ export function setupBlenderImport(loadGLB) {
    if(available)status.textContent=info.files.length>1?'Source saved. Select the Blender file to convert.':'Source saved. Click Convert and import.';
   });
  };
+ function confirmLarge(reasons){
+  $('blender-decision-message').textContent=reasons.join('; ')+'. Loading may be slow or exhaust browser memory. Load anyway, or cancel and try a smaller texture size or triangle budget. Choose within two minutes.';
+  decision.hidden=false;
+  return new Promise((resolve,reject)=>{
+   function finish(accepted){
+    clearTimeout(timer);
+    $('blender-continue').onclick=$('blender-decline').onclick=null;
+    decision.hidden=true;
+    if(accepted===null)reject(Error('Confirmation timed out. Conversion report retained; retry to convert again.'));
+    else resolve(accepted);
+   }
+   const timer=setTimeout(()=>finish(null),120000);
+   $('blender-continue').onclick=()=>finish(true);
+   $('blender-decline').onclick=()=>finish(false);
+   $('blender-decline').focus();
+  });
+ }
  $('blender-convert').onclick=()=>run(async()=>{
+  report.textContent=result.textContent='';
   status.textContent='Converting with Blender… Optimizing geometry and textures may take several minutes.';
-  const response=await checked('/api/blender/convert',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+  const settings={
    id:packages.value,file:files.value,targetTriangles:Number($('blender-triangles').value),
    maxTextureSize:Number($('blender-textures').value),bakeMorphs:$('blender-bake-morphs').checked
-  })});
+  };
+  const started=Date.now();
+  const response=await checked('/api/blender/convert',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(settings)});
   let summary='', last=0;
-  const {data,metadata}=await readConversion(response,(meta,length)=>{
+  const {data}=await readConversion(response,(meta,length)=>{
    summary=[meta.triangles==null?'':fmt(meta.triangles)+' triangles',mib(length)].filter(Boolean).join(' · ');
-   if(meta.beforeTriangles!=null)summary+=' (was '+fmt(meta.beforeTriangles)+' mesh triangles; '+fmt(meta.resizedTextures||0)+' textures resized)';
-   else if(meta.resizedTextures)summary+=' · '+fmt(meta.resizedTextures)+' textures resized';
+   const diagnostics=conversionDiagnostics(meta,length,settings,Date.now()-started);
+   report.textContent=diagnostics.report;
    result.textContent=(meta.warnings||[]).join('\n');
    status.textContent='Converted: '+summary;
-   // Ask before buffering or decoding a particularly expensive GLB.
-   if(length>256*1024**2||meta.triangles>1500000)
-    return window.confirm('Converted model: '+summary+'. This may be slow or exceed browser memory. Continue loading? Choose Cancel to retry with less detail.');
+   // Do not rely on native confirm(), which browsers may silently suppress.
+   if(diagnostics.reasons.length){
+    status.textContent='Converted — awaiting your decision.';
+    return confirmLarge(diagnostics.reasons);
+   }
    return true;
   },(received,total)=>{
    const now=Date.now();

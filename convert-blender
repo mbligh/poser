@@ -144,6 +144,7 @@ def evaluated_mesh(obj, drop_modifiers):
 
 objects = list(bpy.context.scene.objects)
 before = after = None
+protected_morph = protected_linked = protected_other = 0
 if target:
     if bpy.context.object and bpy.context.object.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
@@ -153,11 +154,15 @@ if target:
     for obj in visible_meshes:
         if obj.library or obj.data.library:
             warnings.append(f"{obj.name}: linked mesh not simplified.")
-            protected += triangle_count(obj.data)
+            count = triangle_count(obj.data)
+            protected_linked += count
+            protected += count
             continue
         if obj.data.shape_keys and not bake_morphs:
             warnings.append(f"{obj.name}: preserved shape keys; not simplified. Enable Bake shape keys to reduce this mesh.")
-            protected += triangle_count(obj.data)
+            count = triangle_count(obj.data)
+            protected_morph += count
+            protected += count
             continue
         try:
             had_morphs = bool(obj.data.shape_keys)
@@ -169,7 +174,9 @@ if target:
             eligible.append((obj, count))
         except (RuntimeError, ValueError) as error:
             warnings.append(f"{obj.name}: unable to evaluate modifiers: {error}")
-            protected += triangle_count(obj.data)
+            count = triangle_count(obj.data)
+            protected_other += count
+            protected += count
     before = protected + sum(count for _, count in eligible)
     # Spread the remaining budget proportionally, reserving some triangles
     # for small pieces instead of destroying eyes, teeth, weapons, etc.
@@ -250,12 +257,27 @@ with output.open("rb") as f:
     if chunk_type != b"JSON":
         raise RuntimeError("GLB has no JSON chunk.")
     doc = json.loads(f.read(json_length))
-triangles = 0
+triangles = vertices = morph_targets = 0
 for mesh in doc.get("meshes", []):
     for primitive in mesh.get("primitives", []):
+        position = primitive.get("attributes", {}).get("POSITION")
+        if position is not None:
+            vertices += doc["accessors"][position]["count"]
+        morph_targets += len(primitive.get("targets", []))
         if primitive.get("mode", 4) == 4:
             accessor = primitive.get("indices", primitive["attributes"]["POSITION"])
             triangles += doc["accessors"][accessor]["count"] // 3
+# Count distinct embedded image buffer views (a shared image need not occupy
+# additional bytes for every material that references it).
+images = doc.get("images", [])
+image_views = {image["bufferView"] for image in images if "bufferView" in image}
+image_bytes = sum(doc["bufferViews"][index]["byteLength"] for index in image_views)
 report.write_text(json.dumps({"warnings": warnings, "triangles": triangles,
+                              "vertices": vertices, "meshCount": len(doc.get("meshes", [])),
+                              "morphTargetCount": morph_targets,
+                              "imageCount": len(images), "imageBytes": image_bytes,
                               "beforeTriangles": before, "afterTriangles": after,
+                              "protectedMorphTriangles": protected_morph,
+                              "protectedLinkedTriangles": protected_linked,
+                              "protectedOtherTriangles": protected_other,
                               "resizedTextures": resized}), encoding="utf-8")

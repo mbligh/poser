@@ -134,14 +134,69 @@ export function createInspectorVisibility(records){
   }};
 }
 
+// Report the renderer's sorted main-pass queues, not a guessed mesh order.
+// Depth/alpha tests still decide visibility per fragment, and transmission
+// may involve extra passes. The render list itself is camera-dependent.
+const materialList=m=>Array.isArray(m)?m:[m];
+const enumName=(value,keys)=>keys.find(key=>T[key]===value)||value;
+export function renderingParameters(m){
+ if(!m)return null;
+ const result={name:m.name,type:m.type,materialId:m.id};
+ for(const key of ['visible','opacity','transparent','transmission','alphaTest','alphaHash','alphaToCoverage',
+  'depthWrite','depthTest','colorWrite','polygonOffset','polygonOffsetFactor','polygonOffsetUnits',
+  'roughness','metalness','specularIntensity','ior','thickness','forceSinglePass','premultipliedAlpha','vertexColors'])
+  if(m[key]!==undefined)result[key]=m[key];
+ for(const [key,values] of [
+  ['side',['FrontSide','BackSide','DoubleSide']],
+  ['depthFunc',['NeverDepth','AlwaysDepth','LessDepth','LessEqualDepth','EqualDepth','GreaterEqualDepth','GreaterDepth','NotEqualDepth']],
+  ['blending',['NoBlending','NormalBlending','AdditiveBlending','SubtractiveBlending','MultiplyBlending','CustomBlending']]
+ ])if(m[key]!==undefined)result[key]=enumName(m[key],values);
+ if(m.color?.isColor)result.color='#'+m.color.getHexString();
+ if(m.specularColor?.isColor)result.specularColor='#'+m.specularColor.getHexString();
+ result.textures=Object.fromEntries(Object.entries(m).filter(([,value])=>value?.isTexture).map(([key,value])=>[key,textureDescription(value)]));
+ return result;
+}
+function scenePath(o,root){
+ const parts=[];for(let n=o;n;n=n.parent){parts.unshift(name(n));if(n===root)break;}
+ return parts.join(' / ');
+}
+function meshRendering(r,info,materialFor){
+ const o=r.object,active=materialList(o.material),project=materialList(materialFor(o));
+ let visible=true;for(let n=o;n;n=n.parent)visible=visible&&n.visible;
+ return {meshId:info.meshes.indexOf(r)+1,name:r.name,path:scenePath(o,info.root),objectId:o.id,
+  renderOrder:o.renderOrder,objectVisible:o.visible,ancestorsVisible:visible,layersMask:o.layers.mask,
+  groups:o.geometry.groups.map(g=>({start:g.start,count:g.count,materialIndex:g.materialIndex})),
+  projectMaterials:project.map(renderingParameters),viewportMaterials:active.map(renderingParameters)};
+}
+export function renderingReport(info,materialFor,frame,subset=new Set()){
+ const meshes=info.meshes.map(r=>({...meshRendering(r,info,materialFor),exportChecked:subset.has(r)}));
+ const ids=new Map(info.meshes.map((r,i)=>[r.object,i+1]));
+ const queue=[];
+ let position=0;
+ for(const pass of ['opaque','transmissive','transparent']){
+  for(const item of frame.list?.[pass]||[]){
+   position++;
+   const source=ids.has(item.object)?item.object:item.object.userData?.sourceMesh;
+   if(!ids.has(source))continue;
+   queue.push({position,pass,meshId:ids.get(source),name:name(source),preview:item.object!==source,
+    groupOrder:item.groupOrder,renderOrder:item.renderOrder,z:item.z,
+    materialIndex:item.group?.materialIndex??null,material:renderingParameters(item.material)});
+  }
+ }
+ return {version:1,threeRevision:T.REVISION,camera:frame.camera,sortObjects:frame.sortObjects,
+  note:'Main-pass render queue in draw order (positions include omitted stage objects); depth and alpha tests determine actual pixel visibility. Z is the projected object sorting key, not per-pixel depth. Transmission prepasses and double-sided extra draws are not listed.',
+  queue,meshes};
+}
+
 function element(tag,text='',className=''){
  const e=document.createElement(tag);if(text)e.textContent=text;if(className)e.className=className;return e;
 }
-export function createModelInspector({panel,scene,materialFor,onViewChange,onSelectBone,onDownload,materialEditor,onMaterialChange=()=>{}}){
+export function createModelInspector({panel,scene,materialFor,onViewChange,onSelectBone,onDownload,materialEditor,onMaterialChange=()=>{},captureFrame,onDownloadReport}){
  const $=id=>document.getElementById(id);
  const tree=$('inspector-tree'),summary=$('inspector-summary'),detail=$('inspector-details'),pose=$('inspector-pose-bone');
  const search=$('inspector-search'),mode=$('inspector-view');
- let model=null,info=null,visibility=null,selected=null,poseBone=null,rows=new Map(),downloading=false;
+ let model=null,info=null,visibility=null,selected=null,poseBone=null,rows=new Map(),downloading=false,subset=new Set();
+ const subsetDownload=$('inspector-download-subset'),subsetClear=$('inspector-clear-subset'),renderOutput=$('inspector-render-output');
  const box=new T.Box3(),helper=new T.Box3Helper(box,0xffbc55);
  helper.visible=false;helper.renderOrder=100;helper.material.depthTest=false;scene.add(helper);
  function ensure(){
@@ -179,10 +234,29 @@ export function createModelInspector({panel,scene,materialFor,onViewChange,onSel
  }
  function selectedMeshes(){return selected&&!selected.object.isBone?descendantMeshes(selected,info):[];}
  function updateRows(){
-  for(const [r,{button,check}] of rows){
+  for(const [r,{button,check,exportCheck}] of rows){
    button.classList.toggle('active',r===selected);
    if(check)check.checked=!visibility.hidden.has(r);
+   if(exportCheck)exportCheck.checked=subset.has(r);
   }
+  updateExportControls();
+ }
+ function updateExportControls(){
+  subsetDownload.textContent='Download subset GLB ('+subset.size+')';
+  subsetDownload.disabled=!subset.size||downloading;subsetClear.disabled=!subset.size;
+ }
+ async function downloadMeshes(meshes,label){
+  if(downloading||!meshes.length)return;
+  downloading=true;updateExportControls();
+  try{await onDownload(meshes.map(m=>m.object),label);}finally{downloading=false;updateExportControls();if(info)updateDetail();}
+ }
+ function captureRendering(){
+  if(!info||!captureFrame)return null;
+  try{
+   const report=renderingReport(info,materialFor,captureFrame(),subset);
+   renderOutput.textContent=report.note+'\n\n'+(report.queue.map(q=>q.position+'. '+q.pass+' · #'+q.meshId+' '+q.name+(q.preview?' (detail preview)':'')+' · '+(q.material?.name||q.material?.type||'Material')+' · groupOrder='+q.groupOrder+' renderOrder='+q.renderOrder+' z='+Number(q.z).toFixed(5)).join('\n')||'No imported meshes in the current render queue.')+'\n\nNot queued: '+(report.meshes.filter(m=>!report.queue.some(q=>q.meshId===m.meshId)).map(m=>'#'+m.meshId+' '+m.name).join(', ')||'none');
+   return report;
+  }catch(e){renderOutput.textContent='Cannot capture rendering: '+e.message;return null;}
  }
  function changeView(fn){
   onViewChange();fn();updateRows();updateSummary();updateDetail();updateHighlight();
@@ -204,14 +278,18 @@ export function createModelInspector({panel,scene,materialFor,onViewChange,onSel
   row.append(button);
   const kind=element('small',record.object.isBone?'Bone':record.object.isSkinnedMesh?'Skin':record.object.isMesh?'Mesh':record.type);
   row.append(kind);
-  let check;
+  let check,exportCheck;
   if(record.vertices!=null){
    check=element('input');check.type='checkbox';check.checked=!visibility.hidden.has(record);
    check.title='Show in viewport';check.setAttribute('aria-label','Show '+record.name);
    check.onchange=()=>changeView(()=>visibility.set(record,!check.checked));
    row.append(check);
+   exportCheck=element('input');exportCheck.type='checkbox';exportCheck.checked=subset.has(record);
+   exportCheck.title='Include in export subset';exportCheck.setAttribute('aria-label','Export '+record.name);
+   exportCheck.onchange=()=>{if(exportCheck.checked)subset.add(record);else subset.delete(record);updateRows();};
+   row.append(exportCheck);
   }
-  rows.set(record,{button,check});return row;
+  rows.set(record,{button,check,exportCheck});return row;
  }
  function path(o){
   const parts=[];for(let n=o;n;n=n.parent){parts.unshift(name(n));if(n===model)break;}
@@ -338,6 +416,13 @@ export function createModelInspector({panel,scene,materialFor,onViewChange,onSel
   }else lines.push(fmt(meshes.length)+' descendant meshes · '+fmt(meshes.reduce((n,m)=>n+m.triangles,0))+' triangles');
   detail.append(element('pre',lines.join('\n'),'inspector-info'));
   if(!meshes.length)return;
+  const diagnostics=element('details','','material-editor');
+  diagnostics.append(element('summary','Rendering parameters'));
+  const parameters=element('pre','','inspector-info');
+  const refresh=()=>{parameters.textContent=JSON.stringify(meshes.map(r=>meshRendering(r,info,materialFor)),null,2);};
+  diagnostics.addEventListener('toggle',()=>{if(diagnostics.open)refresh();});
+  const reload=element('button','Refresh parameters','wide');reload.onclick=refresh;
+  diagnostics.append(reload,parameters);detail.append(diagnostics);
   materialControls(meshes);
   const actions=element('div','','library-actions');
   const hidden=meshes.every(m=>visibility.hidden.has(m));
@@ -348,10 +433,7 @@ export function createModelInspector({panel,scene,materialFor,onViewChange,onSel
   actions.append(toggle,isolate);detail.append(actions);
   const download=element('button','Download selected GLB','wide');
   download.disabled=downloading;
-  download.onclick=async()=>{
-   if(downloading)return;downloading=true;download.disabled=true;
-   try{await onDownload(meshes.map(m=>m.object),r.name);}finally{downloading=false;if(selected===r)updateDetail();}
-  };
+  download.onclick=async()=>{if(downloading)return;download.disabled=true;await downloadMeshes(meshes,r.name);};
   detail.append(download);
   if(r.vertices!=null){
    const scan=element('button','Scan connected islands','wide'),report=element('p','','muted');
@@ -369,9 +451,13 @@ export function createModelInspector({panel,scene,materialFor,onViewChange,onSel
  });
  mode.onchange=search.oninput=()=>renderTree();
  $('inspector-show-all').onclick=()=>{if(info)changeView(()=>visibility.showAll());};
+ subsetDownload.onclick=()=>downloadMeshes(info?info.meshes.filter(r=>subset.has(r)):[],'poser-mesh-subset');
+ subsetClear.onclick=()=>{subset.clear();updateRows();};
+ $('inspector-capture-render').onclick=captureRendering;
+ $('inspector-download-report').onclick=()=>{const report=captureRendering();if(report)onDownloadReport?.(report);};
  return {
   setModel(next){
-   visibility?.showAll();helper.visible=false;model=next;info=null;visibility=null;selected=null;poseBone=null;rows=new Map();
+   visibility?.showAll();helper.visible=false;model=next;info=null;visibility=null;selected=null;poseBone=null;rows=new Map();subset=new Set();renderOutput.textContent='';updateExportControls();
    panel.hidden=!model;panel.open=false;search.value='';mode.value='meshes';tree.replaceChildren();detail.replaceChildren();summary.textContent=pose.textContent='';
   },
   influencingBones(){ensure();return info?influencingBones(info):new Set();},

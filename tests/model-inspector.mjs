@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import * as T from 'three';
 import {createImportedMaterialEditor} from '../material-editor.js';
-import {inspectModel,influencingBones,skinWeights,descendantMeshes,connectedIslands,createInspectorVisibility,textureDescription,createModelInspector} from '../model-inspector.js';
-import {snapshotGLB,disposeGLBSnapshot} from '../glb-export.js';
+import {inspectModel,influencingBones,skinWeights,descendantMeshes,connectedIslands,createInspectorVisibility,textureDescription,createModelInspector,renderingParameters,renderingReport} from '../model-inspector.js';
+import {snapshotGLB,disposeGLBSnapshot,encodeGLB} from '../glb-export.js';
 
 const scene=new T.Scene(),root=new T.Group();root.name='Character';scene.add(root);
 const rig=new T.Group();rig.name='Armature';root.add(rig);
@@ -69,6 +69,14 @@ const selected=new Set(descendantMeshes(info.byObject.get(jacketGroup),info).map
 snapshot=snapshotGLB(root,null,{include:o=>selected.has(o)});
 assert.deepEqual(snapshot.children.map(o=>o.name),['Jacket fabric','Buttons']);
 assert.equal(snapshot.children[0].material.name,'Leather');
+// Encode a real binary GLB of the subset, not just a mock download.
+globalThis.FileReader=class {
+ async readAsArrayBuffer(blob){this.result=await blob.arrayBuffer();this.onloadend?.();}
+};
+const subsetGLB=Buffer.from(await encodeGLB(snapshot));
+assert.equal(subsetGLB.toString('ascii',0,4),'glTF');
+const json=JSON.parse(subsetGLB.toString('utf8',20,20+subsetGLB.readUInt32LE(12)));
+assert.deepEqual(json.nodes.filter(n=>n.mesh!==undefined).map(n=>n.name),['Jacket fabric','Buttons']);
 disposeGLBSnapshot(snapshot);
 masks.showAll();
 assert.ok(jacket.layers.isEnabled(0)&&jacket.layers.isEnabled(3)&&mesh.layers.isEnabled(0));
@@ -110,15 +118,37 @@ class Element {
 const els=new Map();
 const lookup=id=>{if(!els.has(id))els.set(id,new Element('div'));return els.get(id);};
 globalThis.document={createElement:tag=>new Element(tag),getElementById:lookup};
-let selectedBone,exported,changes=0,materialChanges=0;
+let selectedBone,exported,reportDownloaded,changes=0,materialChanges=0;
 const editor=createImportedMaterialEditor();
 jacket.material.roughness=.18;jacket.material.roughnessMap=texture;
 editor.add(jacket.material,jacket.material.clone());
 editor.add(buttons.material,buttons.material.clone());
+// Capture diagnostic values and exact queue order with a synthetic main pass.
+const viewportMaterial=new T.MeshPhysicalMaterial({name:'Cornea',metalness:0,roughness:.1,transmission:.8,transparent:true,opacity:.5,depthWrite:false});
+const preview=new T.Mesh(jacket.geometry,viewportMaterial);preview.userData.sourceMesh=jacket;
+const draw=(object,material,z,groupOrder=0,renderOrder=0,group=null)=>({object,material,z,groupOrder,renderOrder,group});
+const frame={camera:{position:[0,0,5]},sortObjects:true,list:{
+ opaque:[draw(new T.Mesh(),mesh.material,0),draw(mesh,mesh.material,.1),draw(buttons,buttons.material,.2)],
+ transmissive:[draw(preview,viewportMaterial,.3,2,5,{materialIndex:0})],transparent:[]
+}};
+assert.equal(renderingParameters(viewportMaterial).depthWrite,false);
+assert.equal(renderingParameters(viewportMaterial).depthFunc,'LessEqualDepth');
+assert.equal(renderingParameters(viewportMaterial).transmission,.8);
+const report=renderingReport(info,o=>o.material,frame,new Set([coat]));
+assert.deepEqual(report.queue.map(q=>[q.position,q.name,q.pass]),[[2,'Body','opaque'],[3,'Buttons','opaque'],[4,'Jacket fabric','transmissive']]);
+assert.equal(report.queue[2].preview,true);
+assert.equal(report.queue[2].material.opacity,.5);
+assert.equal(report.queue[2].groupOrder,2);
+assert.equal(report.queue[2].renderOrder,5);
+assert.equal(report.meshes.find(m=>m.name==='Jacket fabric').exportChecked,true);
+assert.equal(report.meshes.find(m=>m.name==='Jacket fabric').projectMaterials[0].name,'Leather');
+assert.equal(report.meshes.find(m=>m.name==='Jacket fabric').viewportMaterials[0].name,'Leather');
+assert.equal(JSON.parse(JSON.stringify(report)).queue.length,3);
 const inspector=createModelInspector({
  panel:lookup('model-inspector'),scene,materialFor:o=>o.material,
  onViewChange:()=>changes++,onSelectBone:b=>{selectedBone=b;inspector.setPoseBone(b);},
  materialEditor:()=>editor,onMaterialChange:()=>materialChanges++,
+ captureFrame:()=>frame,onDownloadReport:r=>{reportDownloaded=r;},
  onDownload:async meshes=>{exported=meshes;}
 });
 function find(node,predicate){if(predicate(node))return node;for(const child of node.children){const found=find(child,predicate);if(found)return found;}}
@@ -131,6 +161,34 @@ assert.match(lookup('inspector-summary').textContent,/1 weighted meshes/);
 button('inspector-tree','Jacket fabric').onclick();
 assert.match(lookup('inspector-details').textContent,/Leather/);
 assert.match(lookup('inspector-details').textContent,/Unskinned mesh/);
+button('inspector-details','Refresh parameters').onclick();
+assert.match(lookup('inspector-details').textContent,/"depthWrite": true/);
+assert.match(lookup('inspector-details').textContent,/"opacity": 1/);
+lookup('inspector-capture-render').onclick();
+assert.match(lookup('inspector-render-output').textContent,/4\. transmissive/);
+assert.match(lookup('inspector-render-output').textContent,/Not queued: #.*Rigid prop/);
+lookup('inspector-download-report').onclick();
+assert.equal(reportDownloaded.queue[2].material.transmission,.8);
+// Export two meshes across a search filter; independent of visibility.
+function exportCheck(name){
+ const row=find(lookup('inspector-tree'),e=>e.tag==='div'&&e.children.some(c=>c.tag==='button'&&c.textContent===name));
+ return find(row,e=>e.title==='Include in export subset');
+}
+let check=exportCheck('Jacket fabric');check.checked=true;check.onchange();
+lookup('inspector-search').value='Buttons';lookup('inspector-search').oninput();
+check=exportCheck('Buttons');check.checked=true;check.onchange();
+assert.equal(lookup('inspector-download-subset').textContent,'Download subset GLB (2)');
+lookup('inspector-search').value='';lookup('inspector-search').oninput();
+assert.equal(exportCheck('Jacket fabric').checked,true);
+const buttonRow=find(lookup('inspector-tree'),e=>e.tag==='div'&&e.children.some(c=>c.tag==='button'&&c.textContent==='Buttons'));
+const visible=find(buttonRow,e=>e.title==='Show in viewport');visible.checked=false;visible.onchange();
+await lookup('inspector-download-subset').onclick();
+assert.deepEqual(exported,[jacket,buttons]);
+assert.equal(buttons.layers.isEnabled(0),false);
+lookup('inspector-show-all').onclick();
+lookup('inspector-clear-subset').onclick();
+assert.equal(lookup('inspector-download-subset').disabled,true);
+assert.equal(exportCheck('Buttons').checked,false);
 const roughness=find(lookup('inspector-details'),e=>e.type==='range');
 assert.ok(roughness);roughness.value='.65';roughness.oninput();
 assert.equal(jacket.material.roughness,.65);assert.equal(buttons.material.roughness,1);
@@ -178,6 +236,7 @@ await button('inspector-details','Download selected GLB').onclick();
 assert.deepEqual(exported,[jacket,buttons]);
 button('inspector-details','Isolate').onclick();assert.equal(mesh.layers.isEnabled(0),false);
 panel.open=false;panel.emit('toggle');assert.equal(mesh.layers.isEnabled(0),true);
-inspector.setModel(null);assert.equal(panel.hidden,true);
+check=exportCheck('Buttons');check.checked=true;check.onchange();
+inspector.setModel(null);assert.equal(panel.hidden,true);assert.equal(lookup('inspector-download-subset').disabled,true);assert.equal(lookup('inspector-render-output').textContent,'');
 assert.ok(changes>0);
 console.log('Model Inspector panel: selection, search, hierarchy, isolation, restore, bone diagnostics and selected download verified.');

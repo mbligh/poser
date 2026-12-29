@@ -71,7 +71,13 @@ const modelInspector=createModelInspector({
  materialEditor:()=>glbMaterialEditor,
  onMaterialChange:()=>{clearDetailPreview();if(extraction)refreshReferenceMaterials();},
  onSelectBone:bone=>{const j=joints.find(j=>j.object===bone);if(j){if(!jointInView(j)){$('pose-bone-filter').value=importedInfluencingBones.has(j.object)?'influencing':'all';}select(j);}},
- onDownload:downloadInspectedMeshes
+ onDownload:downloadInspectedMeshes,
+ captureFrame:()=>{
+  renderer.render(scene,camera);
+  return {list:renderer.renderLists.get(scene,0),sortObjects:renderer.sortObjects,
+   camera:{position:camera.getWorldPosition(new T.Vector3()).toArray(),quaternion:camera.getWorldQuaternion(new T.Quaternion()).toArray(),near:camera.near,far:camera.far}};
+ },
+ onDownloadReport:report=>download(JSON.stringify(report,null,2),'poser-render-report.json','application/json')
 });
 function disposable(o){o.traverse(n=>{if(n.isMesh)n.geometry.dispose()});}
 function bound(){

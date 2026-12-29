@@ -43,7 +43,15 @@
 <label>Show <select id="inspector-view"><option value="meshes">Meshes</option><option value="hierarchy">Scene hierarchy</option><option value="bones">Bones</option></select></label>
 <input id="inspector-search" type="search" placeholder="Find object or bone…" aria-label="Find object or bone">
 <div id="inspector-tree" aria-label="Imported model structure"></div>
+<p class="muted">Mesh checkboxes: first = show in viewport; second = include in export subset.</p>
 <button id="inspector-show-all" class="wide">Show all meshes</button>
+<div class="library-actions"><button id="inspector-download-subset" disabled>Download subset GLB (0)</button><button id="inspector-clear-subset" disabled>Clear subset</button></div>
+<details>
+<summary>Rendering diagnostics</summary>
+<p class="muted">Capture the current camera’s main-pass draw queues and material parameters. Mesh order does not override per-pixel depth.</p>
+<div class="library-actions"><button id="inspector-capture-render">Capture draw order</button><button id="inspector-download-report">Download report JSON</button></div>
+<pre id="inspector-render-output" class="inspector-info"></pre>
+</details>
 <p class="muted">Visibility is viewport-only; saving and exporting still include the original figure. Closing the inspector restores visibility.</p>
 <pre id="inspector-pose-bone" class="inspector-info" aria-live="polite"></pre>
 <div id="inspector-details"></div>

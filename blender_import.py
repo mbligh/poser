@@ -175,12 +175,12 @@ def conversion_options(data):
         raise ValueError("Invalid triangle target (0 or 100–10000000).")
     if type(texture) is not int or texture not in (0, 512, 1024, 2048, 4096, 8192):
         raise ValueError("Invalid texture size.")
-    if type(bake) is not bool or (bake and not triangles):
-        raise ValueError("Baking shape keys requires a triangle target.")
+    if type(bake) is not bool:
+        raise ValueError("Invalid Bake shape keys option.")
     return {"targetTriangles": triangles, "maxTextureSize": texture, "bakeMorphs": bake}
 
 
-def convert(source, blend, output, report, blender, settings=None):
+def convert(source, blend, output, report, blender, settings=None, report_only=False):
     # Factory configuration, no embedded scripts/drivers or user add-ons.
     command = [blender, "-b", "--factory-startup", "--disable-autoexec", "-t", "2",
                str(blend), "--python-exit-code", "1", "--python", str(WORKER),
@@ -198,13 +198,16 @@ def convert(source, blend, output, report, blender, settings=None):
     length = output.stat().st_size
     if length < 12:
         raise ValueError("Blender produced an empty or incomplete GLB.")
-    if length > MAX_GLB:
-        raise ValueError(f"Converted GLB is {length / 1024**2:.1f} MiB; server limit is "
-                         f"{MAX_GLB // 1024**2} MiB. Try fewer triangles or smaller textures.")
+    size_warning = (f"Converted GLB is {length / 1024**2:.1f} MiB; server limit is "
+                    f"{MAX_GLB // 1024**2} MiB. Try fewer triangles or smaller textures.")
+    if length > MAX_GLB and not report_only:
+        raise ValueError(size_warning)
     with output.open("rb") as f:
         magic, version, size = struct.unpack("<4sII", f.read(12))
     if magic != b"glTF" or version != 2 or size != output.stat().st_size:
         raise ValueError("Blender did not produce a valid GLB.")
     metadata = json.loads(report.read_text())
     metadata["glbBytes"] = length
+    if length > MAX_GLB:
+        metadata["warnings"].append(size_warning)
     return metadata

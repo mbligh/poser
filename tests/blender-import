@@ -82,8 +82,10 @@ class ImportTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bi.limit_mib("POSER_TEST_LIMIT", 1024)
         self.assertEqual(bi.conversion_options({}), {"targetTriangles": 0, "maxTextureSize": 0, "bakeMorphs": False})
+        self.assertEqual(bi.conversion_options({"bakeMorphs": True})["targetTriangles"], 0)
+        self.assertTrue(bi.conversion_options({"bakeMorphs": True})["bakeMorphs"])
         for options in [{"targetTriangles": -1}, {"targetTriangles": True}, {"targetTriangles": 10.5},
-                        {"maxTextureSize": 2000}, {"bakeMorphs": True}, {"bakeMorphs": "true"}]:
+                        {"maxTextureSize": 2000}, {"bakeMorphs": "true"}]:
             with self.assertRaises(ValueError):
                 bi.conversion_options(options)
 
@@ -135,6 +137,9 @@ prop.name = 'ModifiedProp'
 sub = prop.modifiers.new('Subdivide', 'SUBSURF')
 sub.levels = 2
 bpy.ops.wm.save_as_mainfile(filepath=str(root/'figure.blend'))
+# Same source with an armature in the hierarchy but no deformation binding.
+mesh.modifiers.remove(mod)
+bpy.ops.wm.save_as_mainfile(filepath=str(root/'unbound.blend'))
 """)
         subprocess.run(["blender", "-b", "--factory-startup", "--disable-autoexec", "-t", "2",
                         "--python-exit-code", "1", "--python", str(script), "--", str(fixture)],
@@ -151,7 +156,8 @@ bpy.ops.wm.save_as_mainfile(filepath=str(root/'figure.blend'))
             try:
                 original = (fixture / "figure.blend").read_bytes()
                 info = json.loads(request("/upload", framed([("model/figure.blend", original),
-                    ("model/textures/skin.png", (fixture/"skin.png").read_bytes())]), "application/octet-stream"))
+                    ("model/textures/skin.png", (fixture/"skin.png").read_bytes()),
+                    ("model/unbound.blend", (fixture/"unbound.blend").read_bytes())]), "application/octet-stream"))
                 self.assertIn(info, json.loads(request())["packages"])
                 body = request("/convert", json.dumps({"id":info["id"], "file":info["files"][0]}).encode())
                 n = struct.unpack_from(">I", body)[0]
@@ -176,6 +182,11 @@ bpy.ops.wm.save_as_mainfile(filepath=str(root/'figure.blend'))
                 self.assertEqual(metadata["imageCount"], len(doc["images"]))
                 self.assertGreater(metadata["vertices"], 0)
                 self.assertGreater(metadata["morphTargetCount"], 0)
+                self.assertEqual(metadata["skinBefore"]["weightedMeshes"], 1)
+                self.assertEqual(metadata["skinBefore"]["boundMeshes"], 1)
+                self.assertEqual(metadata["skinAfter"]["weightedMeshes"], 1)
+                self.assertEqual(metadata["skinExport"]["skinnedMeshes"], 1)
+                self.assertGreater(metadata["skinExport"]["attributeVertices"], 0)
                 full_triangles = metadata["triangles"]
                 def reconvert(**options):
                     body = request("/convert", json.dumps({"id":info["id"], "file":info["files"][0], **options}).encode())
@@ -193,6 +204,30 @@ bpy.ops.wm.save_as_mainfile(filepath=str(root/'figure.blend'))
                 self.assertLess(preserved["triangles"], full_triangles)
                 self.assertGreater(preserved["protectedMorphTriangles"], 100)
                 self.assertGreater(preserved["triangles"], 100)
+                # Bake morphs without reducing triangles; the same full-detail
+                # skin survives, but no editable morphs are exported.
+                baked, doc, _ = reconvert(targetTriangles=0, maxTextureSize=512, bakeMorphs=True)
+                self.assertEqual(baked["triangles"], full_triangles)
+                self.assertEqual(baked["morphTargetCount"], 0)
+                self.assertEqual(baked["skinBefore"]["weightedMeshes"], 1)
+                self.assertEqual(baked["skinAfter"]["weightedMeshes"], 1)
+                self.assertEqual(baked["skinExport"]["skinnedMeshes"], 1)
+                # Analyze only returns JSON, not a GLB, even with a limit below
+                # the converted model size.
+                from unittest.mock import patch
+                with patch.object(bi, "MAX_GLB", 12):
+                    analysis = json.loads(request("/convert", json.dumps({"id":info["id"], "file":info["files"][0],
+                        "targetTriangles":0, "maxTextureSize":512, "bakeMorphs":True, "reportOnly":True}).encode()))
+                self.assertEqual(analysis["skinExport"]["skinnedMeshes"], 1)
+                self.assertEqual(analysis["morphTargetCount"], 0)
+                self.assertTrue(any("server limit" in w for w in analysis["warnings"]))
+                unbound = json.loads(request("/convert", json.dumps({"id":info["id"],
+                    "file":"model/unbound.blend", "maxTextureSize":512, "reportOnly":True}).encode()))
+                self.assertEqual(unbound["skinBefore"]["armatureCount"], 1)
+                self.assertEqual(unbound["skinBefore"]["boundMeshes"], 0)
+                self.assertEqual(unbound["skinBefore"]["parentOnlyMeshes"], 1)
+                self.assertEqual(unbound["skinExport"]["skinnedMeshes"], 0)
+                self.assertTrue(any("no visible meshes with armature modifiers" in w for w in unbound["warnings"]))
                 # Explicit baking allows the dense skinned mesh to be
                 # decimated while keeping the armature and its weights.
                 reduced, doc, binary = reconvert(targetTriangles=100, maxTextureSize=512, bakeMorphs=True)
@@ -202,6 +237,8 @@ bpy.ops.wm.save_as_mainfile(filepath=str(root/'figure.blend'))
                 self.assertGreater(reduced["triangles"], 0)
                 self.assertEqual(reduced["resizedTextures"], 1, reduced)
                 self.assertTrue(doc["skins"])
+                self.assertEqual(reduced["skinAfter"]["weightedMeshes"], 1)
+                self.assertEqual(reduced["skinExport"]["skinnedMeshes"], 1)
                 skinned = [p for m in doc["meshes"] for p in m["primitives"] if "JOINTS_0" in p["attributes"]]
                 self.assertTrue(skinned)
                 self.assertTrue(all("WEIGHTS_0" in p["attributes"] and "TEXCOORD_0" in p["attributes"]

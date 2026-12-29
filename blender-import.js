@@ -52,7 +52,7 @@ export function conversionDiagnostics(meta,length,settings,elapsed) {
   'GLB size: '+mib(length),
  ];
  if(Number.isFinite(meta.imageBytes))lines.push('Embedded images: '+mib(meta.imageBytes)+' · other GLB data: '+mib(Math.max(0,length-meta.imageBytes)));
- if(meta.beforeTriangles!=null)lines.push('Mesh triangles: '+fmt(meta.beforeTriangles)+' before → '+fmt(meta.afterTriangles)+' after simplification');
+ if(meta.beforeTriangles!=null)lines.push('Mesh triangles: '+fmt(meta.beforeTriangles)+' before → '+fmt(meta.afterTriangles)+' after optimization');
  if(meta.triangles!=null)lines.push('Exported triangles: '+fmt(meta.triangles)+
   (settings.targetTriangles&&meta.triangles>settings.targetTriangles?' (above requested budget)':''));
  if(meta.beforeTriangles!=null&&meta.protectedMorphTriangles!=null)
@@ -62,6 +62,30 @@ export function conversionDiagnostics(meta,length,settings,elapsed) {
  if(meta.morphTargetCount!=null)lines.push('Morph targets (per primitive): '+fmt(meta.morphTargetCount));
  lines.push('Textures: '+(meta.imageCount!=null?fmt(meta.imageCount)+' embedded · ':'')+fmt(meta.resizedTextures||0)+' resized');
  lines.push('Conversion time: '+(elapsed/1000).toFixed(1)+' s');
+ function skinLine(label,skin){
+  lines.push(label+': '+fmt(skin.meshCount)+' visible meshes · '+fmt(skin.armatureCount)+' armatures · '+
+   fmt(skin.boundMeshes)+' armature-bound ('+fmt(skin.enabledMeshes)+' enabled) · '+
+   fmt(skin.weightedMeshes)+' weighted meshes · '+fmt(skin.weightedVertices)+' positive-weight vertices');
+  if(skin.parentOnlyMeshes||skin.hiddenArmatureMeshes||skin.envelopeMeshes)
+   lines.push('  Armature-parent only: '+fmt(skin.parentOnlyMeshes)+' · hidden rigs: '+fmt(skin.hiddenArmatureMeshes)+' · envelopes: '+fmt(skin.envelopeMeshes));
+ }
+ if(meta.skinBefore&&meta.skinAfter&&meta.skinExport){
+  lines.push('','Skinning diagnostics');
+  skinLine('Source Blender',meta.skinBefore);
+  skinLine('After optimization',meta.skinAfter);
+  const e=meta.skinExport;
+  lines.push('Exported GLB: '+fmt(e.skins)+' skins · '+fmt(e.skinnedNodes)+' skinned nodes · '+fmt(e.skinnedMeshes)+' skinned meshes · '+fmt(e.joints)+' joints');
+  lines.push('  '+fmt(e.weightedPrimitives)+' primitives with JOINTS/WEIGHTS · '+fmt(e.attributeVertices)+' vertices with skin attributes');
+  if(e.details?.length)lines.push('  Skinned GLB nodes: '+e.details.map(n=>n.name+' ('+fmt(n.joints)+' joints)').join(', '));
+  const after=new Map((meta.skinAfter.details||[]).map(m=>[m.name,m]));
+  for(const m of meta.skinBefore.details||[]){
+   const a=after.get(m.name);
+   lines.push('  '+m.name+': '+fmt(m.weightedVertices)+'/'+fmt(m.vertices)+' weighted → '+
+    (a?fmt(a.weightedVertices)+'/'+fmt(a.vertices):'not found')+
+    (m.parentOnly?' (armature parent only)':!m.enabled?' (modifier disabled)':'')+
+    (m.hiddenArmature?' (hidden armature)':''));
+  }
+ }
  const reasons=[];
  if(length>256*1024**2)reasons.push('GLB exceeds 256 MiB');
  if(meta.triangles>1500000)reasons.push('exported triangle count exceeds 1,500,000');
@@ -76,15 +100,15 @@ export function setupBlenderImport(loadGLB) {
  const dialog=$('blender-dialog'), packages=$('blender-packages'), files=$('blender-models');
  const status=$('blender-status'), result=$('blender-warnings'), report=$('blender-report');
  const decision=$('blender-decision');
- const controls=['blender-directory-button','blender-file-button','blender-packages','blender-models','blender-triangles','blender-textures','blender-bake-morphs','blender-convert'];
+ const controls=['blender-directory-button','blender-file-button','blender-packages','blender-models','blender-triangles','blender-textures','blender-bake-morphs','blender-analyze','blender-convert'];
  let entries=[], available=false, busy=false;
  function sync(){
   for(const id of controls)$(id).disabled=busy;
   packages.disabled=busy||!entries.length;
   files.disabled=busy||!files.options.length;
-  $('blender-convert').disabled=busy||!available||!packages.value||!files.value;
+  $('blender-convert').disabled=$('blender-analyze').disabled=busy||!available||!packages.value||!files.value;
   $('blender-close').disabled=busy;
-  $('blender-bake-morphs').disabled=busy||!Number($('blender-triangles').value);
+  $('blender-bake-morphs').disabled=busy;
  }
  function selectPackage(){
   const entry=entries.find(e=>e.id===packages.value);
@@ -119,7 +143,7 @@ export function setupBlenderImport(loadGLB) {
  dialog.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
  packages.onchange=selectPackage;
  files.onchange=sync;
- $('blender-triangles').onchange=()=>{if(!Number($('blender-triangles').value))$('blender-bake-morphs').checked=false;sync();};
+ $('blender-triangles').onchange=sync;
  $('blender-directory-button').onclick=()=>$('blender-directory').click();
  $('blender-file-button').onclick=()=>$('blender-file').click();
  for(const id of ['blender-directory','blender-file'])$(id).onchange=e=>{
@@ -152,7 +176,7 @@ export function setupBlenderImport(loadGLB) {
    $('blender-decline').focus();
   });
  }
- $('blender-convert').onclick=()=>run(async()=>{
+ function convert(reportOnly){return run(async()=>{
   report.textContent=result.textContent='';
   status.textContent='Converting with Blender… Optimizing geometry and textures may take several minutes.';
   const settings={
@@ -160,7 +184,14 @@ export function setupBlenderImport(loadGLB) {
    maxTextureSize:Number($('blender-textures').value),bakeMorphs:$('blender-bake-morphs').checked
   };
   const started=Date.now();
-  const response=await checked('/api/blender/convert',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(settings)});
+  const response=await checked('/api/blender/convert',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...settings,reportOnly})});
+  if(reportOnly){
+   const meta=await response.json();
+   report.textContent=conversionDiagnostics(meta,meta.glbBytes,settings,Date.now()-started).report;
+   result.textContent=(meta.warnings||[]).join('\n');
+   status.textContent='Analysis complete. GLB was not downloaded or loaded.';
+   return;
+  }
   let summary='', last=0;
   const {data}=await readConversion(response,(meta,length)=>{
    summary=[meta.triangles==null?'':fmt(meta.triangles)+' triangles',mib(length)].filter(Boolean).join(' · ');
@@ -188,5 +219,7 @@ export function setupBlenderImport(loadGLB) {
   status.textContent='Imported Blender figure. '+summary;
   // Keep the conversion result and any warnings visible until closed.
 
- });
+ });}
+ $('blender-convert').onclick=()=>convert(false);
+ $('blender-analyze').onclick=()=>convert(true);
 }

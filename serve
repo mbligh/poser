@@ -502,7 +502,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 output = pathlib.Path(tmp) / "figure.glb"
                 report = pathlib.Path(tmp) / "report.json"
                 settings = blender_import.conversion_options(data)
-                result = blender_import.convert(source, blend, output, report, blender, settings)
+                report_only = data.get("reportOnly", False)
+                if type(report_only) is not bool:
+                    raise ValueError("Invalid report-only option.")
+                result = blender_import.convert(source, blend, output, report, blender, settings, report_only)
+                if report_only:
+                    return self.json_response(json.dumps(result).encode())
                 metadata = json.dumps(result).encode()
                 # The browser reads the report before allowing a particularly
                 # heavy download. Allow its inline decision up to two minutes.

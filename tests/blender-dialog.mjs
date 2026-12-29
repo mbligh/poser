@@ -37,9 +37,16 @@ const header=new TextEncoder().encode(JSON.stringify(meta));
 const wire=new Uint8Array(4+header.length+glb.length);
 new DataView(wire.buffer).setUint32(0,header.length);
 wire.set(header,4);wire.set(glb,4+header.length);
-globalThis.fetch=async(url)=>{
+globalThis.fetch=async(url,options)=>{
  if(url==='/api/blender')return Response.json({available:true,packages:[{id:'model',files:['figure.blend']}]});
  if(url!=='/api/blender/convert')throw Error('Unexpected fetch: '+url);
+ const settings=JSON.parse(options.body);
+ if(settings.reportOnly){
+  assert.equal(settings.targetTriangles,0);
+  assert.equal(settings.bakeMorphs,true);
+  const skin={meshCount:31,armatureCount:1,boundMeshes:20,enabledMeshes:20,weightedMeshes:20,weightedVertices:1000,details:[]};
+  return Response.json({...meta,skinBefore:skin,skinAfter:skin,skinExport:{skins:1,skinnedNodes:20,skinnedMeshes:20,joints:554,weightedPrimitives:20,attributeVertices:2000}});
+ }
  let offset=0;
  return new Response(new ReadableStream({
   pull(controller){
@@ -82,4 +89,15 @@ await job;
 assert.equal(loaded,1);
 assert.match($('blender-status').textContent,/Imported/);
 assert.match($('blender-report').textContent,/1,600,000/);
-console.log('Inline decision, report preservation, cancellation and explicit load verified.');
+$('blender-bake-morphs').checked=true;
+$('blender-triangles').value='0';$('blender-triangles').onchange();
+assert.equal($('blender-bake-morphs').checked,true);
+assert.equal($('blender-bake-morphs').disabled,false);
+await $('blender-analyze').onclick();
+assert.equal(loaded,1,'analysis must not call the GLB loader');
+assert.match($('blender-status').textContent,/Analysis complete/);
+assert.match($('blender-report').textContent,/original detail · 1,024 px textures · bake shape keys/);
+assert.match($('blender-report').textContent,/Source Blender: 31 visible meshes/);
+assert.match($('blender-report').textContent,/After optimization: 31 visible meshes/);
+assert.match($('blender-report').textContent,/Exported GLB: 1 skins · 20 skinned nodes/);
+console.log('Inline decision, report preservation, cancellation, explicit load, independent baking and analysis-only verified.');

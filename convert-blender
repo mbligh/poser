@@ -142,10 +142,46 @@ def evaluated_mesh(obj, drop_modifiers):
         bpy.context.view_layer.update()
 
 
+def inspect_skinning(objects):
+    """Report Blender's actual mesh/armature and deform vertex group links."""
+    meshes = [o for o in objects if o.type == "MESH" and o.visible_get()]
+    result = dict(meshCount=len(meshes), armatureCount=sum(o.type == "ARMATURE" for o in objects),
+                  boundMeshes=0, enabledMeshes=0, weightedMeshes=0, weightedVertices=0,
+                  parentOnlyMeshes=0, hiddenArmatureMeshes=0, envelopeMeshes=0, details=[])
+    for obj in meshes:
+        mods = [m for m in obj.modifiers if m.type == "ARMATURE" and m.object and m.object.type == "ARMATURE"]
+        parent_only = not mods and obj.parent and obj.parent.type == "ARMATURE"
+        if not mods and not parent_only:
+            continue
+        enabled = any(m.show_viewport for m in mods)
+        hidden = bool(mods) and all(not m.object.visible_get() for m in mods)
+        envelope = any(m.use_bone_envelopes for m in mods)
+        # Only positive vertex groups matching deform-enabled bones of the
+        # referenced armature qualify; unrelated groups (e.g. masks) don't.
+        names = {bone.name for mod in mods if mod.use_vertex_groups
+                 for bone in mod.object.data.bones if bone.use_deform}
+        indices = {group.index for group in obj.vertex_groups if group.name in names}
+        weighted = (sum(any(g.group in indices and g.weight > 0 for g in vertex.groups)
+                        for vertex in obj.data.vertices) if indices else 0)
+        result["boundMeshes"] += bool(mods)
+        result["enabledMeshes"] += enabled
+        result["weightedMeshes"] += weighted > 0
+        result["weightedVertices"] += weighted
+        result["parentOnlyMeshes"] += bool(parent_only)
+        result["hiddenArmatureMeshes"] += hidden
+        result["envelopeMeshes"] += envelope
+        result["details"].append(dict(name=obj.name, armatures=[m.object.name for m in mods],
+                                      enabled=enabled, hiddenArmature=hidden, envelope=envelope,
+                                      parentOnly=bool(parent_only), weightedVertices=weighted,
+                                      vertices=len(obj.data.vertices), matchingGroups=len(indices)))
+    return result
+
+
 objects = list(bpy.context.scene.objects)
+skin_before = inspect_skinning(objects)
 before = after = None
 protected_morph = protected_linked = protected_other = 0
-if target:
+if target or bake_morphs:
     if bpy.context.object and bpy.context.object.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
     eligible = []
@@ -153,7 +189,7 @@ if target:
     visible_meshes = [obj for obj in objects if obj.type == "MESH" and obj.visible_get()]
     for obj in visible_meshes:
         if obj.library or obj.data.library:
-            warnings.append(f"{obj.name}: linked mesh not simplified.")
+            warnings.append(f"{obj.name}: linked mesh left unchanged; not optimized.")
             count = triangle_count(obj.data)
             protected_linked += count
             protected += count
@@ -178,27 +214,28 @@ if target:
             protected_other += count
             protected += count
     before = protected + sum(count for _, count in eligible)
-    # Spread the remaining budget proportionally, reserving some triangles
-    # for small pieces instead of destroying eyes, teeth, weapons, etc.
-    floor = max(4, min(500, target // max(1, 4 * len(eligible))))
-    reserved = sum(min(count, floor) for _, count in eligible)
-    remaining = max(0, target - protected - reserved)
-    excess = sum(max(0, count - floor) for _, count in eligible)
-    ratio = min(1, remaining / excess) if excess else 1
-    for obj, count in eligible:
-        desired = min(count, int(min(count, floor) + max(0, count - floor) * ratio))
-        if count <= desired:
-            continue
-        decimate = obj.modifiers.new("Poser triangle budget", "DECIMATE")
-        decimate.ratio = max(0.000001, desired / count)
-        decimate.use_collapse_triangulate = True
-        try:
-            evaluated_mesh(obj, True)
-        except (RuntimeError, ValueError) as error:
-            obj.modifiers.remove(decimate)
-            warnings.append(f"{obj.name}: could not decimate: {error}")
+    if target:
+        # Spread the remaining budget proportionally, reserving some triangles
+        # for small pieces instead of destroying eyes, teeth, weapons, etc.
+        floor = max(4, min(500, target // max(1, 4 * len(eligible))))
+        reserved = sum(min(count, floor) for _, count in eligible)
+        remaining = max(0, target - protected - reserved)
+        excess = sum(max(0, count - floor) for _, count in eligible)
+        ratio = min(1, remaining / excess) if excess else 1
+        for obj, count in eligible:
+            desired = min(count, int(min(count, floor) + max(0, count - floor) * ratio))
+            if count <= desired:
+                continue
+            decimate = obj.modifiers.new("Poser triangle budget", "DECIMATE")
+            decimate.ratio = max(0.000001, desired / count)
+            decimate.use_collapse_triangulate = True
+            try:
+                evaluated_mesh(obj, True)
+            except (RuntimeError, ValueError) as error:
+                obj.modifiers.remove(decimate)
+                warnings.append(f"{obj.name}: could not decimate: {error}")
     after = sum(triangle_count(obj.data) for obj in visible_meshes)
-    if after > target * 1.1:
+    if target and after > target * 1.1:
         warnings.append("Triangle target could not be reached (protected or complex meshes).")
     # Export the mesh data we just evaluated; a second modifier pass would
     # drop preserved morphs and could double-apply modifiers.
@@ -235,6 +272,9 @@ else:
 
     apply_modifiers = not has_morphs
 
+skin_after = inspect_skinning(objects)
+if skin_before["weightedMeshes"] > skin_after["weightedMeshes"]:
+    warnings.append("Some meshes lost positive deform-bone weights during optimization.")
 options = dict(filepath=str(output), export_format="GLB", export_apply=apply_modifiers,
                export_skins=True, export_morph=True, export_morph_normal=True,
                export_animations=False, export_materials="EXPORT", use_visible=True)
@@ -267,6 +307,29 @@ for mesh in doc.get("meshes", []):
         if primitive.get("mode", 4) == 4:
             accessor = primitive.get("indices", primitive["attributes"]["POSITION"])
             triangles += doc["accessors"][accessor]["count"] // 3
+# A skeleton node alone is not a skin. Count actual node skin assignments
+# and mesh primitives with JOINTS/WEIGHTS accessor pairs in the exported GLB.
+skins = doc.get("skins", [])
+skinned_nodes = [node for node in doc.get("nodes", []) if "skin" in node and "mesh" in node]
+skinned_meshes = {node["mesh"] for node in skinned_nodes}
+skin_primitives = [primitive for index in skinned_meshes for primitive in doc["meshes"][index]["primitives"]
+                   if "JOINTS_0" in primitive["attributes"] and "WEIGHTS_0" in primitive["attributes"]]
+skin_export = dict(skins=len(skins), skinnedNodes=len(skinned_nodes), skinnedMeshes=len(skinned_meshes),
+                   joints=len({joint for skin in skins for joint in skin.get("joints", [])}),
+                   weightedPrimitives=len(skin_primitives),
+                   attributeVertices=sum(doc["accessors"][p["attributes"]["WEIGHTS_0"]]["count"] for p in skin_primitives),
+                   details=[dict(name=node.get("name", doc["meshes"][node["mesh"]].get("name", "Unnamed")),
+                                 joints=len(skins[node["skin"]].get("joints", []))) for node in skinned_nodes])
+if not skin_export["skinnedNodes"]:
+    if skin_after["weightedMeshes"]:
+        warnings.append("Blender has weighted meshes, but GLB export produced no skinned mesh nodes.")
+    elif skin_before["weightedMeshes"]:
+        warnings.append("Source had weighted meshes, but none survived optimization/export.")
+    elif skin_before["boundMeshes"]:
+        warnings.append("Source has armature modifiers but no positive matching deform-bone weights were detected.")
+    else:
+        warnings.append("Source has no visible meshes with armature modifiers; GLB contains no skinned meshes.")
+
 # Count distinct embedded image buffer views (a shared image need not occupy
 # additional bytes for every material that references it).
 images = doc.get("images", [])
@@ -280,4 +343,5 @@ report.write_text(json.dumps({"warnings": warnings, "triangles": triangles,
                               "protectedMorphTriangles": protected_morph,
                               "protectedLinkedTriangles": protected_linked,
                               "protectedOtherTriangles": protected_other,
-                              "resizedTextures": resized}), encoding="utf-8")
+                              "resizedTextures": resized, "skinBefore": skin_before,
+                              "skinAfter": skin_after, "skinExport": skin_export}), encoding="utf-8")

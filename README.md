@@ -24,7 +24,23 @@ sudo service poser restart
 
 Run `./serve --host 0.0.0.0` instead if you prefer foreground operation, not at the same time as the service. For updates, run `git pull` followed by `sudo service poser restart`; rerun `sudo ./install-service` after changes to the init script itself (existing defaults are retained).
 
-Open http://slagg:9789 on your LAN. Git includes the rigged MakeHuman body. Existing installations can run `git pull` and reload the page. Restart the server when updating serve itself. Application HTML, CSS and JavaScript are served without browser storage so the next reload gets the current files. Blender is optional for posing and raw STL export. Install it for voxel repair or to regenerate the bundled model from the CC0 sources with `./setup --rebuild-makehuman`. Setup downloads pinned and checksummed Three.js, Mannequin.js and CesiumMan assets. No Node.js or database required. The browser uses only local assets after setup. The HTTP server has no authentication and is intended for a trusted LAN only. Do not expose it directly to the internet.
+Open http://slagg:9789 on your LAN. Git includes the rigged MakeHuman body. Existing installations can run `git pull` and reload the page. Restart the server when updating serve itself. Application HTML, CSS and JavaScript are served without browser storage so the next reload gets the current files. Blender is optional for posing and raw STL export. Install it for Blender figure imports, voxel repair or to regenerate the bundled model from the CC0 sources with `./setup --rebuild-makehuman`. Setup downloads pinned and checksummed Three.js, Mannequin.js and CesiumMan assets. No Node.js or database required. The browser uses only local assets after setup. The HTTP server has no authentication and is intended for a trusted LAN only. Do not expose it directly to the internet.
+
+## Blender figure import
+
+Install Blender on the server (Debian 13: `sudo apt install blender`), update Poser, then restart the service with `sudo service poser restart`. No desktop or GPU is required. Click **Import Blender** in Character:
+
+- **Upload directory** preserves all file paths, including nested texture folders and the selected root folder.
+- **Upload .blend / ZIP** accepts a packed standalone file or a ZIP of a downloaded model package.
+- Select the saved source and the desired .blend when there is more than one, then click **Convert and import**. The saved source is retained even if conversion fails. Reopen the dialog to reconvert it without uploading again.
+
+Sources live under the service user's `~/.poser/imports/<package>/source/` (or the configured equipment directory). ZIPs are safely unpacked into that tree; the original .blend and companion files are unchanged. The source list is rescanned on opening the dialog. Delete an unwanted package directory on the server when no conversion is running. Back up this directory separately from Git.
+
+Blender runs headlessly with factory settings and embedded scripts/automatic Python drivers disabled. It exports the current scene's visible geometry in rig rest position with armatures, four strongest skin influences, supported modifiers, shape keys and standard glTF PBR materials/embedded textures. When shape keys are present, non-armature modifiers on those particular meshes are left unapplied to preserve morphs; other meshes have modifiers applied where possible. Missing or ambiguous textures and recovered paths are listed in the dialog, as are common incompatible procedural shaders. Broken image paths are matched within the source package only, by filename and longest matching path suffix. Packaged linked Blender libraries must resolve inside the source tree. Complex Blender-specific shaders, image sequences/UDIMs, control rigs, IK constraints, and animation do not transfer as editable features; materials may need baking in Blender first. The resulting GLB must have a skeleton for Poser's existing character importer and rig mapping; this is not automatic rigging for static models.
+
+Uploads and extracted ZIP contents are limited to 2 GiB and 10,000 files, converted GLBs to 256 MiB, and conversion to ten minutes. Conversion uses temporary output rather than modifying source files, and shares Blender's repair concurrency lock. As with other Poser imports, only use trusted sources: disabling embedded scripts is not a full OS sandbox for Blender's native file parsers. The service has no authentication; keep it on your trusted LAN.
+
+Run `./tests/blender-import` for source-package validation and a real headless conversion of a synthetic rigged, textured, morph-bearing figure (requires Blender for the conversion test).
 
 ## Use
 

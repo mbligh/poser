@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve Poser on a trusted LAN; Blender is optional for raw STL export."""
+"""Serve Poser on a trusted LAN; Blender is optional for import and mesh repair."""
 import argparse
 import base64
 import json
@@ -15,8 +15,12 @@ import subprocess
 import tempfile
 import threading
 import urllib.parse
+import zipfile
+import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+import blender_import
 REPAIR = threading.Lock()
 MAX_BYTES = 80 * 1024 * 1024
 EQUIPMENT_DIR = pathlib.Path.home() / ".poser"
@@ -34,7 +38,7 @@ RECORDS = {"equipment": {}, "projects": {}}
 # arbitrary checkout files just to serve newly added frontend modules.
 PUBLIC_FILES = frozenset({
     "/index.html", "/style.css", "/favicon.ico", "/app.js",
-    "/poses.js", "/topology.js", "/appearance.js", "/clothing.js", "/detail-shapes.js", "/equipment.js",
+    "/blender-import.js", "/poses.js", "/topology.js", "/appearance.js", "/clothing.js", "/detail-shapes.js", "/equipment.js",
     "/surface-detail.js", "/shoulder-assist.js", "/glb-export.js", "/rig-adapter.js", "/garment-extract.js", "/garment-mask.js",
 })
 
@@ -270,7 +274,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
         if path in PUBLIC_FILES or path == "/":
             self.send_header("Cache-Control", "no-store")
-        elif path.startswith(("/api/equipment", "/api/projects")):
+        elif path.startswith(("/api/equipment", "/api/projects", "/api/blender")):
             self.send_header("Cache-Control", "no-store")
         elif path.startswith("/vendor/bundled/"):
             self.send_header("Cache-Control", "no-cache")
@@ -305,6 +309,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         return None, None
 
     def do_GET(self):
+        if urllib.parse.urlsplit(self.path).path == "/api/blender":
+            try:
+                return self.json_response(json.dumps({
+                    "available": bool(shutil.which("blender")),
+                    "packages": blender_import.list_packages(EQUIPMENT_DIR),
+                }).encode())
+            except (OSError, ValueError):
+                return self.fail(500, "Cannot read Blender source packages.")
         kind, ident = self.record_route()
         if not kind:
             return super().do_GET()
@@ -453,8 +465,64 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         finally:
             REPAIR.release()
 
+    def blender_upload(self):
+        if self.headers.get("Content-Type") != "application/octet-stream":
+            return self.fail(415, "Expected a binary Blender package.")
+        # An aborted/invalid request may leave unread bytes. Do not reuse it.
+        self.close_connection = True
+        try:
+            self.connection.settimeout(60)
+            size = int(self.headers["Content-Length"])
+            with blender_import.LOCK:
+                info = blender_import.upload(EQUIPMENT_DIR, self.rfile, size)
+            return self.json_response(json.dumps(info).encode(), 201)
+        except (OSError, ValueError, TypeError, KeyError, zipfile.BadZipFile, NotImplementedError, RuntimeError) as error:
+            return self.fail(400, f"Could not import source package: {error}")
+
+    def blender_convert(self):
+        if self.headers.get("Content-Type") != "application/json":
+            return self.fail(415, "Expected JSON conversion request.")
+        blender = shutil.which("blender")
+        if not blender:
+            return self.fail(503, "Blender is not installed on the server. Run sudo apt install blender.")
+        self.close_connection = True
+        if not REPAIR.acquire(blocking=False):
+            return self.fail(429, "Another Blender operation is running. Try again shortly.")
+        try:
+            self.connection.settimeout(30)
+            size = int(self.headers["Content-Length"])
+            if not 0 < size <= 16384:
+                raise ValueError("Invalid conversion request length.")
+            data = json.loads(blender_import.read_exact(self.rfile, size))
+            if not isinstance(data, dict):
+                raise ValueError("Invalid conversion request.")
+            source, blend = blender_import.conversion_source(EQUIPMENT_DIR, data.get("id"), data.get("file"))
+            with tempfile.TemporaryDirectory(prefix="poser-blender-") as tmp:
+                output = pathlib.Path(tmp) / "figure.glb"
+                report = pathlib.Path(tmp) / "report.json"
+                warnings = blender_import.convert(source, blend, output, report, blender)
+                metadata = json.dumps({"warnings": warnings}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(4 + len(metadata) + output.stat().st_size))
+                self.end_headers()
+                self.wfile.write(struct.pack(">I", len(metadata)))
+                self.wfile.write(metadata)
+                with output.open("rb") as f:
+                    shutil.copyfileobj(f, self.wfile)
+        except subprocess.TimeoutExpired:
+            self.fail(504, "Blender conversion exceeded ten minutes. Original sources are retained.")
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            self.fail(422, str(error))
+        finally:
+            REPAIR.release()
+
     def do_POST(self):
         query = urllib.parse.urlsplit(self.path)
+        if query.path == "/api/blender/upload":
+            return self.blender_upload()
+        if query.path == "/api/blender/convert":
+            return self.blender_convert()
         if query.path == "/api/equipment":
             return self.save_record("equipment")
         if query.path == "/api/projects":

@@ -18,6 +18,7 @@
 <button data-model="makehuman">MakeHuman · anatomical</button>
 </div>
 <button id="import-glb" class="wide">+ Import rigged GLB</button>
+<button id="import-blender" class="wide">+ Import Blender</button>
 <div id="topology-control" hidden><label>Topology <select id="topology-select"><option value="">None (original HM08)</option></select></label><p class="muted" id="topology-note" aria-live="polite"></p></div>
 <details id="appearance" hidden open>
 <summary>Appearance</summary>
@@ -157,6 +158,17 @@
 </main>
 <input hidden type="file" id="glb-file" accept=".glb"><input hidden type="file" id="stl-file" accept=".stl,.obj,.glb"><input hidden type="file" id="project-file" accept=".json">
 <input hidden type="file" id="library-file" accept=".json">
+<input hidden type="file" id="blender-directory" webkitdirectory multiple>
+<input hidden type="file" id="blender-file" accept=".blend,.zip">
+<dialog id="blender-dialog">
+<h2>Import Blender figure</h2>
+<div class="library-actions"><button id="blender-directory-button">Upload directory</button><button id="blender-file-button">Upload .blend / ZIP</button></div>
+<label>Saved source <select id="blender-packages"></select></label>
+<label>Blender file <select id="blender-models"></select></label>
+<p class="muted" id="blender-status" role="status"></p>
+<pre id="blender-warnings" role="status"></pre>
+<div class="library-actions"><button id="blender-close">Close</button><button id="blender-convert" class="primary">Convert and import</button></div>
+</dialog>
 <dialog id="save-equipment-dialog">
 <form id="save-equipment-form">
 <h2>Save equipment</h2>
@@ -185,7 +197,7 @@
 <div class="library-actions"><button id="cancel-project-open" type="button">Cancel</button></div>
 </dialog>
 <script type="module">
-import('./app.js?v=20261229-poses').catch(error=>{
+import('./app.js?v=20261229-blender').catch(error=>{
   document.getElementById('status').textContent='Studio failed to load: '+error.message+'. Check the browser console; restart the Poser server after updating.';
   console.error('Poser startup failed:',error);
 });

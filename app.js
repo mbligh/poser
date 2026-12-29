@@ -1,3 +1,4 @@
+import { setupBlenderImport } from './blender-import.js';
 import { readGzipJSON, bindPoseBVH } from './poses.js';
 import {topologies,loadTopology,createTopology} from './topology.js';
 import { clippedTrousers, fitTrousers, referenceAlignment, referenceClearance, cutSegments, fitReferenceTrousers, referenceJoints, sanitizeReferencePose, sanitizeReferenceOffsets, referenceOffsetLimit, sanitizeLegProfile } from './garment-extract.js';
@@ -560,7 +561,7 @@ function gltfLoader(){return new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 
 async function changeModel(type,data=null,adapterMode='auto'){
  if(loading)return;finishDrag();loading=true;msg('Loading character…');
- const controls=[$('load'),$('save-server-project'),$('import-glb'),$('frame'),$('export-glb'),...document.querySelectorAll('[data-model]')];
+ const controls=[$('load'),$('save-server-project'),$('import-glb'),$('import-blender'),$('frame'),$('export-glb'),...document.querySelectorAll('[data-model]')];
  controls.forEach(b=>b.disabled=true);
  try{
   let next;
@@ -2300,6 +2301,7 @@ $('import-glb').onclick=()=>$('glb-file').click();$('import-stl').onclick=()=>{i
 $('load').onclick=openProjectDialog;$('save').onclick=saveProject;$('export').onclick=exportModel;$('export-glb').onclick=exportGLB;
 function fileInput(id,fn){$(id).onchange=async e=>{const f=e.target.files[0];e.target.value='';if(f)try{await fn(f);}catch(err){msg(err.message);console.error(err);}};}
 fileInput('glb-file',async f=>changeModel('glb',await f.arrayBuffer()));
+setupBlenderImport(data=>changeModel('glb',data));
 // Bake rigid equipment formats to the existing STL representation. This
 // preserves geometry and saved project compatibility without attaching
 // a second, incompatible skeleton to the character.

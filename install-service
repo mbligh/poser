@@ -58,5 +58,8 @@ done
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
 fi
+if ! command -v blender >/dev/null 2>&1; then
+    echo 'Optional: install Blender (apt install blender) for Blender imports and mesh repair.'
+fi
 printf '%s\n' 'Installed Poser with boot startup enabled.' \
     'Stop any manually running ./serve, then run sudo service poser start.'

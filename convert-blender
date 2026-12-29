@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Run only inside headless Blender; never save changes to the source."""
+import json
+import pathlib
+import sys
+
+import bpy
+
+root, blend, output, report = (pathlib.Path(p).resolve() for p in sys.argv[sys.argv.index("--") + 1:])
+warnings = []
+if pathlib.Path(bpy.data.filepath).resolve() != blend:
+    raise RuntimeError("Blender could not open the selected source file.")
+
+
+def inside(path):
+    return path.resolve().is_relative_to(root)
+
+
+def absolute(path, library=None):
+    return pathlib.Path(bpy.path.abspath(path, library=library)).resolve()
+
+
+# Blender can load linked libraries before this script runs. Never export
+# dependencies from outside the uploaded tree.
+for library in bpy.data.libraries:
+    path = absolute(library.filepath, library.parent)
+    if not inside(path) or not path.is_file() or getattr(library, "is_missing", False):
+        raise RuntimeError(f"Missing or external linked Blender library: {library.name}")
+
+# Blender paths may be absolute from the author's computer, Windows paths,
+# or broken relative paths. Prefer exact in-package paths, then a unique
+# longest matching suffix; never guess between equally plausible textures.
+files = [p for p in root.rglob("*") if p.is_file() and inside(p)]
+by_name = {}
+for path in files:
+    by_name.setdefault(path.name.casefold(), []).append(path)
+
+for image in list(bpy.data.images):
+    if image.packed_file or image.source in {"GENERATED", "VIEWER"}:
+        continue
+    original = image.filepath
+    if image.source != "FILE":
+        warnings.append(f"Texture {image.name}: {image.source} images are not supported as ordinary glTF textures.")
+        # Do not allow export to read image sequences or tiles outside the package.
+        bpy.data.images.remove(image, do_unlink=True)
+        continue
+    path = absolute(original, image.library)
+    if not inside(path) or not path.is_file():
+        parts = [p.casefold() for p in original.replace("\\", "/").split("/") if p]
+        candidates = by_name.get(parts[-1], []) if parts else []
+        def score(candidate):
+            suffix = 0
+            for a, b in zip(reversed(parts), reversed(candidate.relative_to(root).parts)):
+                if a != b.casefold():
+                    break
+                suffix += 1
+            return suffix
+        candidates.sort(key=score, reverse=True)
+        if candidates and (len(candidates) == 1 or score(candidates[0]) > score(candidates[1])):
+            path = candidates[0]
+            warnings.append(f"Recovered texture {image.name}: {path.relative_to(root)}")
+        else:
+            warnings.append(f"Missing or ambiguous texture: {image.name} ({original})")
+            bpy.data.images.remove(image, do_unlink=True)
+            continue
+    try:
+        image.filepath = str(path)
+        image.reload()
+        if not image.has_data and not image.size[0]:
+            raise RuntimeError("no image data")
+        image.pack()
+    except (RuntimeError, OSError) as error:
+        warnings.append(f"Could not read texture {image.name}: {error}")
+        bpy.data.images.remove(image, do_unlink=True)
+
+# Explicitly report common shader features not represented by standard glTF.
+for material in bpy.data.materials:
+    if not material.use_nodes or not material.node_tree:
+        continue
+    nodes = material.node_tree.nodes
+    if any(n.type.startswith("TEX_") and n.type not in {"TEX_IMAGE", "TEX_COORD"} or n.type == "GROUP"
+           for n in nodes):
+        warnings.append(f"{material.name}: procedural or grouped shader nodes may need texture baking for glTF.")
+
+# Blender's global Apply Modifiers switch drops morph targets. For mixed
+# scenes, apply supported modifiers to non-morph meshes individually and
+# retain the original topology on morph-bearing meshes.
+objects = list(bpy.context.scene.objects)
+has_morphs = any(o.type == "MESH" and o.data.shape_keys for o in objects)
+if has_morphs:
+    if bpy.context.object and bpy.context.object.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    for obj in objects:
+        if obj.type != "MESH":
+            continue
+        modifiers = [m for m in obj.modifiers if m.type != "ARMATURE" and m.show_viewport]
+        if not modifiers:
+            continue
+        if obj.data.shape_keys:
+            warnings.append(f"{obj.name}: kept shape keys; non-armature modifiers were not applied.")
+            continue
+        if obj.library or obj.data.library:
+            warnings.append(f"{obj.name}: linked mesh modifiers were not applied in a morph-containing scene.")
+            continue
+        if obj.data.users > 1:
+            obj.data = obj.data.copy()
+        for modifier in modifiers:
+            try:
+                with bpy.context.temp_override(object=obj, active_object=obj):
+                    bpy.ops.object.modifier_apply(modifier=modifier.name)
+            except RuntimeError as error:
+                warnings.append(f"{obj.name}: could not apply {modifier.name}: {error}")
+
+options = dict(filepath=str(output), export_format="GLB", export_apply=not has_morphs,
+               export_skins=True, export_morph=True, export_morph_normal=True,
+               export_animations=False, export_materials="EXPORT", use_visible=True)
+# The same exporter exists in Blender 3.6+; only request optional flags
+# when supported by the installed version.
+properties = bpy.ops.export_scene.gltf.get_rna_type().properties
+if "export_rest_position_armature" in properties:
+    options["export_rest_position_armature"] = True
+if "export_influence_nb" in properties:
+    options["export_influence_nb"] = 4
+if "export_all_influences" in properties:
+    options["export_all_influences"] = False  # Three.js skinning uses four weights.
+if bpy.ops.export_scene.gltf(**options) != {"FINISHED"}:
+    raise RuntimeError("glTF export did not finish.")
+report.write_text(json.dumps(warnings), encoding="utf-8")

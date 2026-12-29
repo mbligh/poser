@@ -62,3 +62,7 @@ dialog [hidden]{display:none}
 #pose-thumb:not([hidden]),#hair-thumb:not([hidden]){display:flex;justify-content:center}
 #pose-thumb img,#hair-thumb img{width:90px;height:90px;object-fit:contain;border-radius:5px;background:#252d38}
 #pose-library select{min-width:0;flex:1}
+#blender-warnings{white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;font:inherit;color:var(--muted)}
+#blender-warnings:empty{display:none}
+#blender-dialog{width:min(520px,90vw)}
+#blender-dialog select{flex:1;min-width:0;max-width:70%}

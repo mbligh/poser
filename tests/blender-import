@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Check source storage, HTTP conversion, and real Blender GLB contents."""
+import http.server
+import io
+import json
+import pathlib
+import runpy
+import shutil
+import struct
+import subprocess
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+import zipfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+handler = runpy.run_path(str(ROOT / "serve"))["Handler"]
+import blender_import as bi
+
+
+def framed(files):
+    manifest = json.dumps([{"path": name, "size": len(data)} for name, data in files]).encode()
+    return struct.pack(">I", len(manifest)) + manifest + b"".join(data for _, data in files)
+
+
+def archive(files):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as z:
+        for name, data in files:
+            z.writestr(name, data)
+    return stream.getvalue()
+
+
+class ImportTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.storage = pathlib.Path(self.tmp.name)
+
+    def upload(self, files):
+        body = framed(files)
+        return bi.upload(self.storage, io.BytesIO(body), len(body))
+
+    def test_packages(self):
+        files = [("Knight/Models/a.blend", b"a"), ("Knight/b.blend", b"b"),
+                 ("Knight/Textures/skin.png", b"texture")]
+        info = self.upload(files)
+        self.assertEqual(info["files"], ["Knight/Models/a.blend", "Knight/b.blend"])
+        source, blend = bi.conversion_source(self.storage, info["id"], info["files"][0])
+        self.assertEqual(blend.read_bytes(), b"a")
+        self.assertEqual((source / files[2][0]).read_bytes(), b"texture")
+        self.assertEqual(bi.list_packages(self.storage), [info])
+        self.assertNotEqual(self.upload(files)["id"], info["id"])
+        with self.assertRaises(ValueError):
+            bi.conversion_source(self.storage, info["id"], "../a.blend")
+        with self.assertRaises(ValueError):
+            bi.conversion_source(self.storage, "../outside", "x.blend")
+        self.assertEqual(self.upload([("standalone.blend", b"x")])["files"], ["standalone.blend"])
+        self.assertEqual(self.upload([("model.zip", archive(files))])["files"], info["files"])
+
+    def test_invalid_packages_cleaned(self):
+        for files in [
+            [("../escape.blend", b"x")], [("x\\evil.blend", b"x")],
+            [("C:/evil.blend", b"x")], [("file.png", b"x")],
+            [("a.blend", b"x"), ("a.blend", b"y")],
+            [("x.zip", archive([("../escape.blend", b"x")]))],
+            [("x.zip", archive([("/escape.blend", b"x")]))],
+            [("x.zip", b"not a zip")],
+        ]:
+            with self.assertRaises((ValueError, zipfile.BadZipFile)):
+                self.upload(files)
+        self.assertEqual(list(bi.packages_root(self.storage).iterdir()), [])
+
+    @unittest.skipUnless(shutil.which("blender"), "Blender not installed")
+    def test_http_conversion(self):
+        fixture = self.storage / "fixture"
+        fixture.mkdir()
+        script = fixture / "fixture.py"
+        script.write_text("""
+import bpy, pathlib
+import sys
+root = pathlib.Path(sys.argv[-1])
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.object.armature_add()
+rig = bpy.context.object
+rig.name = 'TestRig'
+bpy.ops.mesh.primitive_cube_add()
+mesh = bpy.context.object
+mesh.name = 'MorphBody'
+mesh.parent = rig
+group = mesh.vertex_groups.new(name=rig.data.bones[0].name)
+group.add(list(range(len(mesh.data.vertices))), 1, 'REPLACE')
+mod = mesh.modifiers.new('Skin', 'ARMATURE')
+mod.object = rig
+mesh.shape_key_add(name='Basis')
+key = mesh.shape_key_add(name='Smile')
+key.data[0].co.x += .25
+material = bpy.data.materials.new('Textured')
+material.use_nodes = True
+mesh.data.materials.append(material)
+image = bpy.data.images.new('External texture', width=8, height=8)
+image.pixels[:] = [0.3, 0.6, 0.9, 1.0] * 64
+image.filepath_raw = str(root / 'skin.png')
+image.file_format = 'PNG'
+image.save()
+bpy.data.images.remove(image)
+image = bpy.data.images.load(str(root / 'skin.png'))
+node = material.node_tree.nodes.new('ShaderNodeTexImage')
+node.image = image
+material.node_tree.links.new(node.outputs['Color'], material.node_tree.nodes.get('Principled BSDF').inputs['Base Color'])
+image.filepath = '//missing/skin.png'
+bpy.ops.mesh.primitive_cube_add(location=(3,0,0))
+prop = bpy.context.object
+prop.name = 'ModifiedProp'
+sub = prop.modifiers.new('Subdivide', 'SUBSURF')
+sub.levels = 2
+bpy.ops.wm.save_as_mainfile(filepath=str(root/'figure.blend'))
+""")
+        subprocess.run(["blender", "-b", "--factory-startup", "--disable-autoexec", "-t", "2",
+                        "--python-exit-code", "1", "--python", str(script), "--", str(fixture)],
+                       check=True, capture_output=True, timeout=90)
+        handler.do_GET.__globals__["EQUIPMENT_DIR"] = self.storage
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_port}/api/blender"
+            def request(path="", body=None, content="application/json"):
+                r = urllib.request.Request(base + path, data=body, headers={"Content-Type": content})
+                with urllib.request.urlopen(r, timeout=120) as response:
+                    return response.read()
+            try:
+                original = (fixture / "figure.blend").read_bytes()
+                info = json.loads(request("/upload", framed([("model/figure.blend", original),
+                    ("model/textures/skin.png", (fixture/"skin.png").read_bytes())]), "application/octet-stream"))
+                self.assertIn(info, json.loads(request())["packages"])
+                body = request("/convert", json.dumps({"id":info["id"], "file":info["files"][0]}).encode())
+                n = struct.unpack_from(">I", body)[0]
+                metadata = json.loads(body[4:4+n])
+                self.assertTrue(any("Recovered texture" in line for line in metadata["warnings"]), metadata)
+                glb = body[4+n:]
+                self.assertEqual(glb[:4], b"glTF")
+                length = struct.unpack_from("<I", glb, 12)[0]
+                doc = json.loads(glb[20:20+length])
+                self.assertTrue(doc["skins"])
+                self.assertTrue(doc["images"][0]["bufferView"] >= 0)
+                meshes = {m["name"]: m for m in doc["meshes"]}
+                self.assertTrue(any(p.get("targets") and "JOINTS_0" in p["attributes"]
+                                    for m in meshes.values() for p in m["primitives"]))
+                self.assertTrue(any(doc["accessors"][p["attributes"]["POSITION"]]["count"] > 24
+                                    for m in meshes.values() for p in m["primitives"]))
+                _, source = bi.conversion_source(self.storage, info["id"], info["files"][0])
+                self.assertEqual(source.read_bytes(), original)
+                # Reconvert preserved sources, without uploading anything.
+                self.assertTrue(request("/convert", json.dumps({"id":info["id"], "file":info["files"][0]}).encode()))
+            finally:
+                server.shutdown()
+                thread.join()
+
+
+if __name__ == "__main__":
+    unittest.main()

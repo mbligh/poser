@@ -1,5 +1,6 @@
 """Persistent Blender source packages and bounded, temporary GLB conversions."""
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -14,7 +15,15 @@ import zipfile
 MAX_BYTES = 2 * 1024**3
 MAX_FILES = 10000
 MAX_MANIFEST = 4 * 1024**2
-MAX_GLB = 256 * 1024**2
+def limit_mib(name, default, maximum=None):
+    value = int(os.environ.get(name, str(default)))
+    if value <= 0 or (maximum is not None and value > maximum):
+        raise ValueError(f"Invalid {name}: expected a positive MiB limit" +
+                         (f" no larger than {maximum}." if maximum else "."))
+    return value * 1024**2
+
+
+MAX_GLB = limit_mib("POSER_MAX_GLB_MIB", 1024, 4095)
 TIMEOUT = 600
 PACKAGE_ID = re.compile(r"[a-zA-Z0-9_-]{1,80}-[0-9a-f]{12}")
 LOCK = threading.Lock()
@@ -157,11 +166,26 @@ def conversion_source(storage, ident, name):
     return root, root.joinpath(*path_parts(name))
 
 
-def convert(source, blend, output, report, blender):
+def conversion_options(data):
+    # Missing values preserve the previous API's full-detail behavior.
+    triangles = data.get("targetTriangles", 0)
+    texture = data.get("maxTextureSize", 0)
+    bake = data.get("bakeMorphs", False)
+    if type(triangles) is not int or triangles != 0 and not 100 <= triangles <= 10_000_000:
+        raise ValueError("Invalid triangle target (0 or 100–10000000).")
+    if type(texture) is not int or texture not in (0, 512, 1024, 2048, 4096, 8192):
+        raise ValueError("Invalid texture size.")
+    if type(bake) is not bool or (bake and not triangles):
+        raise ValueError("Baking shape keys requires a triangle target.")
+    return {"targetTriangles": triangles, "maxTextureSize": texture, "bakeMorphs": bake}
+
+
+def convert(source, blend, output, report, blender, settings=None):
     # Factory configuration, no embedded scripts/drivers or user add-ons.
     command = [blender, "-b", "--factory-startup", "--disable-autoexec", "-t", "2",
                str(blend), "--python-exit-code", "1", "--python", str(WORKER),
-               "--", str(source), str(blend), str(output), str(report)]
+               "--", str(source), str(blend), str(output), str(report),
+               json.dumps(conversion_options(settings or {}))]
     log = output.with_suffix(".log")
     with log.open("wb") as out:
         proc = subprocess.run(command, cwd=output.parent, stdout=out, stderr=subprocess.STDOUT, timeout=TIMEOUT)
@@ -171,10 +195,16 @@ def convert(source, blend, output, report, blender):
             tail = f.read().decode(errors="replace")
         print(tail, flush=True)
         raise ValueError("Blender conversion failed. " + tail[-1800:])
-    if not 12 <= output.stat().st_size <= MAX_GLB:
-        raise ValueError("Converted GLB is empty or exceeds 256 MiB.")
+    length = output.stat().st_size
+    if length < 12:
+        raise ValueError("Blender produced an empty or incomplete GLB.")
+    if length > MAX_GLB:
+        raise ValueError(f"Converted GLB is {length / 1024**2:.1f} MiB; server limit is "
+                         f"{MAX_GLB // 1024**2} MiB. Try fewer triangles or smaller textures.")
     with output.open("rb") as f:
         magic, version, size = struct.unpack("<4sII", f.read(12))
     if magic != b"glTF" or version != 2 or size != output.stat().st_size:
         raise ValueError("Blender did not produce a valid GLB.")
-    return json.loads(report.read_text())
+    metadata = json.loads(report.read_text())
+    metadata["glbBytes"] = length
+    return metadata

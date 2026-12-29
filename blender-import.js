@@ -1,10 +1,51 @@
+// Read the length-framed metadata first, then stream the GLB directly into
+// one ArrayBuffer. Do not allocate a second model-sized buffer by slicing
+// the complete HTTP response. The caller may decline heavy conversions.
+export async function readConversion(response, approve, progress=()=>{}) {
+ const reader=response.body.getReader();
+ let chunk=new Uint8Array(0), cursor=0;
+ async function fill(out, report=false){
+  let offset=0;
+  while(offset<out.length){
+   if(cursor===chunk.length){
+    const next=await reader.read();
+    if(next.done)throw Error('Incomplete Blender conversion response.');
+    chunk=next.value;cursor=0;
+   }
+   const n=Math.min(out.length-offset,chunk.length-cursor);
+   out.set(chunk.subarray(cursor,cursor+n),offset);
+   cursor+=n;offset+=n;
+   if(report)progress(offset,out.length);
+  }
+ }
+ try{
+  const prefix=new Uint8Array(4);await fill(prefix);
+  const n=new DataView(prefix.buffer).getUint32(0);
+  if(n===0||n>8*1024*1024)throw Error('Invalid conversion report.');
+  const header=new Uint8Array(n);await fill(header);
+  const metadata=JSON.parse(new TextDecoder().decode(header));
+  const length=metadata.glbBytes??(Number(response.headers.get('Content-Length'))-4-n);
+  if(!Number.isSafeInteger(length)||length<12||length>0xffffffff)throw Error('Invalid converted GLB length.');
+  if(!await approve(metadata,length))throw Error('Import cancelled. Choose a smaller triangle budget or texture size and retry.');
+  const data=new Uint8Array(length);
+  await fill(data,true);
+  if(new DataView(data.buffer).getUint32(0,true)!==0x46546c67)throw Error('Invalid converted GLB.');
+  return {data:data.buffer,metadata};
+ }finally{
+  await reader.cancel().catch(()=>{});
+  reader.releaseLock();
+ }
+}
+const mib=bytes=>(bytes/1024**2).toFixed(1)+' MiB';
+const fmt=n=>Number(n).toLocaleString();
+
 // Source packages live on the server; the converted GLB enters the same
 // character pipeline as an ordinary imported GLB.
 export function setupBlenderImport(loadGLB) {
  const $=id=>document.getElementById(id);
  const dialog=$('blender-dialog'), packages=$('blender-packages'), files=$('blender-models');
  const status=$('blender-status'), result=$('blender-warnings');
- const controls=['blender-directory-button','blender-file-button','blender-packages','blender-models','blender-convert'];
+ const controls=['blender-directory-button','blender-file-button','blender-packages','blender-models','blender-triangles','blender-textures','blender-bake-morphs','blender-convert'];
  let entries=[], available=false, busy=false;
  function sync(){
   for(const id of controls)$(id).disabled=busy;
@@ -12,6 +53,7 @@ export function setupBlenderImport(loadGLB) {
   files.disabled=busy||!files.options.length;
   $('blender-convert').disabled=busy||!available||!packages.value||!files.value;
   $('blender-close').disabled=busy;
+  $('blender-bake-morphs').disabled=busy||!Number($('blender-triangles').value);
  }
  function selectPackage(){
   const entry=entries.find(e=>e.id===packages.value);
@@ -46,6 +88,7 @@ export function setupBlenderImport(loadGLB) {
  dialog.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
  packages.onchange=selectPackage;
  files.onchange=sync;
+ $('blender-triangles').onchange=()=>{if(!Number($('blender-triangles').value))$('blender-bake-morphs').checked=false;sync();};
  $('blender-directory-button').onclick=()=>$('blender-directory').click();
  $('blender-file-button').onclick=()=>$('blender-file').click();
  for(const id of ['blender-directory','blender-file'])$(id).onchange=e=>{
@@ -62,17 +105,35 @@ export function setupBlenderImport(loadGLB) {
   });
  };
  $('blender-convert').onclick=()=>run(async()=>{
-  status.textContent='Converting with Blender… Large models may take several minutes.';
-  const response=await checked('/api/blender/convert',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:packages.value,file:files.value})});
-  const data=await response.arrayBuffer();
-  if(data.byteLength<4)throw Error('Invalid conversion response.');
-  const n=new DataView(data).getUint32(0);
-  if(n>data.byteLength-4)throw Error('Invalid conversion report.');
-  const metadata=JSON.parse(new TextDecoder().decode(new Uint8Array(data,4,n)));
-  result.textContent=metadata.warnings.join('\n');
-  status.textContent='Loading converted GLB…';
-  await loadGLB(data.slice(4+n));
-  status.textContent='Imported Blender figure.';
-  if(!metadata.warnings.length)dialog.close();
+  status.textContent='Converting with Blender… Optimizing geometry and textures may take several minutes.';
+  const response=await checked('/api/blender/convert',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+   id:packages.value,file:files.value,targetTriangles:Number($('blender-triangles').value),
+   maxTextureSize:Number($('blender-textures').value),bakeMorphs:$('blender-bake-morphs').checked
+  })});
+  let summary='', last=0;
+  const {data,metadata}=await readConversion(response,(meta,length)=>{
+   summary=[meta.triangles==null?'':fmt(meta.triangles)+' triangles',mib(length)].filter(Boolean).join(' · ');
+   if(meta.beforeTriangles!=null)summary+=' (was '+fmt(meta.beforeTriangles)+' mesh triangles; '+fmt(meta.resizedTextures||0)+' textures resized)';
+   else if(meta.resizedTextures)summary+=' · '+fmt(meta.resizedTextures)+' textures resized';
+   result.textContent=(meta.warnings||[]).join('\n');
+   status.textContent='Converted: '+summary;
+   // Ask before buffering or decoding a particularly expensive GLB.
+   if(length>256*1024**2||meta.triangles>1500000)
+    return window.confirm('Converted model: '+summary+'. This may be slow or exceed browser memory. Continue loading? Choose Cancel to retry with less detail.');
+   return true;
+  },(received,total)=>{
+   const now=Date.now();
+   if(now-last>250||received===total){
+    last=now;
+    status.textContent='Downloading converted GLB… '+mib(received)+' / '+mib(total);
+   }
+  });
+  status.textContent='Decoding converted GLB… '+summary;
+  // Paint the stage change before synchronous work in the GLTF loader.
+  await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
+  await loadGLB(data);
+  status.textContent='Imported Blender figure. '+summary;
+  // Keep the conversion result and any warnings visible until closed.
+
  });
 }

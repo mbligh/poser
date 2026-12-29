@@ -32,6 +32,9 @@ POSER_DIR=$(quote "$checkout")
 POSER_HOST='0.0.0.0'
 POSER_PORT='9789'
 # POSER_EQUIPMENT_DIR defaults to the service user's ~/.poser.
+# Optional limits in MiB (uncomment to override the defaults):
+# export POSER_MAX_GLB_MIB=1024
+# export POSER_MAX_PROJECT_MIB=2048
 EOF_DEFAULTS
 fi
 

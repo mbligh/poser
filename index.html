@@ -165,6 +165,10 @@
 <div class="library-actions"><button id="blender-directory-button">Upload directory</button><button id="blender-file-button">Upload .blend / ZIP</button></div>
 <label>Saved source <select id="blender-packages"></select></label>
 <label>Blender file <select id="blender-models"></select></label>
+<label>Triangle budget <select id="blender-triangles"><option value="0">Original detail</option><option value="1000000">1,000,000 (very high)</option><option value="500000" selected>500,000 (high)</option><option value="250000">250,000 (balanced)</option><option value="100000">100,000 (light)</option><option value="50000">50,000 (very light)</option></select></label>
+<label>Maximum texture size <select id="blender-textures"><option value="0">Original size</option><option value="4096">4096 px</option><option value="2048" selected>2048 px</option><option value="1024">1024 px</option><option value="512">512 px</option></select></label>
+<label class="toggle"><input type="checkbox" id="blender-bake-morphs"> Bake shape keys for simplification</label>
+<p class="muted">Triangle targets apply to the whole figure. Shape-key meshes are kept intact unless baked. Original sources are never modified.</p>
 <p class="muted" id="blender-status" role="status"></p>
 <pre id="blender-warnings" role="status"></pre>
 <div class="library-actions"><button id="blender-close">Close</button><button id="blender-convert" class="primary">Convert and import</button></div>
@@ -197,7 +201,7 @@
 <div class="library-actions"><button id="cancel-project-open" type="button">Cancel</button></div>
 </dialog>
 <script type="module">
-import('./app.js?v=20261229-blender').catch(error=>{
+import('./app.js?v=20261229-blender-optimize').catch(error=>{
   document.getElementById('status').textContent='Studio failed to load: '+error.message+'. Check the browser console; restart the Poser server after updating.';
   console.error('Poser startup failed:',error);
 });

@@ -3,10 +3,16 @@
 import json
 import pathlib
 import sys
+import struct
 
 import bpy
 
-root, blend, output, report = (pathlib.Path(p).resolve() for p in sys.argv[sys.argv.index("--") + 1:])
+args = sys.argv[sys.argv.index("--") + 1:]
+root, blend, output, report = (pathlib.Path(p).resolve() for p in args[:4])
+settings = json.loads(args[4]) if len(args) > 4 else {}
+target = settings.get("targetTriangles", 0)
+texture_limit = settings.get("maxTextureSize", 0)
+bake_morphs = settings.get("bakeMorphs", False)
 warnings = []
 if pathlib.Path(bpy.data.filepath).resolve() != blend:
     raise RuntimeError("Blender could not open the selected source file.")
@@ -73,6 +79,26 @@ for image in list(bpy.data.images):
         warnings.append(f"Could not read texture {image.name}: {error}")
         bpy.data.images.remove(image, do_unlink=True)
 
+# Resize copies in memory, not originals on disk. Limit the longest side,
+# preserve aspect ratio, alpha and colorspace, and update packed bytes.
+resized = 0
+if texture_limit:
+    for image in list(bpy.data.images):
+        if image.source not in {"FILE", "GENERATED"}:
+            continue
+        try:
+            width, height = image.size
+            longest = max(width, height)
+            if longest <= texture_limit:
+                continue
+            ratio = texture_limit / longest
+            image.scale(max(1, round(width * ratio)), max(1, round(height * ratio)))
+            image.update()
+            image.pack()
+            resized += 1
+        except (RuntimeError, OSError, ValueError) as error:
+            warnings.append(f"Could not resize texture {image.name}: {error}")
+
 # Explicitly report common shader features not represented by standard glTF.
 for material in bpy.data.materials:
     if not material.use_nodes or not material.node_tree:
@@ -82,36 +108,127 @@ for material in bpy.data.materials:
            for n in nodes):
         warnings.append(f"{material.name}: procedural or grouped shader nodes may need texture baking for glTF.")
 
-# Blender's global Apply Modifiers switch drops morph targets. For mixed
-# scenes, apply supported modifiers to non-morph meshes individually and
-# retain the original topology on morph-bearing meshes.
+# Optimize only the temporary scene. Evaluate non-armature modifiers with
+# armature deformation disabled so rest geometry and vertex groups survive.
+def triangle_count(mesh):
+    return max(0, len(mesh.loops) - 2 * len(mesh.polygons))
+
+
+def evaluated_mesh(obj, drop_modifiers):
+    armatures = [(m, m.show_viewport) for m in obj.modifiers if m.type == "ARMATURE"]
+    try:
+        for mod, _ in armatures:
+            mod.show_viewport = False
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        depsgraph.update()
+        mesh = bpy.data.meshes.new_from_object(obj.evaluated_get(depsgraph),
+                                               preserve_all_data_layers=True, depsgraph=depsgraph)
+        if mesh is None or not mesh.vertices:
+            if mesh is not None:
+                bpy.data.meshes.remove(mesh)
+            raise RuntimeError("empty evaluated mesh")
+        old = obj.data
+        mesh.name = old.name + " (optimized)"
+        obj.data = mesh
+        for mod in list(obj.modifiers):
+            if mod.type != "ARMATURE" and (drop_modifiers or mod.type == "DECIMATE"):
+                obj.modifiers.remove(mod)
+        # Release replaced geometry if it was not shared with other objects.
+        if old.users == 0 and not old.library:
+            bpy.data.meshes.remove(old)
+    finally:
+        for mod, visible in armatures:
+            mod.show_viewport = visible
+        bpy.context.view_layer.update()
+
+
 objects = list(bpy.context.scene.objects)
-has_morphs = any(o.type == "MESH" and o.data.shape_keys for o in objects)
-if has_morphs:
+before = after = None
+if target:
     if bpy.context.object and bpy.context.object.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
-    for obj in objects:
-        if obj.type != "MESH":
-            continue
-        modifiers = [m for m in obj.modifiers if m.type != "ARMATURE" and m.show_viewport]
-        if not modifiers:
-            continue
-        if obj.data.shape_keys:
-            warnings.append(f"{obj.name}: kept shape keys; non-armature modifiers were not applied.")
-            continue
+    eligible = []
+    protected = 0
+    visible_meshes = [obj for obj in objects if obj.type == "MESH" and obj.visible_get()]
+    for obj in visible_meshes:
         if obj.library or obj.data.library:
-            warnings.append(f"{obj.name}: linked mesh modifiers were not applied in a morph-containing scene.")
+            warnings.append(f"{obj.name}: linked mesh not simplified.")
+            protected += triangle_count(obj.data)
             continue
-        if obj.data.users > 1:
-            obj.data = obj.data.copy()
-        for modifier in modifiers:
-            try:
-                with bpy.context.temp_override(object=obj, active_object=obj):
-                    bpy.ops.object.modifier_apply(modifier=modifier.name)
-            except RuntimeError as error:
-                warnings.append(f"{obj.name}: could not apply {modifier.name}: {error}")
+        if obj.data.shape_keys and not bake_morphs:
+            warnings.append(f"{obj.name}: preserved shape keys; not simplified. Enable Bake shape keys to reduce this mesh.")
+            protected += triangle_count(obj.data)
+            continue
+        try:
+            had_morphs = bool(obj.data.shape_keys)
+            if had_morphs or any(m.type != "ARMATURE" for m in obj.modifiers):
+                evaluated_mesh(obj, True)
+            if had_morphs:
+                warnings.append(f"{obj.name}: baked current shape key values; editable morphs removed.")
+            count = triangle_count(obj.data)
+            eligible.append((obj, count))
+        except (RuntimeError, ValueError) as error:
+            warnings.append(f"{obj.name}: unable to evaluate modifiers: {error}")
+            protected += triangle_count(obj.data)
+    before = protected + sum(count for _, count in eligible)
+    # Spread the remaining budget proportionally, reserving some triangles
+    # for small pieces instead of destroying eyes, teeth, weapons, etc.
+    floor = max(4, min(500, target // max(1, 4 * len(eligible))))
+    reserved = sum(min(count, floor) for _, count in eligible)
+    remaining = max(0, target - protected - reserved)
+    excess = sum(max(0, count - floor) for _, count in eligible)
+    ratio = min(1, remaining / excess) if excess else 1
+    for obj, count in eligible:
+        desired = min(count, int(min(count, floor) + max(0, count - floor) * ratio))
+        if count <= desired:
+            continue
+        decimate = obj.modifiers.new("Poser triangle budget", "DECIMATE")
+        decimate.ratio = max(0.000001, desired / count)
+        decimate.use_collapse_triangulate = True
+        try:
+            evaluated_mesh(obj, True)
+        except (RuntimeError, ValueError) as error:
+            obj.modifiers.remove(decimate)
+            warnings.append(f"{obj.name}: could not decimate: {error}")
+    after = sum(triangle_count(obj.data) for obj in visible_meshes)
+    if after > target * 1.1:
+        warnings.append("Triangle target could not be reached (protected or complex meshes).")
+    # Export the mesh data we just evaluated; a second modifier pass would
+    # drop preserved morphs and could double-apply modifiers.
+    apply_modifiers = False
+else:
+    # Blender's global Apply Modifiers switch drops morph targets. For mixed
+    # scenes, apply supported modifiers to non-morph meshes individually and
+    # retain the original topology on morph-bearing meshes.
+    objects = list(bpy.context.scene.objects)
+    has_morphs = any(o.type == "MESH" and o.data.shape_keys for o in objects)
+    if has_morphs:
+        if bpy.context.object and bpy.context.object.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        for obj in objects:
+            if obj.type != "MESH":
+                continue
+            modifiers = [m for m in obj.modifiers if m.type != "ARMATURE" and m.show_viewport]
+            if not modifiers:
+                continue
+            if obj.data.shape_keys:
+                warnings.append(f"{obj.name}: kept shape keys; non-armature modifiers were not applied.")
+                continue
+            if obj.library or obj.data.library:
+                warnings.append(f"{obj.name}: linked mesh modifiers were not applied in a morph-containing scene.")
+                continue
+            if obj.data.users > 1:
+                obj.data = obj.data.copy()
+            for modifier in modifiers:
+                try:
+                    with bpy.context.temp_override(object=obj, active_object=obj):
+                        bpy.ops.object.modifier_apply(modifier=modifier.name)
+                except RuntimeError as error:
+                    warnings.append(f"{obj.name}: could not apply {modifier.name}: {error}")
 
-options = dict(filepath=str(output), export_format="GLB", export_apply=not has_morphs,
+    apply_modifiers = not has_morphs
+
+options = dict(filepath=str(output), export_format="GLB", export_apply=apply_modifiers,
                export_skins=True, export_morph=True, export_morph_normal=True,
                export_animations=False, export_materials="EXPORT", use_visible=True)
 # The same exporter exists in Blender 3.6+; only request optional flags
@@ -125,4 +242,20 @@ if "export_all_influences" in properties:
     options["export_all_influences"] = False  # Three.js skinning uses four weights.
 if bpy.ops.export_scene.gltf(**options) != {"FINISHED"}:
     raise RuntimeError("glTF export did not finish.")
-report.write_text(json.dumps(warnings), encoding="utf-8")
+# Read the exported glTF JSON (not the binary geometry/textures) for an
+# actual triangle count, including distinct mesh primitives and morphs.
+with output.open("rb") as f:
+    f.seek(12)
+    json_length, chunk_type = struct.unpack("<I4s", f.read(8))
+    if chunk_type != b"JSON":
+        raise RuntimeError("GLB has no JSON chunk.")
+    doc = json.loads(f.read(json_length))
+triangles = 0
+for mesh in doc.get("meshes", []):
+    for primitive in mesh.get("primitives", []):
+        if primitive.get("mode", 4) == 4:
+            accessor = primitive.get("indices", primitive["attributes"]["POSITION"])
+            triangles += doc["accessors"][accessor]["count"] // 3
+report.write_text(json.dumps({"warnings": warnings, "triangles": triangles,
+                              "beforeTriangles": before, "afterTriangles": after,
+                              "resizedTextures": resized}), encoding="utf-8")

@@ -3,6 +3,7 @@
 import http.server
 import io
 import json
+import os
 import pathlib
 import runpy
 import shutil
@@ -73,6 +74,19 @@ class ImportTests(unittest.TestCase):
                 self.upload(files)
         self.assertEqual(list(bi.packages_root(self.storage).iterdir()), [])
 
+    def test_limits_and_options(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, {"POSER_TEST_LIMIT": "1536"}):
+            self.assertEqual(bi.limit_mib("POSER_TEST_LIMIT", 1024), 1536 * 1024**2)
+        with patch.dict(os.environ, {"POSER_TEST_LIMIT": "0"}):
+            with self.assertRaises(ValueError):
+                bi.limit_mib("POSER_TEST_LIMIT", 1024)
+        self.assertEqual(bi.conversion_options({}), {"targetTriangles": 0, "maxTextureSize": 0, "bakeMorphs": False})
+        for options in [{"targetTriangles": -1}, {"targetTriangles": True}, {"targetTriangles": 10.5},
+                        {"maxTextureSize": 2000}, {"bakeMorphs": True}, {"bakeMorphs": "true"}]:
+            with self.assertRaises(ValueError):
+                bi.conversion_options(options)
+
     @unittest.skipUnless(shutil.which("blender"), "Blender not installed")
     def test_http_conversion(self):
         fixture = self.storage / "fixture"
@@ -89,6 +103,9 @@ rig.name = 'TestRig'
 bpy.ops.mesh.primitive_cube_add()
 mesh = bpy.context.object
 mesh.name = 'MorphBody'
+bpy.ops.object.mode_set(mode='EDIT')
+bpy.ops.mesh.subdivide(number_cuts=10)
+bpy.ops.object.mode_set(mode='OBJECT')
 mesh.parent = rig
 group = mesh.vertex_groups.new(name=rig.data.bones[0].name)
 group.add(list(range(len(mesh.data.vertices))), 1, 'REPLACE')
@@ -97,11 +114,12 @@ mod.object = rig
 mesh.shape_key_add(name='Basis')
 key = mesh.shape_key_add(name='Smile')
 key.data[0].co.x += .25
+key.value = .5
 material = bpy.data.materials.new('Textured')
 material.use_nodes = True
 mesh.data.materials.append(material)
-image = bpy.data.images.new('External texture', width=8, height=8)
-image.pixels[:] = [0.3, 0.6, 0.9, 1.0] * 64
+image = bpy.data.images.new('External texture', width=1024, height=256)
+image.pixels[:] = [0.3, 0.6, 0.9, 1.0] * (1024 * 256)
 image.filepath_raw = str(root / 'skin.png')
 image.file_format = 'PNG'
 image.save()
@@ -152,8 +170,41 @@ bpy.ops.wm.save_as_mainfile(filepath=str(root/'figure.blend'))
                                     for m in meshes.values() for p in m["primitives"]))
                 _, source = bi.conversion_source(self.storage, info["id"], info["files"][0])
                 self.assertEqual(source.read_bytes(), original)
-                # Reconvert preserved sources, without uploading anything.
-                self.assertTrue(request("/convert", json.dumps({"id":info["id"], "file":info["files"][0]}).encode()))
+                self.assertEqual(metadata["glbBytes"], len(glb))
+                full_triangles = metadata["triangles"]
+                def reconvert(**options):
+                    body = request("/convert", json.dumps({"id":info["id"], "file":info["files"][0], **options}).encode())
+                    n = struct.unpack_from(">I", body)[0]
+                    meta = json.loads(body[4:4+n])
+                    result = body[4+n:]
+                    length = struct.unpack_from("<I", result, 12)[0]
+                    return meta, json.loads(result[20:20+length]), result[20+length+8:]
+                # A protected morph mesh is not decimated even when it alone
+                # exceeds the budget. Other meshes can still be simplified.
+                preserved, doc, _ = reconvert(targetTriangles=100, maxTextureSize=512)
+                self.assertTrue(any("preserved shape keys" in w for w in preserved["warnings"]), preserved)
+                self.assertTrue(any(p.get("targets") and "JOINTS_0" in p["attributes"]
+                                    for m in doc["meshes"] for p in m["primitives"]))
+                self.assertLess(preserved["triangles"], full_triangles)
+                # Explicit baking allows the dense skinned mesh to be
+                # decimated while keeping the armature and its weights.
+                reduced, doc, binary = reconvert(targetTriangles=100, maxTextureSize=512, bakeMorphs=True)
+                self.assertLessEqual(reduced["triangles"], 110, reduced)
+                self.assertGreater(reduced["triangles"], 0)
+                self.assertEqual(reduced["resizedTextures"], 1, reduced)
+                self.assertTrue(doc["skins"])
+                skinned = [p for m in doc["meshes"] for p in m["primitives"] if "JOINTS_0" in p["attributes"]]
+                self.assertTrue(skinned)
+                self.assertTrue(all("WEIGHTS_0" in p["attributes"] and "TEXCOORD_0" in p["attributes"]
+                                    and not p.get("targets") for p in skinned))
+                self.assertTrue(any("baked current shape key" in w for w in reduced["warnings"]))
+                view = doc["bufferViews"][doc["images"][0]["bufferView"]]
+                png = binary[view.get("byteOffset", 0):][:24]
+                self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n", png)
+                self.assertEqual(struct.unpack_from(">II", png, 16), (512, 128))
+                self.assertLess(reduced["glbBytes"], metadata["glbBytes"])
+                self.assertEqual(source.read_bytes(), original)
+                self.assertEqual((source.parent/"textures/skin.png").read_bytes(), (fixture/"skin.png").read_bytes())
             finally:
                 server.shutdown()
                 thread.join()

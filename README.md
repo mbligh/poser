@@ -53,7 +53,7 @@ Run `./tests/blender-import` for source-package validation and a real headless c
 
 ## Inspect imported model structure
 
-After importing a rigged GLB (including converted Blender sources), expand **Model Inspector** in the Character panel. Inspect the loaded scene without changing the source or pose:
+After importing a rigged GLB (including converted Blender sources), the **Pose bones** selector under Body parts defaults to **Influencing geometry** (or **Mapped anatomy** for recognized Biped rigs). It shows bones with direct positive skin weights, weighted descendants, or rigidly parented geometry and hides unrelated control handles. Choose **All bones** to show the complete rig. Selecting a hidden bone explicitly from the inspector reveals the applicable mode. Filtering changes only the pose list and viewport handles, not any skeleton, saved rotations, attachments or export. Expand **Model Inspector** in the Character panel. Inspect the loaded scene without changing the source or pose:
 
 - **Meshes**, **Scene hierarchy**, and **Bones** views expose separate meshes, object groups, materials and skeleton nodes. Search by object/bone name. Select an object for a viewport bounding-box highlight; select a bone to select its existing pose control.
 - The summary distinguishes weighted meshes from skeleton-only or unskinned geometry. The current pose bone and selected bone report direct positive vertex weights, meshes influenced through descendants, and rigidly parented objects. A bone with none of these has no detected geometry influence. Counts are the runtime Three.js bindings after GLB loading, not Blender's original control-rig constraints.

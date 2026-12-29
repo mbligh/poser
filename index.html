@@ -63,7 +63,12 @@
 <div class="library-actions" id="pose-file-actions"><button id="import-pose">Import pose</button><button id="save-pose">Save pose</button></div>
 <input type="file" id="pose-file" accept=".bvh,.json" hidden>
 </details>
-<h2>Body parts</h2><div id="joints"></div>
+<h2>Body parts</h2>
+<div id="imported-bone-controls" hidden>
+<label>Pose bones <select id="pose-bone-filter"><option value="influencing">Influencing geometry</option><option value="all">All bones</option></select></label>
+<p class="muted" id="pose-bone-count"></p>
+</div>
+<div id="joints"></div>
 </aside>
 <section id="viewport">
 <div class="viewtop"><span id="figure-name">MakeHuman · anatomical</span><button id="frame">Frame model</button><button id="preview-detail" aria-pressed="false">Preview detail</button><label class="toggle"><input type="checkbox" id="markers" checked> Bone handles</label></div>

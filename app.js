@@ -61,12 +61,13 @@ let drag=null,detailPreview=null,previewRevision=0,previewPending=false;
 let shoulderAssist=null,shoulderSurface=null,rigAdapter=null;
 let glbAppearance={clay:false,relief:.15},glbMaterials=new Map(),glbHeightCache=new WeakMap();
 let model,kind='makehuman',joints=[],selected=null,accessories=[],activeAccessory=null,glbData=null,busy=false,loading=false;
+let importedInfluencingBones=new Set();
 const rad=T.MathUtils.degToRad, v=new T.Vector3();
 const msg=x=>$('status').textContent=x;
 const modelInspector=createModelInspector({
  panel:$('model-inspector'),scene,materialFor:o=>glbMaterials.get(o)?.original||o.material,
  onViewChange:()=>clearDetailPreview(),
- onSelectBone:bone=>{const j=joints.find(j=>j.object===bone);if(j)select(j);},
+ onSelectBone:bone=>{const j=joints.find(j=>j.object===bone);if(j){if(!jointInView(j)){$('pose-bone-filter').value=importedInfluencingBones.has(j.object)?'influencing':'all';}select(j);}},
  onDownload:downloadInspectedMeshes
 });
 function disposable(o){o.traverse(n=>{if(n.isMesh)n.geometry.dispose()});}
@@ -164,16 +165,32 @@ function select(j){
  if(model)model.traverseVisible(o=>{if(o.isMesh&&!o.isSkinnedMesh&&!o.userData.catalog&&!o.userData.equipmentColor&&!glbMaterials.has(o))o.material=jointAncestor(o)===j?selectedClay:clay;});
  updateHandles();
 }
+function jointInView(j){
+ if(kind!=='glb')return true;
+ const mode=$('pose-bone-filter').value;
+ return mode==='all'||mode==='anatomical'&&!!j.adapterFrame||
+  mode==='influencing'&&importedInfluencingBones.has(j.object);
+}
+function viewJoints(){return joints.filter(jointInView);}
+function updateBoneFilter(){
+ finishDrag();
+ const visible=viewJoints();
+ if((selected&&!visible.includes(selected))||(!selected&&visible.length))
+  select(visible.find(j=>j.label==='Hips')||visible[0]||null);
+ else{renderJoints();updateHandles();}
+}
+$('pose-bone-filter').onchange=updateBoneFilter;
 function renderJoints(){
- const list=$('joints'),wasOpen=list.querySelector('details')?.open;
+ const list=$('joints'),wasOpen=list.querySelector('details')?.open,visible=viewJoints();
+ if(kind==='glb')$('pose-bone-count').textContent=visible.length+' of '+joints.length+' bones shown'+(visible.length?'':' · choose All bones to inspect controls');
  function button(j){
   const b=document.createElement('button');b.textContent=partName(j);b.title=j.label;b.setAttribute('aria-label',j.label===partName(j)?j.label:partName(j)+' ('+j.label+')');
   if(partName(j)!==j.label){const detail=document.createElement('small');detail.textContent=j.label.split(' ').slice(1).join(' ');b.append(detail);}
   b.classList.toggle('active',j===selected);b.onclick=()=>select(j);return b;
  }
- if(!rigAdapter){list.replaceChildren(...joints.map(button));return;}
- list.replaceChildren(...joints.filter(j=>j.adapterFrame).map(button));
- const extras=joints.filter(j=>!j.adapterFrame);
+ if(!rigAdapter){list.replaceChildren(...visible.map(button));return;}
+ list.replaceChildren(...visible.filter(j=>j.adapterFrame).map(button));
+ const extras=visible.filter(j=>!j.adapterFrame);
  if(extras.length){
   const details=document.createElement('details'),summary=document.createElement('summary'),group=document.createElement('div');
   summary.textContent='Additional bones';group.className='extra-joints';group.append(...extras.map(button));
@@ -215,7 +232,12 @@ function setupSegment(j){
 }
 function updateHandles(){
  handles.visible=$('markers').checked&&!detailPreview&&!extraction;
- for(const p of handles.children){p.position.copy(segmentPoint(p.userData.joint));p.material=p.userData.joint===selected?activeMat:handleMat;p.visible=p.userData.joint===selected||(!p.userData.joint.id.endsWith('fingers')&&(kind!=='makehuman'&&!rigAdapter||!p.userData.joint.id.startsWith('finger'))&&(!rigAdapter||p.userData.joint.adapterFrame));}
+ for(const p of handles.children){
+  const j=p.userData.joint,mode=$('pose-bone-filter').value;
+  p.visible=jointInView(j)&&(j===selected||(kind==='glb'&&mode!=='anatomical')||
+   (!j.id.endsWith('fingers')&&(kind!=='makehuman'&&!rigAdapter||!j.id.startsWith('finger'))&&(!rigAdapter||j.adapterFrame)));
+  if(p.visible){p.position.copy(segmentPoint(j));p.material=j===selected?activeMat:handleMat;}
+ }
 }
 function slider(container,label,value,min,max,step,fn){
  const row=document.createElement('div');row.className='joint-row';const l=document.createElement('span'),out=document.createElement('output');l.textContent=label;out.textContent=Number(value).toFixed(step<1?2:0);row.append(l,out);
@@ -260,6 +282,12 @@ function refreshSliders(){
 function resetJoint(j){j.values=[...j.initial];if(j.mannequin){restore(j.initialRotation);syncJoint(j);}else apply(j);}
 function setupJoints(adapter){
  rigAdapter=adapter;
+ importedInfluencingBones=kind==='glb'?modelInspector.influencingBones():new Set();
+ $('imported-bone-controls').hidden=kind!=='glb';
+ const filter=$('pose-bone-filter');
+ filter.replaceChildren(...(rigAdapter?[new Option('Mapped anatomy','anatomical')]:[]),
+  new Option('Influencing geometry','influencing'),new Option('All bones','all'));
+ filter.value=rigAdapter?'anatomical':'influencing';
  if(kind==='male'||kind==='female'||kind==='child'){
   joints=mannequinJoints.map(([id,label,axes])=>{let object=model[id];axes=axes.split(' ');const values=axes.map(a=>Number(object[a])||0);return {id,label,object,target:id.endsWith('fingers')?model[id[0]+'_wrist']:object,axes,values,initial:[...values],mannequin:true};});
  }else{
@@ -281,7 +309,9 @@ function setupJoints(adapter){
  $('shoulder-assist').checked=true;
  root.updateMatrixWorld(true);
  handles.clear();for(const j of joints){setupSegment(j);const p=new T.Mesh(handleGeo,handleMat);p.renderOrder=100;p.userData.joint=j;handles.add(p);}
- select(joints.find(j=>j.label==='Hips')||joints[0]||null);
+ const visible=viewJoints();
+ select(visible.find(j=>j.label==='Hips')||visible[0]||null);
+ if(!visible.length)chooseSlot('Head');
 }
 function b64(buffer){const bytes=new Uint8Array(buffer);let s='';for(let i=0;i<bytes.length;i+=32768)s+=String.fromCharCode(...bytes.subarray(i,i+32768));return btoa(s);}
 function unb64(str){return Uint8Array.from(atob(str),c=>c.charCodeAt(0)).buffer;}
@@ -595,7 +625,7 @@ async function changeModel(type,data=null,adapterMode='auto'){
   bodyRig=rig;modelInspector.setModel(kind==='glb'?model:null);setupJoints(adapter);$('reference-extraction').hidden=!adapter;renderShape();renderTopology();await renderAppearance();align();frame();
   $('figure-name').textContent=names[kind];document.querySelectorAll('[data-model]').forEach(b=>b.classList.toggle('active',b.dataset.model===kind));
   renderPoseLibrary();
-  renderAccessories();msg(joints.length+' pose controls'+(rigAdapter?' · Biped anatomical mapping':'')+(kind==='glb'&&![...glbMaterials.keys()].some(o=>o.isSkinnedMesh)?' · No skinned meshes; open Model Inspector':''));
+  renderAccessories();msg((kind==='glb'?viewJoints().length+' of '+joints.length:joints.length)+' pose controls'+(rigAdapter?' · Biped anatomical mapping':'')+(kind==='glb'&&![...glbMaterials.keys()].some(o=>o.isSkinnedMesh)?' · No skinned meshes; open Model Inspector':''));
  }catch(e){console.error(e);msg(e.message);throw e;}finally{loading=false;controls.forEach(b=>b.disabled=false);}
 }
 // Auxiliary HM08 bones (twists, toes, etc.) are normally neutral in the
@@ -738,8 +768,10 @@ function skinGrab(hit){
  if(!Number.isFinite(bary.x))return null;
  const coeff=bary.toArray(),weights=new Map(),si=mesh.geometry.attributes.skinIndex,sw=mesh.geometry.attributes.skinWeight;
  if(si&&sw)idx.forEach((i,k)=>{for(let a=0;a<4;a++){
+  const weight=sw.getComponent(i,a)*coeff[k];
+  if(!Number.isFinite(weight)||weight<=0)continue;
   const bone=mesh.skeleton.bones[si.getComponent(i,a)],j=jointAncestor(bone);
-  if(j)weights.set(j,(weights.get(j)||0)+sw.getComponent(i,a)*coeff[k]);
+  if(j)weights.set(j,(weights.get(j)||0)+weight);
  }});
  // The triangle follows its three animated vertices, even across a joint.
  const point=()=>idx.reduce((p,i,k)=>p.addScaledVector(vertex(i),coeff[k]),new T.Vector3());
@@ -931,6 +963,7 @@ canvas.addEventListener('pointerdown',e=>{
  if(loading||!model||extraction||detailPreview||previewPending||drag||![0,1,2].includes(e.button)||e.altKey)return;
  const grab=pickGrab(e);if(!grab)return;
  e.preventDefault();e.stopImmediatePropagation();orbit.enabled=false;
+ if(kind==='glb'&&!jointInView(grab.joint))$('pose-bone-filter').value=importedInfluencingBones.has(grab.joint.object)?'influencing':'all';
  select(grab.joint);
  const p=pointerPixel(e),choice=$('drag-axis').value,axis=choice==='auto'&&e.button!==0?(e.button===2?'x':'y'):choice;
  drag={...grab,pointer:e.pointerId,start:p.clone(),last:p.clone(),target:projectPoint(grab.point()),offset:projectPoint(grab.point()).sub(p),moved:false};

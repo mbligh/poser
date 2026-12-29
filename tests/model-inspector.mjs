@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import * as T from 'three';
-import {inspectModel,skinWeights,descendantMeshes,connectedIslands,createInspectorVisibility,textureDescription,createModelInspector} from '../model-inspector.js';
+import {inspectModel,influencingBones,skinWeights,descendantMeshes,connectedIslands,createInspectorVisibility,textureDescription,createModelInspector} from '../model-inspector.js';
 import {snapshotGLB,disposeGLBSnapshot} from '../glb-export.js';
 
 const scene=new T.Scene(),root=new T.Group();root.name='Character';scene.add(root);
@@ -38,6 +38,7 @@ assert.ok(info.influence.get(parent).rigid.has(info.byObject.get(weapon)));
 assert.equal(info.influence.get(unused).direct.size,0);
 assert.equal(info.influence.get(unused).descendant.size,0);
 assert.equal(info.influence.get(unused).rigid.size,0);
+assert.deepEqual(influencingBones(info),new Set([parent,child]));
 assert.deepEqual(descendantMeshes(info.byObject.get(jacketGroup),info).map(r=>r.name),['Jacket fabric','Buttons']);
 // Confirm one sample really deforms when its weighted joint rotates.
 const before=mesh.getVertexPosition(1,new T.Vector3());

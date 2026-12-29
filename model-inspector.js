@@ -67,6 +67,15 @@ export function inspectModel(root){
  return {root,nodes,meshes,bones,byObject,influence,skeletons};
 }
 
+// A bone with no direct weights can still move weighted descendants or
+// rigidly parented meshes. Keep those ancestor controls as well.
+export function influencingBones(info){
+ return new Set(info.bones.map(r=>r.object).filter(bone=>{
+  const b=info.influence.get(bone);
+  return b&&(b.direct.size||b.descendant.size||b.rigid.size);
+ }));
+}
+
 export function descendantMeshes(record,info){
  const matches=[];
  record.object.traverse(o=>{const r=info.byObject.get(o);if(r?.vertices!=null)matches.push(r);});
@@ -308,6 +317,7 @@ export function createModelInspector({panel,scene,materialFor,onViewChange,onSel
    visibility?.showAll();helper.visible=false;model=next;info=null;visibility=null;selected=null;poseBone=null;rows=new Map();
    panel.hidden=!model;panel.open=false;search.value='';mode.value='meshes';tree.replaceChildren();detail.replaceChildren();summary.textContent=pose.textContent='';
   },
+  influencingBones(){ensure();return info?influencingBones(info):new Set();},
   setPoseBone(bone){poseBone=bone;if(panel.open&&model){ensure();updatePose();}},
   updateHighlight,
   resetView(){visibility?.showAll();selected=null;helper.visible=false;if(info){updateRows();updateSummary();updateDetail();}},

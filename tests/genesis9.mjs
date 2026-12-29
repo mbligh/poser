@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {gunzipSync} from 'node:zlib';
 import {GLTFLoader} from '../vendor/three/examples/jsm/loaders/GLTFLoader.js';
-import {bindPoseBVH,parseBVH,poseRootRotation,poseRootRecord} from '../poses.js';
+import {bindPoseBVH,parseBVH,poseRootRotation,poseRootRecord,referenceHandPose,retargetHandDelta} from '../poses.js';
 import * as T from 'three';
 import {detectRigAdapter,adaptedRotation,applyRigTwists} from '../rig-adapter.js';
 function fixture(){
@@ -57,8 +57,10 @@ let body;mh.traverse(o=>{if(o.isSkinnedMesh)body=o;});
 const inverse=body.matrixWorld.clone().invert(),frames=new Map(body.skeleton.bones.map(b=>[b.userData.name||b.name,inverse.clone().multiply(b.matrixWorld)]));
 const poses=JSON.parse(gunzipSync(fs.readFileSync(new URL('../vendor/bundled/poses/stock.json.gz',import.meta.url))));
 const root=new T.Group();root.add(model);root.updateMatrixWorld(true);
-const {apply:applyEditor,applyImportedPose,extraPose,applyExtraPose,resetPose,wholeControl,setWholeRotation}=new Function('T','joints','rigAdapter','adaptedRotation','applyRigTwists','root','model','canonicalPoseFrames','poseRootRotation','poseRootRecord',`
- const rad=T.MathUtils.degToRad,angleLimit=(j,i,v)=>v;
+const {apply:applyEditor,applyImportedPose,extraPose,applyExtraPose,resetPose,wholeControl,setWholeRotation}=new Function('T','joints','rigAdapter','adaptedRotation','applyRigTwists','root','model','canonicalPoseFrames','poseRootRotation','poseRootRecord','referenceHandPose','retargetHandDelta',`
+ const rad=T.MathUtils.degToRad,angleLimit=(j,i,v)=>j.id.startsWith('wrist.')?T.MathUtils.clamp(v,-90,90):
+  j.id.startsWith('lowerarm01.')&&i===1?T.MathUtils.clamp(v,-90,90):
+  j.id.startsWith('lowerarm01.')&&i===2?T.MathUtils.clamp(v,-110,45):v;
  let bodyRig=null,shoulderAssist=null,loading=false,extraction=null;
  const canUseStockPoses=()=>true,gripSides=()=>new Set(),keepGrip=()=>false,finishDrag=()=>{},
   align=()=>root.updateMatrixWorld(true),renderSliders=()=>{},msg=()=>{},
@@ -69,7 +71,7 @@ const {apply:applyEditor,applyImportedPose,extraPose,applyExtraPose,resetPose,wh
  ${slice('function poseAngles(j,q){',"$('apply-stock-pose').onclick")}
  ${slice('function resetPose(){','// Screen-space inverse kinematics')}
  return {apply,applyImportedPose,extraPose,applyExtraPose,resetPose,wholeControl,setWholeRotation};
-`)(T,joints,adapter,adaptedRotation,applyRigTwists,root,model,frames,poseRootRotation,poseRootRecord);
+`)(T,joints,adapter,adaptedRotation,applyRigTwists,root,model,frames,poseRootRotation,poseRootRecord,referenceHandPose,retargetHandDelta);
 function apply(j,angles){j.values=angles;applyEditor(j);model.updateMatrixWorld(true);}
 const neutral=point('wrist.L');
 apply(joint('lowerarm01.L'),[0,0,-60]);
@@ -128,6 +130,36 @@ for(const id of ['fly01','fly02','gym01']){
  applyImportedPose({pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),extras:saved},'saved pose');
  assert.ok(root.quaternion.angleTo(expected)<1e-6);
 }
+// Gym01 uses substantial upperarm02 twist and different wrist axes. Compare
+// the destination palm against independent forward kinematics on the actual
+// HM08 skeleton, transporting its forearm direction to the destination arm.
+const gym=bindPoseBVH(poses.find(p=>p.id==='gym01').bvh,frames).pose;
+const referenceBones=new Map(body.skeleton.bones.map(b=>[b.userData.name||b.name,b]));
+const rot=b=>b.getWorldQuaternion(new T.Quaternion());
+const restPosition=id=>new T.Vector3().setFromMatrixPosition(frames.get(id));
+const restRotation=id=>new T.Quaternion().setFromRotationMatrix(new T.Matrix4().extractRotation(frames.get(id)));
+for(const [id,b] of referenceBones)if(id!=='root'&&gym[id])b.quaternion.multiply(new T.Quaternion(...gym[id]));
+mh.updateMatrixWorld(true);
+applyImportedPose(gym,'Gym01',true,'gym01');
+for(const side of ['L','R']){
+ const id=p=>p+'.'+side,refWrist=referenceBones.get(id('wrist')),refElbow=referenceBones.get(id('lowerarm01'));
+ const forward=restPosition(id('finger3-1')).sub(restPosition(id('wrist'))).normalize();
+ const normal=forward.clone().cross(restPosition(id('finger2-1')).sub(restPosition(id('finger5-1')))).multiplyScalar(side==='L'?-1:1).normalize();
+ const referenceBasis=new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(normal,forward,normal.clone().cross(forward)));
+ const direction=refWrist.getWorldPosition(new T.Vector3()).sub(refElbow.getWorldPosition(new T.Vector3())).normalize().applyQuaternion(root.quaternion);
+ const targetDirection=point(id('wrist')).sub(point(id('lowerarm01'))).normalize();
+ const desired=new T.Quaternion().setFromUnitVectors(direction,targetDirection).multiply(root.quaternion)
+  .multiply(rot(refWrist)).multiply(restRotation(id('wrist')).invert()).multiply(referenceBasis);
+ const hand=joint(id('wrist')),actual=rot(hand.object).multiply(hand.adapterFrame);
+ assert.ok(actual.angleTo(desired)<.035,'Gym01 palm orientation '+side);
+ assert.ok(hand.values.every(x=>Math.abs(x)<=90));
+}
+const exactGym=joints.map(j=>j.values.slice());
+const savedGym={pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),extras:extraPose(),figureRotation:wholeControl.values.slice()};
+applyImportedPose(savedGym,'saved Gym01');
+assert.deepEqual(joints.map(j=>j.values),exactGym,'saved joint angles must not retarget twice');
+applyImportedPose(bindPoseBVH(poses.find(p=>p.id==='tpose').bvh,frames).pose,'T-pose',true,'tpose');
+for(const side of ['L','R'])assert.equal(joint('lowerarm01.'+side).values[2],0,'T-pose elbow remains straight');
 applyImportedPose(bindPoseBVH(poses.find(p=>p.id==='standing01').bvh,frames).pose,'standing',true);
 assert.deepEqual(extraPose(),{});
 applyImportedPose(bindPoseBVH(poses.find(p=>p.id==='fly02').bvh,frames).pose,'fly',true);
@@ -149,4 +181,4 @@ resetPose();
 assert.deepEqual(wholeControl.values,[0,0,0]);
 assert.match(app,/poseExtras:canUseStockPoses\(\)\?extraPose\(\):undefined/);
 assert.ok(joints.every((j,i)=>j.object.quaternion.angleTo(raw[i])<1e-6));
-console.log('Genesis 9 profile: recognition, unrelated rig exclusion, arbitrary bind axes, elbow/knee/finger direction, independent twist, reset, ambiguous/partial fallback, project adapter ID, whole-figure Fly/Gym rotation, weighted geometry/attachment following, pose extras round-trip and neutral reset passed.');
+console.log('Genesis 9 profile: recognition, unrelated rig exclusion, arbitrary bind axes, elbow/knee/finger direction, independent twist, reset, ambiguous/partial fallback, project adapter ID, whole-figure Fly/Gym rotation, Gym01 palm orientation and saved-pose stability, weighted geometry/attachment following, pose extras round-trip and neutral reset passed.');

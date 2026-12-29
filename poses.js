@@ -84,3 +84,49 @@ export function poseRootRecord(rotation,frames){
  if(!rest||rotation.angleTo(new T.Quaternion())<1e-7)return {};
  return {root:rest.clone().invert().multiply(rotation).multiply(rest).normalize().toArray()};
 }
+
+// The stock MakeHuman wrist axes are not the anatomical palm axes used by
+// Genesis. Reconstruct the complete reference arm (including unexposed
+// shoulder and twist bones), without its separate whole-figure root delta.
+// Return the palm frame and elbow-to-wrist direction in figure space.
+export function referenceHandPose(frames,record,side){
+ const chain=['spine05','spine04','spine03','spine02','spine01',
+  ...['clavicle','shoulder01','upperarm01','upperarm02','lowerarm01','lowerarm02','wrist'].map(p=>p+'.'+side)];
+ const id=p=>p+'.'+side;
+ if(!frames||[...chain,id('finger3-1'),id('finger2-1'),id('finger5-1')].some(p=>!frames.has(p)))return null;
+ const pos=p=>new T.Vector3().setFromMatrixPosition(frames.get(p));
+ const rot=p=>new T.Quaternion().setFromRotationMatrix(new T.Matrix4().extractRotation(frames.get(p)));
+ const hand=pos(id('finger3-1')).sub(pos(id('wrist'))).normalize();
+ const palm=hand.clone().cross(pos(id('finger2-1')).sub(pos(id('finger5-1')))).multiplyScalar(side==='L'?-1:1).normalize();
+ if(hand.lengthSq()<.5||palm.lengthSq()<.5)return null;
+ const anatomical=new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(palm,hand,palm.clone().cross(hand)));
+ let world=new T.Matrix4(),parent=null,elbow,wrist;
+ for(const p of chain){
+  const local=frames.get(p).clone();
+  if(parent)local.premultiply(frames.get(parent).clone().invert());
+  const q=record[p];
+  if(Array.isArray(q)&&q.length===4)local.multiply(new T.Matrix4().makeRotationFromQuaternion(new T.Quaternion(...q).normalize()));
+  world.multiply(local);parent=p;
+  if(p===id('lowerarm01'))elbow=new T.Vector3().setFromMatrixPosition(world);
+  if(p===id('wrist'))wrist=new T.Vector3().setFromMatrixPosition(world);
+ }
+ const forearm=wrist.sub(elbow).normalize();
+ if(forearm.lengthSq()<.5)return null;
+ const orientation=new T.Quaternion().setFromRotationMatrix(new T.Matrix4().extractRotation(world))
+  .multiply(rot(id('wrist')).invert()).multiply(anatomical).normalize();
+ return {orientation,forearm};
+}
+
+// Transport the source's posed palm onto the target's posed forearm,
+// retaining its flexion and roll relative to that arm even if proportions
+// or shoulder/elbow angles differ. Solve in the existing wrist control
+// space; no bind matrices or native joint rotations are rewritten.
+export function retargetHandDelta(reference,elbow,wrist,root){
+ const rootRotation=root.getWorldQuaternion(new T.Quaternion());
+ const direction=wrist.object.getWorldPosition(new T.Vector3()).sub(elbow.object.getWorldPosition(new T.Vector3())).normalize();
+ if(direction.lengthSq()<.5)return null;
+ const transport=new T.Quaternion().setFromUnitVectors(reference.forearm.clone().applyQuaternion(rootRotation),direction);
+ const goal=transport.multiply(rootRotation).multiply(reference.orientation);
+ const basis=wrist.object.parent.getWorldQuaternion(new T.Quaternion()).multiply(wrist.rest).multiply(wrist.adapterFrame);
+ return basis.invert().multiply(goal).normalize();
+}

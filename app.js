@@ -1,7 +1,7 @@
 import { setupBlenderImport } from './blender-import.js';
 import { createModelInspector } from './model-inspector.js';
 import { createImportedMaterialEditor } from './material-editor.js';
-import { readGzipJSON, bindPoseBVH, poseRootRotation, poseRootRecord } from './poses.js';
+import { readGzipJSON, bindPoseBVH, poseRootRotation, poseRootRecord, referenceHandPose, retargetHandDelta } from './poses.js';
 import {topologies,loadTopology,createTopology} from './topology.js';
 import { clippedTrousers, fitTrousers, referenceAlignment, referenceClearance, cutSegments, fitReferenceTrousers, referenceJoints, sanitizeReferencePose, sanitizeReferenceOffsets, referenceOffsetLimit, sanitizeLegProfile } from './garment-extract.js';
 import { applyGarmentMask, restoreGarmentMask } from './garment-mask.js';
@@ -759,6 +759,51 @@ function applyImportedPose(record,name,quaternions=false,stockId){
  if(shoulderAssist)$('shoulder-assist').checked=quaternions?false:record.shoulderAssist!==false;
  for(const [j,v] of planned)j.values=v;
  for(const j of planned.keys())apply(j);
+ // Shared BVH rotations describe the MakeHuman skeleton, including twist
+ // bones missing from the mapped Genesis controls. Retarget the palm frame
+ // after the target arm is posed, rather than copying wrist Euler angles.
+ if(quaternions&&!bodyRig&&rigAdapter?.id==='genesis9-v1'){
+  const reference={...record};
+  for(const [j,v] of planned)reference[j.id]=new T.Quaternion().setFromEuler(new T.Euler(...v.map(rad),'XYZ')).toArray();
+  for(const side of ['L','R']){
+   const joint=id=>joints.find(j=>j.id===id+'.'+side&&j.adapterFrame);
+   const wrist=joint('wrist'),elbow=joint('lowerarm01');
+   if(!wrist||!elbow||!['finger2-1','finger3-1','finger5-1'].every(joint))continue;
+   const hand=referenceHandPose(canonicalPoseFrames,reference,side);
+   if(!hand)continue;
+   const toQ=v=>new T.Quaternion().setFromEuler(new T.Euler(...v.map(rad),'XYZ'));
+   const bounded=(j,v)=>v.map((x,i)=>angleLimit(j,i,x));
+   // If the desired palm exceeds the wrist limits, share axial roll with
+   // the forearm. Postmultiply around its longitudinal axis so the elbow
+   // bend and wrist position stay fixed. Respect all existing joint limits.
+   const original=elbow.values.slice(),base=toQ(original);
+   const before=wrist.object.getWorldPosition(new T.Vector3());
+   const length=before.distanceTo(elbow.object.getWorldPosition(new T.Vector3()));
+   let best=null;
+   function trial(turn){
+    const q=base.clone().multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0,1,0),rad(turn)));
+    const e=turn?bounded(elbow,poseAngles(elbow,q)):original;
+    if(turn&&toQ(e).angleTo(q)>1e-5)return; // would change elbow bend
+    elbow.values=e;apply(elbow);
+    // An imported rig may have intermediate offsets or manually posed
+    // auxiliary bones: do not let the axial correction move its wrist.
+    if(turn&&wrist.object.getWorldPosition(new T.Vector3()).distanceTo(before)>Math.max(1e-7,length*1e-4))return;
+    const delta=retargetHandDelta(hand,elbow,wrist,root);
+    if(!delta)return;
+    const w=bounded(wrist,poseAngles(wrist,delta)),error=toQ(w).angleTo(delta);
+    const score=error+Math.abs(turn)*1e-5; // prefer the smallest necessary roll
+    if(!best||score<best.score)best={e,w,error,score};
+   }
+   trial(0);
+   if(best?.error>1e-5&&stockId!=='tpose'){
+    for(let turn=10;turn<=180;turn+=10){trial(turn);trial(-turn);}
+   }
+   elbow.values=best?.e||original;apply(elbow);
+   if(!best)continue;
+   if(best.error>1e-5)clamped++;
+   wrist.values=best.w;apply(wrist);
+  }
+ }
  applyExtraPose(extra,quaternions?undefined:record.figureRotation);shoulderAssist?.applyAll($('shoulder-assist').checked);
  align();renderSliders();msg(name+' applied'+(clamped?' · '+clamped+' joint(s) limited':''));
 }

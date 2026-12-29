@@ -50,7 +50,7 @@ function sagittalIndex(positions,indices,lo,hi,width,centerX){
  };
 }
 function median(values){const a=values.slice().sort((a,b)=>a-b),i=Math.floor(a.length/2);return a.length%2?a[i]:(a[i-1]+a[i])/2;}
-function torsoRegistration(model,rig,sourceMap,neutralMap,scale,sourceBones){
+function torsoRegistration(model,rig,sourceMap,neutralMap,scale,sourceBones,refit=false){
  const ids=new Map([...sourceBones].map(([id,b])=>[b,id]));
  const srcHip=average(sourceMap.get('upperleg01.L'),sourceMap.get('upperleg01.R'));
  const refHip=average(neutralMap.get('upperleg01.L'),neutralMap.get('upperleg01.R'));
@@ -63,7 +63,7 @@ function torsoRegistration(model,rig,sourceMap,neutralMap,scale,sourceBones){
  const signature=[scale,...srcChest.clone().sub(srcHip).toArray(),...srcNeck.clone().sub(srcHip).toArray(),
   sourceMap.get('upperleg01.L').distanceTo(sourceMap.get('upperleg01.R'))].map(x=>x.toFixed(6)).join(',');
  const previous=torsoRegistrationCache.get(rig);
- if(previous?.model===model&&previous.signature===signature)return previous.samples;
+ if(!refit&&previous?.model===model&&previous.signature===signature)return previous.samples;
  const sourcePositions=[],sourceIndices=[];
  model.traverse(o=>{
   if(!o.isSkinnedMesh||!o.geometry.attributes.position)return;
@@ -82,7 +82,7 @@ function torsoRegistration(model,rig,sourceMap,neutralMap,scale,sourceBones){
   for(let i=0;i<idx.length;i+=3){const a=idx[i],b=idx[i+1],c=idx[i+2];if((weights[a]+weights[b]+weights[c])/3>=.35)sourceIndices.push(base+a,base+b,base+c);}
  });
  if(!sourceIndices.length)return [];
- const refPositions=rig.indices.map(i=>new T.Vector3().fromArray(rig.base,i*3)),refIndices=(rig.restIndex||rig.mesh.geometry.index).array;
+ const refPositions=rig.indices.map(i=>new T.Vector3().fromArray(refit?rig.points:rig.base,i*3)),refIndices=(rig.restIndex||rig.mesh.geometry.index).array;
  const srcWidth=sourceMap.get('upperleg01.L').distanceTo(sourceMap.get('upperleg01.R'))*.24,refWidth=neutralMap.get('upperleg01.L').distanceTo(neutralMap.get('upperleg01.R'))*.24;
  const src=sagittalIndex(sourcePositions,sourceIndices,srcHip.y-span*.18,srcNeck.y,srcWidth,srcHip.x);
  const ref=sagittalIndex(refPositions,refIndices,refHip.y-refSpan*.18,refNeck.y,refWidth,refHip.x);
@@ -100,7 +100,7 @@ function torsoRegistration(model,rig,sourceMap,neutralMap,scale,sourceBones){
  }
  // A smooth, fixed registration field: broad center offsets only, no
  // local surface deformation and no re-fitting when the user changes morphs.
- torsoRegistrationCache.set(rig,{model,signature,samples});
+ if(!refit)torsoRegistrationCache.set(rig,{model,signature,samples});
  return samples;
 }
 function registrationAt(samples,t,span){
@@ -114,13 +114,38 @@ function registrationAt(samples,t,span){
  return {delta:evalAt(t),slope:(evalAt(t+.0005)-evalAt(t-.0005))/(.001*span)};
 }
 
+// Independent correction hierarchy in the automatically aligned reference
+// space. Source bones/animations are never changed. Children inherit their
+// parent's correction, but the Biped neck does not drag the clavicles.
+export const referenceJoints=[
+ ['spine05','Pelvis',null],['spine03','Waist','spine05'],['spine01','Chest','spine03'],['neck01','Neck','spine01'],['head','Head','neck01'],
+ ...['L','R'].flatMap(side=>{
+  const label=side==='L'?'Left ':'Right ',id=n=>n+'.'+side;
+  return [[id('clavicle'),label+'clavicle','spine01'],[id('upperarm01'),label+'shoulder',id('clavicle')],[id('lowerarm01'),label+'elbow',id('upperarm01')],[id('wrist'),label+'wrist',id('lowerarm01')],
+   [id('upperleg01'),label+'hip','spine05'],[id('lowerleg01'),label+'knee',id('upperleg01')],[id('foot'),label+'ankle',id('lowerleg01')]];
+ })
+];
+export function sanitizeReferencePose(pose){
+ const clean={};
+ for(const [id] of referenceJoints)if(Array.isArray(pose?.[id])&&pose[id].length===3&&pose[id].every(Number.isFinite)){
+  const angles=pose[id].map(v=>clamp(v,-90,90));
+  if(angles.some(v=>v!==0))clean[id]=angles;
+ }
+ return clean;
+}
+function sanitizeRegistration(samples,scale){
+ if(!Array.isArray(samples)||samples.length<4||samples.length>64)return null;
+ if(samples.some(s=>!Number.isFinite(s?.t)||!Number.isFinite(s?.delta)||s.t<-.35||s.t>1.1))return null;
+ return samples.map(s=>({t:s.t,delta:clamp(s.delta,-.095*scale,.095*scale)}));
+}
+
 // Retarget the manually morphed anatomical reference using its actual
 // skin weights. Each native bone segment is mapped in 3D to the corresponding
 // source joint pair, including rest-pose angle and length differences.
 // The torso uses a shared anatomical centerline: Biped Spine1 is not at
 // the same anatomical height as HM08's waist, so matching names alone
 // would badly stretch the abdomen.
-export function referenceAlignment(model,rig,{correctTorso=true}={}){
+export function referenceAlignment(model,rig,{correctTorso=true,refit=false,fitSamples=null,pose={}}={}){
  model.updateMatrixWorld(true);
  const adapter=detectRigAdapter(model);
  if(!adapter)throw Error('A supported neutral Biped source is required.');
@@ -159,7 +184,8 @@ export function referenceAlignment(model,rig,{correctTorso=true}={}){
  if(fy.some((y,i)=>i&&y<=fy[i-1])||ty.some((y,i)=>i&&y<=ty[i-1]))throw Error('Use a neutral standing source model and plausible body dimensions.');
  const hipScale=to.L.hip.distanceTo(to.R.hip)/from.L.hip.distanceTo(from.R.hip);
  const shoulderScale=source('upperarm01.L').distanceTo(source('upperarm01.R'))/target('upperarm01.L').distanceTo(target('upperarm01.R'));
- const registration=correctTorso?torsoRegistration(model,rig,sourceMap,neutralMap,scale,sourceBones):[],torsoSpan=source('neck01').y-th.y;
+ const registration=correctTorso?(refit?torsoRegistration(model,rig,sourceMap,targetMap,scale,sourceBones,true):
+  sanitizeRegistration(fitSamples,scale)||torsoRegistration(model,rig,sourceMap,neutralMap,scale,sourceBones)):[],torsoSpan=source('neck01').y-th.y;
  function torso(p){
   let k=0;while(k<fy.length-2&&p.y>fy[k+1])k++;
   const df=fy[k+1]-fy[k],dt=ty[k+1]-ty[k],t=(p.y-fy[k])/df;
@@ -220,6 +246,42 @@ export function referenceAlignment(model,rig,{correctTorso=true}={}){
   let b=p.bone;while(b&&b!==headBone)b=b.parent;
   if(b===headBone)transforms.set(name(p.bone),head);
  }
+ const corrections=new Map(),referencePositions=new Map(),cleanPose=sanitizeReferencePose(pose);
+ for(const [id,,parent] of referenceJoints){
+  let pivot;
+  if(id==='head')pivot=headAnchor.clone();
+  else if(id==='spine05')pivot=torso(fh).point;
+  else if(['spine03','spine01','neck01'].includes(id))pivot=torso(target(id)).point;
+  else pivot=source(id).clone();
+  const parentMatrix=parent?corrections.get(parent).matrix:new T.Matrix4();
+  const angles=cleanPose[id]||[0,0,0];
+  const rotation=new T.Matrix4().makeRotationFromEuler(new T.Euler(...angles.map(T.MathUtils.degToRad),'XYZ'));
+  const local=new T.Matrix4().makeTranslation(pivot.x,pivot.y,pivot.z).multiply(rotation).multiply(new T.Matrix4().makeTranslation(-pivot.x,-pivot.y,-pivot.z));
+  const matrix=parentMatrix.clone().multiply(local),linear=new T.Matrix3().setFromMatrix4(matrix);
+  corrections.set(id,{matrix,linear});
+  referencePositions.set(id,pivot.clone().applyMatrix4(parentMatrix));
+ }
+ // Map HM08 helper/face/finger bones to their correction joint; use the
+ // anatomical hierarchy for spine, neck and pelvis weights.
+ const owners=new Map();
+ for(const p of rig.pivots){
+  const n=name(p.bone),side=n.endsWith('.L')?'.L':n.endsWith('.R')?'.R':'';
+  let id;
+  if(transforms.get(n)===head)id='head';
+  else if(/^toe|^foot/.test(n))id='foot'+side;
+  else if(/^upperleg/.test(n))id='upperleg01'+side;
+  else if(/^lowerleg/.test(n))id='lowerleg01'+side;
+  else if(/^clavicle/.test(n))id='clavicle'+side;
+  else if(/^(shoulder|upperarm)/.test(n))id='upperarm01'+side;
+  else if(/^lowerarm/.test(n))id='lowerarm01'+side;
+  else if(/^(wrist|finger|metacarpal)/.test(n))id='wrist'+side;
+  else if(/^neck/.test(n))id='neck01';
+  else if(/^(spine01|spine02|breast)/.test(n))id='spine01';
+  else if(/^(spine03|spine04)/.test(n))id='spine03';
+  else id='spine05';
+  owners.set(n,corrections.get(id)||corrections.get('spine05'));
+ }
+ const hasPose=Object.keys(cleanPose).length>0;
  const skinIndex=rig.mesh.geometry.attributes.skinIndex,skinWeight=rig.mesh.geometry.attributes.skinWeight,bones=rig.mesh.skeleton.bones;
  const positions=[],linears=[],lower=[];
  // Reuse the same skin transform for welded UV copies. A shared vertex must
@@ -236,12 +298,14 @@ export function referenceAlignment(model,rig,{correctTorso=true}={}){
     const n=name(bones[skinIndex.getComponent(i,k)]),tr=transforms.get(n);
     if(/^(upperleg|lowerleg|foot|toe)/.test(n))legWeight+=w;
     if(/^(upperarm|lowerarm|wrist|finger|metacarpal|clavicle|shoulder)/.test(n))armWeight+=w;
-    if(tr){point.addScaledVector(vec.copy(p).applyMatrix3(tr.linear).add(tr.translation),w);matrix.copy(tr.linear);}
-    else{point.addScaledVector(body.point,w);matrix.copy(body.linear);}
+    if(tr){vec.copy(p).applyMatrix3(tr.linear).add(tr.translation);matrix.copy(tr.linear);}
+    else{vec.copy(body.point);matrix.copy(body.linear);}
+    if(hasPose){const correction=owners.get(n)||corrections.get('spine05');vec.applyMatrix4(correction.matrix);matrix.premultiply(correction.linear);}
+    point.addScaledVector(vec,w);
     for(let n=0;n<9;n++)linear.elements[n]+=matrix.elements[n]*w;
     total+=w;
    }
-   if(total<1e-8){point.copy(body.point);linear.copy(body.linear);}
+   if(total<1e-8){point.copy(body.point);linear.copy(body.linear);if(hasPose){const c=corrections.get('spine05');point.applyMatrix4(c.matrix);linear.premultiply(c.linear);}}
    else{point.multiplyScalar(1/total);linear.multiplyScalar(1/total);}
    result={point,linear,lower:armWeight<.25&&(legWeight>.25||Math.abs(rig.base[3*id])<.32&&rig.base[3*id+1]<.25)};
    cache.set(id,result);
@@ -255,7 +319,7 @@ export function referenceAlignment(model,rig,{correctTorso=true}={}){
   if(inverse)linear.invert();
   return delta.clone().applyMatrix3(linear);
  }
- return {positions,linears,scale,offset,sourceHip:th,sourceAnkle:ta,lower,transforms,torso,headAnchor,registration};
+ return {positions,linears,scale,offset,sourceHip:th,sourceAnkle:ta,lower,transforms,torso,headAnchor,registration,referencePositions};
 }
 
 // Y-binned surface index. Exact nearest triangle, expanding beyond the

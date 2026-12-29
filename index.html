@@ -58,6 +58,14 @@
 <div class="joint-row"><span>Source opacity</span><output id="reference-opacity-value">45%</output></div>
 <input type="range" id="reference-opacity" min="0" max="100" step="5" value="45" aria-label="Source opacity">
 <label class="toggle" title="Compensate for differing spine-pivot depth using the source torso center. Disable for bulky or asymmetric clothing."><input type="checkbox" id="reference-torso-correction" checked> Correct torso pivot offset</label>
+<button id="reference-refit" class="wide" title="Recalculate the alignment using the current body shape; retain manual pose corrections">Refit to current body shape</button>
+<details id="reference-pose-panel">
+<summary>Reference pose</summary>
+<label>Joint <select id="reference-pose-joint"></select></label>
+<div id="reference-pose-sliders"></div>
+<div class="library-actions"><button id="reference-reset-joint">Reset joint</button><button id="reference-reset-pose">Reset pose</button></div>
+<p class="muted">Adjust the clay figure only. Rotations are relative to its automatically aligned position.</p>
+</details>
 <label>Waist cut (% ankle to hip) <input type="number" id="reference-waist" min="75" max="120" step="1" value="105"></label>
 <label>Hem cut (% ankle to hip) <input type="number" id="reference-hem" min="-10" max="30" step="1" value="-4"></label>
 <label>Minimum layer (model mm) <input type="number" id="reference-minimum" min="0" max="30" step="1" value="2"></label>

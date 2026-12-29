@@ -22,6 +22,10 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await page.locator('#reference-waist').fill('103');
   await page.locator('#reference-opacity').fill('60');
   assert(await page.locator('#reference-torso-correction').isChecked());
+  await page.click('#reference-refit');
+  await page.locator('#reference-pose-panel summary').click();
+  await page.locator('#reference-pose-joint').selectOption('upperleg01.L');
+  await page.locator('#reference-pose-x').fill('4');
   await page.locator('#reference-torso-correction').uncheck();
   const saved=page.waitForEvent('download');await page.click('#save');
   const project=JSON.parse(fs.readFileSync(await (await saved).path()));
@@ -29,6 +33,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   assert.equal(project.extractionReference.waist,103);
   assert.equal(project.extractionReference.opacity,60);
   assert.equal(project.extractionReference.correctTorso,false);
+  assert(project.extractionReference.fitSamples.length>=4);
+  assert.deepEqual(project.extractionReference.referencePose['upperleg01.L'],[4,0,0]);
+  assert(Object.values(project.pose).every(angles=>angles.every(v=>Math.abs(v)<1e-6)));
   assert.deepEqual(project.extractionReference.values.slice(0,2),[0,35]);
   // Reopen the source project: helper geometry itself was never serialized.
   await page.locator('#project-file').setInputFiles({name:'reference.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(project))});
@@ -38,6 +45,8 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   assert.equal(await page.locator('#reference-opacity').inputValue(),'60');
   assert(!(await page.locator('#reference-torso-correction').isChecked()));
   await page.locator('#reference-torso-correction').check();
+  assert.equal(await page.locator('#reference-pose-joint').inputValue(),'upperleg01.L');
+  assert.equal(await page.locator('#reference-pose-x').inputValue(),'4');
   // Intercept the POST so this test never alters real equipment storage.
   let record;
   await page.route('**/api/equipment?**',async route=>{

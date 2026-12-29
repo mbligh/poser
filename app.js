@@ -1,5 +1,5 @@
 import {topologies,loadTopology,createTopology} from './topology.js';
-import { clippedTrousers, fitTrousers, referenceAlignment, referenceClearance, cutSegments, fitReferenceTrousers } from './garment-extract.js';
+import { clippedTrousers, fitTrousers, referenceAlignment, referenceClearance, cutSegments, fitReferenceTrousers, referenceJoints, sanitizeReferencePose } from './garment-extract.js';
 import { applyGarmentMask, restoreGarmentMask } from './garment-mask.js';
 import { detectRigAdapter, adaptedRotation } from './rig-adapter.js';
 import { createShoulderAssist, createShoulderSurface } from './shoulder-assist.js';
@@ -1479,7 +1479,7 @@ function stopExtraction(message){
  if(!extraction)return;
  const state=extraction;extraction=null;
  scene.remove(state.group);
- disposable(state.group);state.line.geometry.dispose();state.line.material.dispose();state.proxy.material.dispose();
+ disposable(state.group);state.line.geometry.dispose();state.line.material.dispose();state.proxy.material.dispose();state.marker.material.dispose();
  state.rig.mesh.geometry.dispose();
  for(const m of state.materials)m.dispose();
  for(const [mesh,m] of glbMaterials){mesh.material=glbAppearance.clay?m.neutral:m.original;mesh.renderOrder=state.orders.get(mesh)||0;}
@@ -1489,7 +1489,7 @@ function stopExtraction(message){
 function referenceOptions(relief=0){
  return {waist:num('reference-waist'),hem:num('reference-hem'),relief};
 }
-function refreshExtraction(recut){
+function refreshExtraction(recut,refit=false){
  const state=extraction;if(!state)return;
  try{
   if(recut||!state.cut){
@@ -1497,7 +1497,10 @@ function refreshExtraction(recut){
    const positions=cutSegments(state.cut);
    state.line.geometry.dispose();state.line.geometry=new T.BufferGeometry().setAttribute('position',new T.Float32BufferAttribute(positions,3));
   }
-  const alignment=referenceAlignment(model,state.rig,{correctTorso:$('reference-torso-correction').checked});state.alignment=alignment;
+  const correctTorso=$('reference-torso-correction').checked;
+  const alignment=referenceAlignment(model,state.rig,{correctTorso,refit,fitSamples:state.fitSamples,pose:state.pose});
+  if(refit&&correctTorso)state.fitSamples=alignment.registration;
+  state.alignment=alignment;updateReferenceMarker();
   const minimum=num('reference-minimum'),issues=referenceClearance(state.cut,alignment,minimum);
   const geometry=state.proxy.geometry,position=geometry.attributes.position,color=geometry.attributes.color;
   const normalColor=new T.Color(0xc7bba6),bad=new T.Color(0xff3535);
@@ -1524,8 +1527,10 @@ async function startExtraction(saved=null){
   const proxy=new T.Mesh(geometry,new T.MeshStandardMaterial({vertexColors:true,roughness:.75,side:T.DoubleSide}));
   proxy.frustumCulled=false;
   const line=new T.LineSegments(new T.BufferGeometry(),new T.LineBasicMaterial({color:0xffce48,transparent:true,depthTest:false,depthWrite:false}));
-  line.renderOrder=20;const group=new T.Group();group.add(proxy,line);scene.add(group);
-  extraction={rig,proxy,line,group,materials:[],orders:new Map([...glbMaterials.keys()].map(m=>[m,m.renderOrder]))};
+  const marker=new T.Mesh(new T.SphereGeometry(.013,12,8),new T.MeshBasicMaterial({color:0x79e1ff,depthTest:false,depthWrite:false,transparent:true}));
+  marker.renderOrder=21;marker.visible=false;
+  line.renderOrder=20;const group=new T.Group();group.add(proxy,line,marker);scene.add(group);
+  extraction={rig,proxy,line,marker,group,pose:sanitizeReferencePose(saved?.referencePose),fitSamples:Array.isArray(saved?.fitSamples)?saved.fitSamples:null,materials:[],orders:new Map([...glbMaterials.keys()].map(m=>[m,m.renderOrder]))};
   if(saved){
    for(const [id,value] of Object.entries(saved.details||{})){
     const field=rig.details.fields.get(id);
@@ -1542,11 +1547,46 @@ async function startExtraction(saved=null){
   $('reference-opacity-value').textContent=$('reference-opacity').value+'%';
   $('reference-name').value=typeof saved?.name==='string'?saved.name.slice(0,120):(currentProjectName||'Extracted')+' trousers';
   $('reference-controls').hidden=false;button.hidden=true;$('preview-detail').disabled=true;
-  refreshReferenceMaterials();renderShape();updateHandles();lockReferencePose(true);refreshExtraction(true);
+  $('reference-pose-joint').replaceChildren(...referenceJoints.map(([id,label])=>new Option(label,id)));
+  $('reference-pose-joint').value=referenceJoints.some(([id])=>id===saved?.referenceJoint)?saved.referenceJoint:'upperleg01.L';
+  $('reference-pose-panel').open=Object.keys(extraction.pose).length>0;
+  refreshReferenceMaterials();renderShape();renderReferencePose();updateHandles();lockReferencePose(true);refreshExtraction(true);
   msg('Fit the reference body using the shape controls; yellow lines mark the cuts.');
  }catch(err){stopExtraction();msg(err.message);console.error(err);}
  finally{button.disabled=false;}
 }
+function updateReferenceMarker(){
+ const s=extraction;if(!s)return;
+ const p=s.alignment?.referencePositions.get($('reference-pose-joint').value);
+ s.marker.visible=$('reference-pose-panel').open&&!!p;
+ if(p)s.marker.position.copy(p);
+}
+function renderReferencePose(){
+ const s=extraction;if(!s)return;
+ const id=$('reference-pose-joint').value,box=$('reference-pose-sliders'),angles=s.pose[id]||[0,0,0];box.replaceChildren();
+ ['X rotation','Y rotation','Z rotation'].forEach((label,i)=>{
+  const {el}=slider(box,label,angles[i],-90,90,1,value=>{
+   const next=(s.pose[id]||[0,0,0]).slice();next[i]=value;
+   if(next.some(v=>v!==0))s.pose[id]=next;else delete s.pose[id];
+   refreshExtraction(false);
+  });
+  el.id='reference-pose-'+['x','y','z'][i];
+ });
+ updateReferenceMarker();
+}
+$('reference-pose-joint').onchange=renderReferencePose;
+$('reference-pose-panel').ontoggle=updateReferenceMarker;
+$('reference-reset-joint').onclick=()=>{
+ if(!extraction)return;delete extraction.pose[$('reference-pose-joint').value];renderReferencePose();refreshExtraction(false);
+};
+$('reference-reset-pose').onclick=()=>{
+ if(!extraction)return;extraction.pose={};renderReferencePose();refreshExtraction(false);msg('Reference pose reset to automatic alignment.');
+};
+$('reference-refit').onclick=()=>{
+ if(!extraction)return;
+ refreshExtraction(false,true);
+ if(extraction.alignment)msg('Refitted alignment to current body shape; manual pose corrections retained.');
+};
 $('start-reference').onclick=()=>startExtraction();
 $('stop-reference').onclick=()=>stopExtraction('Clothing fitting closed');
 $('reference-opacity').oninput=()=>{$('reference-opacity-value').textContent=$('reference-opacity').value+'%';refreshReferenceMaterials();};
@@ -1873,7 +1913,7 @@ $('library-file').onchange=async e=>{
 function download(data,name,type){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([data],{type}));a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
 function referenceRecord(){
  if(!extraction)return undefined;
- return {values:extraction.rig.values.slice(),details:{...extraction.rig.detailValues},correctTorso:$('reference-torso-correction').checked,name:$('reference-name').value,folder:$('reference-folder').value,
+ return {values:extraction.rig.values.slice(),details:{...extraction.rig.detailValues},correctTorso:$('reference-torso-correction').checked,fitSamples:extraction.fitSamples||undefined,referencePose:extraction.pose,referenceJoint:$('reference-pose-joint').value,name:$('reference-name').value,folder:$('reference-folder').value,
   ...Object.fromEntries(['waist','hem','minimum','relief','opacity'].map(id=>[id,num('reference-'+id)]))};
 }
 function projectRecord(){

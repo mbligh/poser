@@ -209,6 +209,30 @@ for(const side of ['L','R']){
  assert(p.clone().applyMatrix3(t.linear).add(t.translation).distanceTo(sourceBones.get('foot.'+side).getWorldPosition(new T.Vector3()))<1e-6);
  assert(Math.abs(new T.Vector3(0,1,0).applyMatrix3(t.linear).y-alignment.scale)<1e-6,'Foot sole remains level in standing alignment');
 }
+// Refit a changed sagittal body profile, without changing the source rig.
+rig.points=Float32Array.from(base,(v,i)=>i%3===2?v+.035*T.MathUtils.smoothstep(base[i-1],.02,.15)*(1-T.MathUtils.smoothstep(base[i-1],.38,.50)):v);
+const unchanged=referenceAlignment(source,rig);
+assert.deepEqual(unchanged.registration,alignment.registration);
+const refitted=referenceAlignment(source,rig,{refit:true});
+assert(refitted.registration.some((s,i)=>Math.abs(s.delta-alignment.registration[i]?.delta)>.008*alignment.scale),'Refit must account for the current morphed torso');
+const restoredFit=referenceAlignment(source,rig,{fitSamples:refitted.registration});
+assert.deepEqual(restoredFit.registration,refitted.registration);
+assert(restoredFit.positions.every((p,i)=>p.distanceTo(refitted.positions[i])<1e-8));
+rig.points=base.slice();
+const originalSource=new Map([...sourceBones].map(([id,b])=>[id,b.getWorldPosition(new T.Vector3())]));
+const posed=referenceAlignment(source,rig,{pose:{'upperleg01.L':[4,0,0],'lowerleg01.L':[-3,0,0]}});
+const displacement=id=>posed.referencePositions.get(id).distanceTo(alignment.referencePositions.get(id));
+assert(displacement('upperleg01.L')<1e-8);
+assert(displacement('lowerleg01.L')>.01&&displacement('foot.L')>.01,'Child joints must follow hip corrections');
+assert(displacement('foot.R')<1e-8&&displacement('wrist.L')<1e-8,'Other limbs remain unchanged');
+for(const [id,b] of sourceBones)assert(b.getWorldPosition(new T.Vector3()).distanceTo(originalSource.get(id))<1e-8);
+assert(posed.positions.some((p,i)=>p.distanceTo(alignment.positions[i])>.01));
+const posedRef=fitReferenceTrousers(seatSource,rig,posed,{minimum:2});
+const posedErrors=mappedSource(posedRef,posed,objPositions(posedRef.source)).map((p,i)=>p.distanceTo(seatSource.vertices[i]));
+assert(posedErrors.filter(e=>e<.005*posed.scale).length>seatSource.vertices.length*.5,'Manual correction must round-trip garment offsets');
+const reset=referenceAlignment(source,rig,{pose:{}});
+assert(reset.positions.every((p,i)=>p.distanceTo(alignment.positions[i])<1e-8));
+console.log('Refit calibration, saved samples, independent hierarchical pose, and posed garment offsets passed');
 const refBefore=refMesh.geometry.attributes.position.array.slice();
 rig.points=Float32Array.from(base,(v,i)=>i%3===0?v*.9:v);
 const narrower=referenceAlignment(source,rig);

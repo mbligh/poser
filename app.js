@@ -1,7 +1,7 @@
 import { setupBlenderImport } from './blender-import.js';
 import { createModelInspector } from './model-inspector.js';
 import { createImportedMaterialEditor } from './material-editor.js';
-import { readGzipJSON, bindPoseBVH } from './poses.js';
+import { readGzipJSON, bindPoseBVH, poseRootRotation, poseRootRecord } from './poses.js';
 import {topologies,loadTopology,createTopology} from './topology.js';
 import { clippedTrousers, fitTrousers, referenceAlignment, referenceClearance, cutSegments, fitReferenceTrousers, referenceJoints, sanitizeReferencePose, sanitizeReferenceOffsets, referenceOffsetLimit, sanitizeLegProfile } from './garment-extract.js';
 import { applyGarmentMask, restoreGarmentMask } from './garment-mask.js';
@@ -148,7 +148,7 @@ function align(){
  root.position.y=0;const b=bound();root.position.y=(s.base?s.thickness*k-.015:0)-b.min.y;root.updateMatrixWorld(true);
  updateHandles();refreshAccessoryOffsets();refreshHandControls();modelInspector.updateHighlight();
  if(extraction){
-  if(joints.some(j=>j.values.some(v=>Math.abs(v)>.001)))stopExtraction('Clothing fitting closed: return to the neutral source pose to continue.');
+  if(root.quaternion.angleTo(new T.Quaternion())>1e-7||joints.some(j=>j.values.some(v=>Math.abs(v)>.001)))stopExtraction('Clothing fitting closed: return to the neutral source pose to continue.');
   else refreshExtraction(true);
  }
 }
@@ -653,7 +653,7 @@ async function changeModel(type,data=null,adapterMode='auto'){
   glbAppearance={clay:false,relief:.15};
   root.add(model);model.traverse(o=>{if(o.isMesh){if(kind==='glb')setupGLBMaterials(o);else o.material=clay;o.frustumCulled=false;}});
   renderGLBAppearance();
-  root.position.set(0,0,0);model.updateMatrixWorld(true);
+  root.position.set(0,0,0);root.quaternion.identity();root.updateMatrixWorld(true);
   const bounds=new T.Box3().setFromObject(model,true),sz=bounds.getSize(new T.Vector3()),center=bounds.getCenter(new T.Vector3());
   if(!Number.isFinite(sz.y)||sz.y<=0)throw Error('Invalid character dimensions.');
   const scale=1.7/sz.y;model.scale.multiplyScalar(scale);model.position.sub(center.multiplyScalar(scale));
@@ -668,6 +668,7 @@ async function changeModel(type,data=null,adapterMode='auto'){
 const poseBoneName=p=>p.bone.userData.name||p.bone.name;
 function additionalBones(){const ids=new Set(joints.map(j=>j.id));return bodyRig?.pivots.filter(p=>!ids.has(poseBoneName(p)))||[];}
 function extraPose(){
+ if(rigAdapter?.id==='genesis9-v1')return poseRootRecord(root.quaternion,canonicalPoseFrames);
  const result={};
  for(const p of additionalBones()){
   const q=p.rotation.clone().invert().multiply(p.bone.quaternion).normalize();
@@ -676,6 +677,7 @@ function extraPose(){
  return result;
 }
 function applyExtraPose(record={}){
+ if(rigAdapter?.id==='genesis9-v1'){root.quaternion.copy(poseRootRotation(record,canonicalPoseFrames));return;}
  for(const p of additionalBones()){
   const q=record?.[poseBoneName(p)];p.bone.quaternion.copy(p.rotation);
   if(Array.isArray(q)&&q.length===4&&q.every(Number.isFinite)&&Math.hypot(...q)>.001)
@@ -1655,7 +1657,7 @@ async function startExtraction(saved=null){
  const selectedModel=model,button=$('start-reference');button.disabled=true;
  try{
   finishDrag();clearDetailPreview();
-  if(joints.some(j=>j.values.some(v=>Math.abs(v)>.001)))resetPose();
+  if(root.quaternion.angleTo(new T.Quaternion())>1e-7||joints.some(j=>j.values.some(v=>Math.abs(v)>.001)))resetPose();
   msg('Loading anatomical reference…');
   const gltf=await gltfLoader().loadAsync('vendor/bundled/MakeHuman.glb'),rig=await loadShapeRig(gltf.scene);
   if(model!==selectedModel){disposable(gltf.scene);return;}
@@ -2107,7 +2109,7 @@ function referenceRecord(){
   ...Object.fromEntries(['waist','hem','minimum','relief','opacity'].map(id=>[id,num('reference-'+id)]))};
 }
 function projectRecord(){
- if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,rigAdapter:kind==='glb'?(rigAdapter?.id||'native-v1'):undefined,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,topology:bodyRig?bodyRig.topologyId||'':undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,glbMaterialOverrides:kind==='glb'?glbMaterialEditor.snapshot():undefined,extractionReference:referenceRecord(),mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),poseExtras:bodyRig?extraPose():undefined,print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
+ if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,rigAdapter:kind==='glb'?(rigAdapter?.id||'native-v1'):undefined,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,topology:bodyRig?bodyRig.topologyId||'':undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,glbMaterialOverrides:kind==='glb'?glbMaterialEditor.snapshot():undefined,extractionReference:referenceRecord(),mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),poseExtras:canUseStockPoses()?extraPose():undefined,print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
 }
 let currentProjectName='',currentProjectFolder='';
 function saveProject(){

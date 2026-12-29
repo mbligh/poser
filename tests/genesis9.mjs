@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {gunzipSync} from 'node:zlib';
 import {GLTFLoader} from '../vendor/three/examples/jsm/loaders/GLTFLoader.js';
-import {bindPoseBVH} from '../poses.js';
+import {bindPoseBVH,parseBVH,poseRootRotation,poseRootRecord} from '../poses.js';
 import * as T from 'three';
 import {detectRigAdapter,adaptedRotation,applyRigTwists} from '../rig-adapter.js';
 function fixture(){
@@ -49,15 +49,26 @@ const joint=id=>joints.find(j=>j.id===id);
 const point=id=>joint(id).object.getWorldPosition(new T.Vector3());
 const app=fs.readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const slice=(a,b)=>app.slice(app.indexOf(a),app.indexOf(b));
-const {apply:applyEditor,applyImportedPose}=new Function('T','joints','rigAdapter','adaptedRotation','applyRigTwists',`
+globalThis.ProgressEvent=class {};
+const data=fs.readFileSync(new URL('../vendor/bundled/MakeHuman.glb',import.meta.url));
+const mh=(await new GLTFLoader().parseAsync(data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength),'')).scene;
+mh.updateMatrixWorld(true);
+let body;mh.traverse(o=>{if(o.isSkinnedMesh)body=o;});
+const inverse=body.matrixWorld.clone().invert(),frames=new Map(body.skeleton.bones.map(b=>[b.userData.name||b.name,inverse.clone().multiply(b.matrixWorld)]));
+const poses=JSON.parse(gunzipSync(fs.readFileSync(new URL('../vendor/bundled/poses/stock.json.gz',import.meta.url))));
+const root=new T.Group();root.add(model);root.updateMatrixWorld(true);
+const {apply:applyEditor,applyImportedPose,extraPose,applyExtraPose,resetPose}=new Function('T','joints','rigAdapter','adaptedRotation','applyRigTwists','root','model','canonicalPoseFrames','poseRootRotation','poseRootRecord',`
  const rad=T.MathUtils.degToRad,angleLimit=(j,i,v)=>v;
  let bodyRig=null,shoulderAssist=null,loading=false,extraction=null;
  const canUseStockPoses=()=>true,gripSides=()=>new Set(),keepGrip=()=>false,finishDrag=()=>{},
-  applyExtraPose=()=>{},align=()=>{},renderSliders=()=>{},msg=()=>{};
+  align=()=>root.updateMatrixWorld(true),renderSliders=()=>{},msg=()=>{},
+  resetJoint=j=>{j.values=[0,0,0];apply(j);},syncJoint=()=>{};
+ ${slice('const poseBoneName=', 'function gripSides()')}
  ${slice('function apply(j){','// The upstream joint setters')}
  ${slice('function poseAngles(j,q){',"$('apply-stock-pose').onclick")}
- return {apply,applyImportedPose};
-`)(T,joints,adapter,adaptedRotation,applyRigTwists);
+ ${slice('function resetPose(){','// Screen-space inverse kinematics')}
+ return {apply,applyImportedPose,extraPose,applyExtraPose,resetPose};
+`)(T,joints,adapter,adaptedRotation,applyRigTwists,root,model,frames,poseRootRotation,poseRootRecord);
 function apply(j,angles){j.values=angles;applyEditor(j);model.updateMatrixWorld(true);}
 const neutral=point('wrist.L');
 apply(joint('lowerarm01.L'),[0,0,-60]);
@@ -85,16 +96,43 @@ const nested=fixture();const elbow=nested.bones.find(b=>b.name==='l_forearm'),tw
 twist.attach(nested.bones.find(b=>b.name==='l_hand'));
 assert.ok(elbow.children.includes(twist));assert.equal(detectRigAdapter(nested.model).twists.length,1,'unsafe branch must not double-rotate wrist');
 // Reuse a real bundled MakeHuman BVH's canonical controls on the foreign rig.
-globalThis.ProgressEvent=class {};
-const data=fs.readFileSync(new URL('../vendor/bundled/MakeHuman.glb',import.meta.url));
-const mh=(await new GLTFLoader().parseAsync(data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength),'')).scene;
-mh.updateMatrixWorld(true);
-let body;mh.traverse(o=>{if(o.isSkinnedMesh)body=o;});
-const inverse=body.matrixWorld.clone().invert(),frames=new Map(body.skeleton.bones.map(b=>[b.userData.name||b.name,inverse.clone().multiply(b.matrixWorld)]));
-const poses=JSON.parse(gunzipSync(fs.readFileSync(new URL('../vendor/bundled/poses/stock.json.gz',import.meta.url))));
 const pose=bindPoseBVH(poses.find(p=>p.bvh).bvh,frames).pose;
 apply(t1,[10,0,0]);applyImportedPose(pose,'shared stock pose',true);model.updateMatrixWorld(true);
 assert.equal(t1.values[0],10,'native advanced settings survive a shared pose');
 assert.ok(joints.some(j=>j.adapterFrame&&j.values.some(v=>Math.abs(v)>1)));
 assert.match(app,/\['biped-v1','genesis9-v1'\]\.includes\(p\.rigAdapter\)/);
-console.log('Genesis 9 profile: recognition, unrelated rig exclusion, arbitrary bind axes, elbow/knee/finger direction, independent twist, reset, ambiguous/partial fallback and project adapter ID passed.');
+// An actual Fly pose rotates the entire skinned figure and its equipment
+// without adding that rotation to a constrained anatomical hip angle.
+const attachment=new T.Object3D();joint('wrist.L').object.add(attachment);attachment.position.set(.1,.05,0);
+for(const id of ['fly01','fly02','gym01']){
+ const bvh=poses.find(p=>p.id===id).bvh,record=bindPoseBVH(bvh,frames).pose,expected=parseBVH(bvh).rotations.get('root');
+ const {root:ignored,...limbs}=record;
+ applyImportedPose(limbs,'limbs only',true);
+ const hipAngles=joint('spine05').values.slice();
+ const p=point('head'),a=attachment.getWorldPosition(new T.Vector3());
+ const vertex=()=>f.mesh.getVertexPosition(1,new T.Vector3()).applyMatrix4(f.mesh.matrixWorld);
+ const v=vertex();
+ applyImportedPose(record,id,true);
+ assert.ok(root.quaternion.angleTo(expected)<1e-6,id+' whole-body rotation');
+ assert.deepEqual(joint('spine05').values,hipAngles);
+ assert.ok(point('head').distanceTo(p.applyQuaternion(expected))<1e-6);
+ assert.ok(attachment.getWorldPosition(new T.Vector3()).distanceTo(a.applyQuaternion(expected))<1e-6);
+ assert.ok(vertex().distanceTo(v.applyQuaternion(expected))<1e-6);
+ // The same extras payload is used for standalone poses and project saves.
+ const saved=JSON.parse(JSON.stringify(extraPose()));
+ assert.ok(poseRootRotation(saved,frames).angleTo(expected)<1e-6);
+ applyExtraPose();assert.deepEqual(extraPose(),{});
+ applyExtraPose(saved);assert.ok(root.quaternion.angleTo(expected)<1e-6);
+ applyImportedPose({pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),extras:saved},'saved pose');
+ assert.ok(root.quaternion.angleTo(expected)<1e-6);
+}
+applyImportedPose(bindPoseBVH(poses.find(p=>p.id==='standing01').bvh,frames).pose,'standing',true);
+assert.deepEqual(extraPose(),{});
+applyImportedPose(bindPoseBVH(poses.find(p=>p.id==='fly02').bvh,frames).pose,'fly',true);
+resetPose();assert.deepEqual(extraPose(),{});assert.ok(root.quaternion.angleTo(new T.Quaternion())<1e-7);
+for(const bad of [undefined,null,{}, {root:[0,0,0,0]}, {root:[NaN,0,0,1]}]){
+ applyExtraPose(bad);assert.deepEqual(extraPose(),{});
+}
+assert.match(app,/poseExtras:canUseStockPoses\(\)\?extraPose\(\):undefined/);
+assert.ok(joints.every((j,i)=>j.object.quaternion.angleTo(raw[i])<1e-6));
+console.log('Genesis 9 profile: recognition, unrelated rig exclusion, arbitrary bind axes, elbow/knee/finger direction, independent twist, reset, ambiguous/partial fallback, project adapter ID, whole-figure Fly/Gym rotation, weighted geometry/attachment following, pose extras round-trip and neutral reset passed.');

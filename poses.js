@@ -66,3 +66,21 @@ export function bindPoseBVH(text,frames){
  }
  return {pose,frameCount,zUp};
 }
+
+// Shared pose JSON stores auxiliary rotations in the HM08 bone's bind-local
+// axes. A foreign figure has no equivalent auxiliary root: apply its delta
+// to the whole normalized figure in scene axes instead.
+function rootRest(frames){
+ const frame=frames?.get('root');
+ return frame?new T.Quaternion().setFromRotationMatrix(new T.Matrix4().extractRotation(frame)):null;
+}
+export function poseRootRotation(record,frames){
+ const q=record?.root,rest=rootRest(frames);
+ if(!rest||!Array.isArray(q)||q.length!==4||!q.every(Number.isFinite)||Math.hypot(...q)<.001)return new T.Quaternion();
+ return rest.clone().multiply(new T.Quaternion(...q).normalize()).multiply(rest.invert()).normalize();
+}
+export function poseRootRecord(rotation,frames){
+ const rest=rootRest(frames);
+ if(!rest||rotation.angleTo(new T.Quaternion())<1e-7)return {};
+ return {root:rest.clone().invert().multiply(rotation).multiply(rest).normalize().toArray()};
+}

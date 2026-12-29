@@ -1,3 +1,4 @@
+import {topologies,loadTopology,createTopology} from './topology.js';
 import { clippedTrousers, fitTrousers, referenceAlignment, referenceClearance, cutSegments, fitReferenceTrousers } from './garment-extract.js';
 import { applyGarmentMask, restoreGarmentMask } from './garment-mask.js';
 import { detectRigAdapter, adaptedRotation } from './rig-adapter.js';
@@ -62,13 +63,13 @@ const msg=x=>$('status').textContent=x;
 function disposable(o){o.traverse(n=>{if(n.isMesh)n.geometry.dispose()});}
 function bound(){
  root.updateMatrixWorld(true);
- if(!bodyRig?.headMask&&!bodyRig?.garmentMask)return new T.Box3().setFromObject(root,true);
+ if(!bodyRig?.headMask&&!bodyRig?.garmentMask&&!activeTopology())return new T.Box3().setFromObject(root,true);
  // The masked skin retains its original vertex IDs for morphing and UVs.
  // Exclude unused masked vertices from bounds (and therefore framing).
  const box=new T.Box3(),point=new T.Vector3();
  root.traverse(o=>{
-  if(!o.isMesh)return;
-  const ids=o===bodyRig.mesh?(bodyRig.garmentMask||bodyRig.headMask).used:null;
+  if(!o.isMesh||hiddenBody(o)||(o===bodyRig.topologyMesh&&!activeTopology()))return;
+  const ids=o===bodyRig.mesh?(bodyRig.garmentMask||bodyRig.headMask)?.used:null;
   if(ids){for(const i of ids)box.expandByPoint(o.getVertexPosition(i,point).applyMatrix4(o.matrixWorld));}
   else for(let i=0;i<o.geometry.attributes.position.count;i++)box.expandByPoint(o.getVertexPosition(i,point).applyMatrix4(o.matrixWorld));
  });
@@ -76,7 +77,42 @@ function bound(){
 }
 function num(id){const e=$(id);return Math.max(Number(e.min),Math.min(Number(e.max),Number(e.value)||Number(e.min)));}
 function printSettings(){return {height:num('height'),diameter:num('diameter'),thickness:num('thickness'),base:$('base').checked,repair:$('repair').checked,voxel:num('voxel'),quality:Number($('quality').value)};}
-function shoulderMeshes(){return bodyRig?[bodyRig.mesh,...accessories.filter(a=>a.source).map(a=>a.mesh)]:[];}
+function activeTopology(){return bodyRig?.topologyMesh?.visible?bodyRig.topologyMesh:null;}
+function hiddenBody(o){return !!activeTopology()&&o===bodyRig.mesh;}
+function isBodySurface(o){return o===(activeTopology()||bodyRig?.mesh);}
+function syncTopology(){
+ const rig=bodyRig;if(!rig)return;
+ const blocked=!!(rig.headMask||rig.garmentMask);
+ if(rig.topologyMesh)rig.topologyMesh.visible=!blocked;
+ if(activeTopology())rig.mesh.layers.disable(0);else rig.mesh.layers.enable(0);
+ $('topology-note').textContent=rig.topologyMesh&&blocked?'Original HM08 is temporarily used for body masks / replacement heads.':'';
+}
+let topologyRequest=0;
+function renderTopology(){
+ $('topology-control').hidden=!bodyRig;
+ $('topology-select').replaceChildren(...Object.entries(topologies).map(([id,name])=>new Option(name,id)));
+ $('topology-select').value=bodyRig?.topologyId||'';
+ $('topology-note').textContent='';
+}
+async function chooseTopology(id){
+ const rig=bodyRig,request=++topologyRequest;
+ if(!rig||!Object.hasOwn(topologies,id))return;
+ try{
+  const data=id?await loadTopology(id):null;
+  if(rig!==bodyRig||request!==topologyRequest)return;
+  const next=data?createTopology(rig,id,data):null;
+  if(rig.topologyMesh){rig.topologyMesh.removeFromParent();rig.topologyMesh.geometry.dispose();}
+  rig.topologyMesh=next;rig.topologyId=id;
+  if(next)rig.mesh.add(next);
+  $('topology-select').value=id;applyAppearance();align();
+  msg('Topology: '+topologies[id]);
+ }catch(e){
+  if(rig===bodyRig&&request===topologyRequest){$('topology-select').value=rig.topologyId||'';msg(e.message);}
+  console.error(e);
+ }
+}
+$('topology-select').onchange=()=>chooseTopology($('topology-select').value);
+function shoulderMeshes(){return bodyRig?[bodyRig.mesh,...(bodyRig.topologyMesh?[bodyRig.topologyMesh]:[]),...accessories.filter(a=>a.source).map(a=>a.mesh)]:[];}
 function refreshShoulderSurface(){
  if(!shoulderSurface)return;
  root.updateMatrixWorld(true);
@@ -84,10 +120,11 @@ function refreshShoulderSurface(){
 }
 function align(){
  if(!model)return;
+ syncTopology();
  refreshShoulderSurface();
  clearDetailPreview();
  const s=printSettings(),k=1.7/s.height;
- if(bodyRig)$('standing-height').textContent='Standing height without base: '+(s.height*bodyRig.heightRatio).toFixed(1)+' mm';
+ if(bodyRig){const ratio=activeTopology()?activeTopology().geometry.boundingBox.getSize(new T.Vector3()).y/bodyRig.baseHeight:bodyRig.heightRatio;$('standing-height').textContent='Standing height without base: '+(s.height*ratio).toFixed(1)+' mm';}
  base.visible=s.base;base.scale.set(s.diameter*k/2,s.thickness*k,s.diameter*k/2);base.position.y=s.thickness*k/2;
  root.position.y=0;const b=bound();root.position.y=(s.base?s.thickness*k-.015:0)-b.min.y;root.updateMatrixWorld(true);
  updateHandles();refreshAccessoryOffsets();refreshHandControls();
@@ -291,7 +328,7 @@ async function loadShapeRig(scene){
  detailPack ||= await loadDetails(count,bones.length);
  const base=Float32Array.from(keys,x=>x/100000),skinIndex=[];
  indices.forEach((id,i)=>skinIndex[id]=i);
- const rig={mesh,skinSupported,appearance:{skin:'',clay:false,eye:'#796047',hair:'#594536'},details:detailPack,detailValues:{},base,points:base.slice(),skinIndex,nearest,tights,original,indices,restIndex:mesh.geometry.index,pivots,deltas,count,baseHeight,heightRatio:1,values:[...bodyPresets.Human]};
+ const rig={mesh,skinSupported,appearance:{skin:'',clay:false,eye:'#796047',hair:'#594536'},details:detailPack,detailValues:{},base,points:base.slice(),skinIndex,nearest,tights,original,indices,restIndex:mesh.geometry.index,restGroups:mesh.geometry.groups.map(g=>({...g})),pivots,deltas,count,baseHeight,heightRatio:1,values:[...bodyPresets.Human]};
  restFrames(rig);rig.neutralHeadFrame=rig.frames.get('head').clone();return rig;
 }
 
@@ -342,6 +379,7 @@ function deformShape(rig,values){
 function shapeBody(values){
  for(const mesh of shoulderMeshes())shoulderSurface?.restore(mesh);
  const deform=deformShape(bodyRig,values),{mesh,pivots,count}=bodyRig;
+ bodyRig.topologyMesh?.userData.fitTopology();
  for(const a of accessories)if(a.source)a.mesh.userData.fit(a.clearance,a.thickness);
  // Move each pivot by its displacement relative to its parent's, then
  // rebind in the neutral pose before restoring the user's joint rotations.
@@ -433,6 +471,7 @@ function applyAppearance(){
  if(!bodyRig)return;
  clearDetailPreview();
  bodyRig.mesh.material=!bodyRig.appearance.clay&&bodyRig.skinMaterials?bodyRig.skinMaterials:clay;
+ if(bodyRig.topologyMesh)bodyRig.topologyMesh.material=bodyRig.mesh.material;
 }
 // Keep imported materials and texture coordinates on the editable rig.
 function releaseGLBMaterials(){
@@ -542,7 +581,7 @@ async function changeModel(type,data=null,adapterMode='auto'){
   const bounds=new T.Box3().setFromObject(model,true),sz=bounds.getSize(new T.Vector3()),center=bounds.getCenter(new T.Vector3());
   if(!Number.isFinite(sz.y)||sz.y<=0)throw Error('Invalid character dimensions.');
   const scale=1.7/sz.y;model.scale.multiplyScalar(scale);model.position.sub(center.multiplyScalar(scale));
-  bodyRig=rig;setupJoints(adapter);$('reference-extraction').hidden=!adapter;renderShape();await renderAppearance();align();frame();
+  bodyRig=rig;setupJoints(adapter);$('reference-extraction').hidden=!adapter;renderShape();renderTopology();await renderAppearance();align();frame();
   $('figure-name').textContent=names[kind];document.querySelectorAll('[data-model]').forEach(b=>b.classList.toggle('active',b.dataset.model===kind));
   syncPoseButtons();
   renderAccessories();msg(joints.length+' pose controls'+(rigAdapter?' · Biped anatomical mapping':''));
@@ -652,7 +691,7 @@ function pickGrab(e){
   if(h){const j=h.object.userData.joint;return {joint:j,point:()=>segmentPoint(j),marker:true};}
  }
  // Recompute skinned bounds at the current pose, not at the rest pose.
- const meshes=[];root.traverseVisible(o=>{if(o.isMesh){if(o.isSkinnedMesh){o.boundingSphere=null;o.boundingBox=null;}meshes.push(o);}});
+ const meshes=[];root.traverseVisible(o=>{if(o.isMesh&&!hiddenBody(o)){if(o.isSkinnedMesh){o.boundingSphere=null;o.boundingBox=null;}meshes.push(o);}});
  for(const h of ray.intersectObjects(meshes,false)){
   if(h.object.isSkinnedMesh&&h.face){const grab=skinGrab(h);if(grab?.joint)return grab;}
   else{const j=jointAncestor(h.object);if(j){const local=h.object.worldToLocal(h.point.clone());return {joint:j,point:()=>h.object.localToWorld(local.clone())};}}
@@ -1836,7 +1875,7 @@ function referenceRecord(){
   ...Object.fromEntries(['waist','hem','minimum','relief','opacity'].map(id=>[id,num('reference-'+id)]))};
 }
 function projectRecord(){
- if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,rigAdapter:kind==='glb'?(rigAdapter?.id||'native-v1'):undefined,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,extractionReference:referenceRecord(),mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
+ if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,rigAdapter:kind==='glb'?(rigAdapter?.id||'native-v1'):undefined,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,topology:bodyRig?bodyRig.topologyId||'':undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,extractionReference:referenceRecord(),mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
 }
 let currentProjectName='',currentProjectFolder='';
 function saveProject(){
@@ -1923,6 +1962,7 @@ async function applyProject(p){if(p.version!==1||!Object.hasOwn(names,p.kind))th
   shapeBody(shapeFields.map(([key],i)=>Number.isFinite(p.shape?.[key])?T.MathUtils.clamp(Math.round(p.shape[key]),0,100):bodyPresets.Human[i]));
   renderShape();
  }
+ if(bodyRig&&p.topology&&Object.hasOwn(topologies,p.topology))await chooseTopology(p.topology);
  if(bodyRig&&p.appearance&&bodyRig.skinSupported){
   const a=bodyRig.appearance;
   a.clay=p.appearance.clay===true;
@@ -1961,7 +2001,7 @@ function bakePose(level,preview=false){
  const reliefLevel=Math.max(0,Math.min(level+2,Math.floor(Math.log(1200000/Math.max(1,sourceTriangles))/Math.log(4))));
  try{
   root.traverseVisible(o=>{
-   if(!o.isMesh)return;
+   if(!o.isMesh||hiddenBody(o))return;
    const count=o.geometry.attributes.position.count,points=new Float32Array(count*3);
    for(let i=0;i<count;i++){o.getVertexPosition(i,v);v.applyMatrix4(o.matrixWorld).toArray(points,i*3);}
    const a=accessories.find(a=>a.mesh===o&&a.source),glb=glbMaterials.get(o);let g,material=o.material;
@@ -1970,7 +2010,8 @@ function bakePose(level,preview=false){
     material=preview?(glbAppearance.clay?glb.detailNeutral:glb.detailOriginal):clay;
    }else if(glb&&preview){
     g=o.geometry.clone();g.setAttribute('position',new T.BufferAttribute(points,3));g.computeVertexNormals();g.deleteAttribute('tangent');
-   }else if(level&&o===bodyRig?.mesh)g=smoothBody(o,points,level,preview&&Array.isArray(o.material)&&!blendHead(),shoulderSurface?.reference(o));
+   }else if(!level&&preview&&isBodySurface(o)&&Array.isArray(material))g=posedGeometry(o,points);
+   else if(level&&isBodySurface(o))g=smoothBody(o,points,level,preview&&Array.isArray(o.material)&&!blendHead(),shoulderSurface?.reference(o));
    else if(level&&a&&!a.source.preserveDetail&&o.userData.detailSurface)g=detailedGarment(o,points,level,a.source.cut,a.folds,pose,o.getWorldScale(new T.Vector3()).x);
    else{
     g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(points,3));
@@ -2075,12 +2116,12 @@ async function exportGLB(){
   // Export it without dismissing that preview or changing the viewport.
   root.visible=true;
   try{group=snapshotGLB(root,s.base?base:null,{
-   scale:s.height/1700,
+   scale:s.height/1700,include:o=>!hiddenBody(o),
    materialFor:o=>glbMaterials.get(o)?.original||
-    (o===bodyRig?.mesh&&bodyRig.skinMaterials?bodyRig.skinMaterials:o.material===selectedClay?clay:o.material),
+    (isBodySurface(o)&&bodyRig.skinMaterials?bodyRig.skinMaterials:o.material===selectedClay?clay:o.material),
    geometryFor:o=>{
     const points=posedPoints(o),a=accessories.find(a=>a.mesh===o&&a.source);
-    if(s.quality&&o===bodyRig?.mesh)return smoothBody(o,points,s.quality,!!o.geometry.attributes.uv,shoulderSurface?.reference(o));
+    if(s.quality&&isBodySurface(o))return smoothBody(o,points,s.quality,!!o.geometry.attributes.uv,shoulderSurface?.reference(o));
     if(s.quality&&a&&!a.source.preserveDetail&&o.userData.detailSurface)return detailedGarment(o,points,s.quality,a.source.cut,a.folds,pose,o.getWorldScale(new T.Vector3()).x);
     return posedGeometry(o,points);
    }

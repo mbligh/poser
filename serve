@@ -34,7 +34,7 @@ RECORDS = {"equipment": {}, "projects": {}}
 # arbitrary checkout files just to serve newly added frontend modules.
 PUBLIC_FILES = frozenset({
     "/index.html", "/style.css", "/favicon.ico", "/app.js",
-    "/appearance.js", "/clothing.js", "/detail-shapes.js", "/equipment.js",
+    "/topology.js", "/appearance.js", "/clothing.js", "/detail-shapes.js", "/equipment.js",
     "/surface-detail.js", "/shoulder-assist.js", "/glb-export.js", "/rig-adapter.js", "/garment-extract.js", "/garment-mask.js",
 })
 

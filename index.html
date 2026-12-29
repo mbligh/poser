@@ -18,6 +18,7 @@
 <button data-model="makehuman">MakeHuman · anatomical</button>
 </div>
 <button id="import-glb" class="wide">+ Import rigged GLB</button>
+<div id="topology-control" hidden><label>Topology <select id="topology-select"><option value="">None (original HM08)</option></select></label><p class="muted" id="topology-note" aria-live="polite"></p></div>
 <details id="appearance" hidden open>
 <summary>Appearance</summary>
 <label>Skin <select id="skin-select"><option value="">Clay (untextured)</option></select></label>
@@ -158,7 +159,7 @@
 <div class="library-actions"><button id="cancel-project-open" type="button">Cancel</button></div>
 </dialog>
 <script type="module">
-import('./app.js?v=20261228-trouser-extract').catch(error=>{
+import('./app.js?v=20261228-topologies').catch(error=>{
   document.getElementById('status').textContent='Studio failed to load: '+error.message+'. Check the browser console; restart the Poser server after updating.';
   console.error('Poser startup failed:',error);
 });

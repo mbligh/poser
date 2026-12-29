@@ -64,7 +64,7 @@ export function posedGeometry(mesh,points=posedPoints(mesh)){
 
 // The root and print base are the only project geometry. Walk their visible
 // descendants, not the stage, so handles, lights, cameras and grid cannot leak.
-export function snapshotGLB(root,base,{materialFor=mesh=>mesh.material,geometryFor=posedGeometry,scale=1}={}){
+export function snapshotGLB(root,base,{materialFor=mesh=>mesh.material,geometryFor=posedGeometry,scale=1,include=()=>true}={}){
  const group=new T.Group();group.name='Poser project';group.scale.setScalar(scale);
  try{
   for(const parent of [root,base]){
@@ -73,7 +73,7 @@ export function snapshotGLB(root,base,{materialFor=mesh=>mesh.material,geometryF
    // updateMatrixWorld also refreshes SkinnedMesh.bindMatrixInverse.
    parent.updateMatrixWorld(true);
    parent.traverseVisible(o=>{
-    if(!o.isMesh||!o.geometry?.attributes.position)return;
+    if(!o.isMesh||!o.geometry?.attributes.position||!include(o))return;
     const geometry=geometryFor(o);
     const material=materialFor(o);
     if(!geometry.attributes.position.count||!(geometry.index?.count??geometry.attributes.position.count)){geometry.dispose();return;}

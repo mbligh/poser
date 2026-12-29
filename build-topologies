@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Convert the official MakeHuman 1.3.0 compiled CC0 proxy meshes (NumPy required)."""
+import argparse
+import gzip
+import json
+from pathlib import Path
+import numpy as np
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("source", type=Path, help="extracted makehuman/data/proxymeshes directory")
+args = parser.parse_args()
+out = Path(__file__).resolve().parent / "vendor/bundled/topologies"
+out.mkdir(parents=True, exist_ok=True)
+for name in ("female1605", "female_generic", "female_muscle_13442", "male1591",
+             "male_generic", "male_muscle_13290", "proxy741"):
+    path = args.source / name / name
+    with np.load(path.with_suffix(".mhpxy")) as mapping, np.load(path.with_suffix(".npz")) as mesh:
+        assert b"licenseCC0" in mapping["lic_str"].tobytes()
+        assert mapping["basemesh"].tobytes() == b"hm08"
+        assert len(mapping["weights"]) == len(mesh["coord"])
+        scales = np.column_stack((mapping["tmat_scale_idx"].reshape(3, 2), mapping["tmat_scale"]))
+        data = dict(refs=mapping["ref_vIdxs"].tolist(), weights=mapping["weights"].round(6).tolist(),
+                    offsets=mapping["offsets"].round(6).tolist(), scales=scales.tolist(),
+                    faces=mesh["fvert"].tolist(), faceUV=mesh["fuvs"].tolist(), uv=mesh["texco"].round(6).tolist())
+        # Limit JSON decimal precision without losing the source's precision.
+        def round_floats(x):
+            if isinstance(x, float): return round(x, 6)
+            if isinstance(x, list): return [round_floats(v) for v in x]
+            if isinstance(x, dict): return {k: round_floats(v) for k, v in x.items()}
+            return x
+        (out / (name + ".json.gz")).write_bytes(gzip.compress(json.dumps(round_floats(data), separators=(",", ":")).encode(), mtime=0))
+        print(name, len(data["refs"]), len(data["faces"]))

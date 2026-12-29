@@ -211,7 +211,7 @@ export function createShoulderSurface(rig,smoothBodyNormals=g=>g.computeVertexNo
    const state={geometry:g,position:pos,normal,positions:pos.array.slice(),normals:normal.array.slice()};states.set(mesh,state);
    for(const [i,d] of offsets)pos.setXYZ(i,pos.getX(i)+d.x,pos.getY(i)+d.y,pos.getZ(i)+d.z);
    pos.needsUpdate=true;
-   if(mesh===body)smoothBodyNormals(g);else g.computeVertexNormals();
+   if(mesh===body||g.userData.skinRefs)smoothBodyNormals(g);else g.computeVertexNormals();
    // Preserve original lighting outside the affected patch and its one-ring.
    const touched=new Set(offsets.keys()),idx=g.index?.array;
    if(idx)for(let i=0;i<idx.length;i+=3){

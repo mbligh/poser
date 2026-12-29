@@ -723,7 +723,7 @@ function poseAngles(j,q){
  return candidates.sort((a,b)=>score(a)-score(b))[0];
  function score(v){return v.reduce((sum,x,i)=>sum+(x-angleLimit(j,i,x))**2,0);}
 }
-function applyImportedPose(record,name,quaternions=false){
+function applyImportedPose(record,name,quaternions=false,stockId){
  if(!canUseStockPoses()||loading||extraction)throw Error('Pose import requires a supported anatomical figure.');
  if(!record||typeof record!=='object'||Array.isArray(record))throw Error('Invalid pose.');
  const held=gripSides(),extra=quaternions?record:record.extras,values=quaternions?record:record.pose;
@@ -736,6 +736,8 @@ function applyImportedPose(record,name,quaternions=false){
    if(!Array.isArray(input)||input.length!==(quaternions?4:3)||!input.every(Number.isFinite)||(quaternions&&Math.hypot(...input)<.001))throw Error('Invalid rotation: '+j.id);
    v=quaternions?poseAngles(j,new T.Quaternion(...input).normalize()):input;
   }
+  // The stock T-pose needs straight elbows in anatomical control space.
+  if(stockId==='tpose'&&/^lowerarm01\.[LR]$/.test(j.id))v=[v[0],v[1],0];
   const limited=v.map((x,i)=>angleLimit(j,i,x));
   if(limited.some((x,i)=>Math.abs(x-v[i])>.01))clamped++;
   planned.set(j,limited);
@@ -750,7 +752,7 @@ function applyImportedPose(record,name,quaternions=false){
  align();renderSliders();msg(name+' applied'+(clamped?' · '+clamped+' joint(s) limited':''));
 }
 $('apply-stock-pose').onclick=()=>{
- try{const id=$('stock-pose').value;if(id==='neutral'){resetPose();return;}const choice=canUseStockPoses()&&stockPoses?.find(p=>p.id===id);if(choice)applyImportedPose(bindPoseBVH(choice.bvh,stockFrames()).pose,choice.name,true);}
+ try{const id=$('stock-pose').value;if(id==='neutral'){resetPose();return;}const choice=canUseStockPoses()&&stockPoses?.find(p=>p.id===id);if(choice)applyImportedPose(bindPoseBVH(choice.bvh,stockFrames()).pose,choice.name,true,choice.id);}
  catch(e){msg(e.message);console.error(e);}
 };
 $('import-pose').onclick=()=>$('pose-file').click();

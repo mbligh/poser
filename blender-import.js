@@ -41,6 +41,54 @@ export async function readConversion(response, approve, progress=()=>{}) {
 const mib=bytes=>(bytes/1024**2).toFixed(1)+' MiB';
 const fmt=n=>Number(n).toLocaleString();
 
+const materialValue=v=>Array.isArray(v)?'['+v.map(materialValue).join(', ')+']':typeof v==='number'?String(Number(v.toFixed(5))):v??'unavailable';
+export function materialDiagnosticLines(data){
+ const lines=['','Material diagnostics (Blender '+data.blenderVersion+' → GLB)',
+  fmt(data.sourceCount)+' source materials on visible meshes · '+fmt(data.exportCount)+' exported materials',
+  'Matched by exact material name only; missing/duplicate names are not assumed to be the same material.',
+  'Blender 4.x Specular IOR Level 0.5 corresponds to glTF specular factor 1. Higher values can be encoded in linear specular colour.',
+  'Linked socket defaults are not evaluated shader values. GLB factors are defaults when omitted; textures multiply or otherwise modify them.'];
+ if(data.truncated)lines.push('Material diagnostics truncated to keep report size bounded.');
+ const source=data.source||[],exported=data.exported||[];
+ const names=new Set([...source,...exported].map(m=>m.name));
+ for(const name of names){
+  const originals=source.filter(m=>m.name===name),converted=exported.filter(m=>m.name===name);
+  lines.push('',name||'(Unnamed material)');
+  if(!originals.length||!converted.length)lines.push('  No exact-name counterpart in '+(!originals.length?'source':'GLB')+' report.');
+  if(originals.length>1||converted.length>1)lines.push('  Multiple exact-name records; correspondence is not unique.');
+  for(const m of originals){
+   lines.push('  Source Blender: '+(m.meshes.join(', ')||'no mesh names')+(m.meshCount>m.meshes.length?' (+'+(m.meshCount-m.meshes.length)+' more)':''));
+   if(m.surface?.length)lines.push('    Surface: '+m.surface.map(n=>n.node+' ('+n.type+')').join(', '));
+   if(m.properties)lines.push('    Material properties: '+Object.entries(m.properties).map(([k,v])=>k+' '+materialValue(v)).join(' · '));
+   for(const shader of m.principled){
+    lines.push('    '+shader.node+(shader.directSurface?' (direct surface)':' (not confirmed active)'));
+    for(const input of Object.values(shader.inputs)){
+     let detail=input.linked?'linked from '+input.from.node+' ('+input.from.type+' / '+input.from.socket+')':'value '+materialValue(input.default);
+     if(input.linked&&input.constant!=null)detail+=' · constant '+materialValue(input.constant);
+     else if(input.linked&&input.default!=null)detail+=' · socket default '+materialValue(input.default)+' (not evaluated)';
+     if(input.images?.length)detail+=' · images: '+input.images.join(', ');
+     if(input.incompleteTrace)detail+=' · incomplete graph trace';
+     lines.push('      '+input.socket+': '+detail);
+    }
+   }
+   for(const note of m.notes||[])lines.push('    Note: '+note);
+  }
+  for(const m of converted){
+   lines.push('  Exported GLB material #'+m.index+(m.unlit?' (unlit; specular not applicable)':''));
+   lines.push('    Specular factor: '+materialValue(m.specularFactor)+(m.specularFactorExplicit?'':' (implicit default)')+
+    ' · linear specular colour: '+materialValue(m.specularColorFactor)+(m.specularColorFactorExplicit?'':' (implicit default)')+
+    ' · KHR_materials_specular '+(m.specularExtension?'present':'absent'));
+   lines.push('    Roughness: '+materialValue(m.roughness)+' · metallic: '+materialValue(m.metallic)+' · IOR: '+materialValue(m.ior)+
+    ' · alpha: '+m.alphaMode+' · base colour: '+materialValue(m.baseColor));
+   for(const [key,ref] of Object.entries(m.textures||{}))lines.push('    '+key+' #'+ref.index+' (UV '+ref.texCoord+'): '+
+    (ref.images.map(i=>(i.name||'image #'+i.index)+(i.embedded?' (embedded)':'')).join(', ')||'no image reference'));
+   if(!Object.keys(m.textures||{}).length)lines.push('    No reported PBR texture references.');
+   if(m.extensions?.length)lines.push('    Extensions: '+m.extensions.join(', '));
+  }
+ }
+ return lines;
+}
+
 // Keep the diagnostic report independent of the changing status line so
 // a rejected import still exposes the conversion results.
 export function conversionDiagnostics(meta,length,settings,elapsed) {
@@ -89,6 +137,7 @@ export function conversionDiagnostics(meta,length,settings,elapsed) {
     (m.hiddenArmature?' (hidden armature)':''));
   }
  }
+ if(meta.materialDiagnostics)for(const line of materialDiagnosticLines(meta.materialDiagnostics))lines.push(line);
  const reasons=[];
  if(length>256*1024**2)reasons.push('GLB exceeds 256 MiB');
  if(meta.triangles>1500000)reasons.push('exported triangle count exceeds 1,500,000');
@@ -102,7 +151,17 @@ export function setupBlenderImport(loadGLB) {
  const $=id=>document.getElementById(id);
  const dialog=$('blender-dialog'), packages=$('blender-packages'), files=$('blender-models');
  const status=$('blender-status'), result=$('blender-warnings'), report=$('blender-report');
- const decision=$('blender-decision');
+ const decision=$('blender-decision'), downloadReport=$('blender-download-report');
+ let lastReport=null;
+ function retainReport(meta,settings){
+  lastReport={settings,metadata:meta};downloadReport.hidden=false;
+ }
+ downloadReport.onclick=()=>{
+  if(!lastReport)return;
+  const url=URL.createObjectURL(new Blob([JSON.stringify(lastReport,null,2)],{type:'application/json'}));
+  const a=document.createElement('a');a.href=url;a.download='poser-conversion-report.json';a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+ };
  const controls=['blender-directory-button','blender-file-button','blender-packages','blender-models','blender-triangles','blender-textures','blender-bake-morphs','blender-discard-morph-normals','blender-analyze','blender-convert'];
  let entries=[], available=false, dazAvailable=false, busy=false;
  const isDaz=()=>/\.duf$/i.test(files.value);
@@ -186,7 +245,7 @@ export function setupBlenderImport(loadGLB) {
   });
  }
  function convert(reportOnly){return run(async()=>{
-  report.textContent=result.textContent='';
+  report.textContent=result.textContent='';lastReport=null;downloadReport.hidden=true;
   status.textContent='Converting with Blender… Optimizing geometry and textures may take several minutes.';
   const settings={
    id:packages.value,file:files.value,targetTriangles:Number($('blender-triangles').value),
@@ -197,6 +256,7 @@ export function setupBlenderImport(loadGLB) {
   const response=await checked('/api/blender/convert',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...settings,reportOnly})});
   if(reportOnly){
    const meta=await response.json();
+   retainReport(meta,settings);
    report.textContent=conversionDiagnostics(meta,meta.glbBytes,settings,Date.now()-started).report;
    result.textContent=(meta.warnings||[]).join('\n');
    status.textContent='Analysis complete. GLB was not downloaded or loaded.';
@@ -206,6 +266,7 @@ export function setupBlenderImport(loadGLB) {
   const {data}=await readConversion(response,(meta,length)=>{
    summary=[meta.triangles==null?'':fmt(meta.triangles)+' triangles',mib(length)].filter(Boolean).join(' · ');
    const diagnostics=conversionDiagnostics(meta,length,settings,Date.now()-started);
+   retainReport(meta,settings);
    report.textContent=diagnostics.report;
    result.textContent=(meta.warnings||[]).join('\n');
    status.textContent='Converted: '+summary;

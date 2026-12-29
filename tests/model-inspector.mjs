@@ -134,6 +134,8 @@ const frame={camera:{position:[0,0,5]},sortObjects:true,list:{
 assert.equal(renderingParameters(viewportMaterial).depthWrite,false);
 assert.equal(renderingParameters(viewportMaterial).depthFunc,'LessEqualDepth');
 assert.equal(renderingParameters(viewportMaterial).transmission,.8);
+viewportMaterial.specularColor.setRGB(1.5,1.2,.9);
+assert.deepEqual(renderingParameters(viewportMaterial).specularColorLinear,[1.5,1.2,.9]);
 const report=renderingReport(info,o=>o.material,frame,new Set([coat]));
 assert.deepEqual(report.queue.map(q=>[q.position,q.name,q.pass]),[[2,'Body','opaque'],[3,'Buttons','opaque'],[4,'Jacket fabric','transmissive']]);
 assert.equal(report.queue[2].preview,true);

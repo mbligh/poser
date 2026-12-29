@@ -152,7 +152,10 @@ export function renderingParameters(m){
   ['blending',['NoBlending','NormalBlending','AdditiveBlending','SubtractiveBlending','MultiplyBlending','CustomBlending']]
  ])if(m[key]!==undefined)result[key]=enumName(m[key],values);
  if(m.color?.isColor)result.color='#'+m.color.getHexString();
- if(m.specularColor?.isColor)result.specularColor='#'+m.specularColor.getHexString();
+ if(m.specularColor?.isColor){
+  result.specularColor='#'+m.specularColor.getHexString();
+  result.specularColorLinear=m.specularColor.toArray(); // Preserve HDR values lost by hex formatting.
+ }
  result.textures=Object.fromEntries(Object.entries(m).filter(([,value])=>value?.isTexture).map(([key,value])=>[key,textureDescription(value)]));
  return result;
 }

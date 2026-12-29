@@ -93,6 +93,87 @@ class ImportTests(unittest.TestCase):
                 bi.conversion_options(options)
 
     @unittest.skipUnless(shutil.which("blender"), "Blender not installed")
+    def test_material_diagnostics(self):
+        fixture = self.storage / "material-fixture"
+        fixture.mkdir()
+        script = fixture / "create.py"
+        script.write_text("""
+import bpy, pathlib, sys
+root = pathlib.Path(sys.argv[-1])
+bpy.ops.wm.read_factory_settings(use_empty=True)
+for i, (name, value, linked) in enumerate([
+    ('Zero', 0, False), ('Quarter', .25, False), ('High', .75, False),
+    ('Default', .5, False), ('Linked', .1, True), ('Texture', .2, False),
+    ('Mixed shader', .2, False)
+]):
+    bpy.ops.mesh.primitive_cube_add(location=(i*3,0,0))
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    bpy.context.object.data.materials.append(m)
+    tree = m.node_tree
+    p = tree.nodes.get('Principled BSDF')
+    spec = p.inputs.get('Specular IOR Level') or p.inputs['Specular']
+    spec.default_value = value
+    p.inputs['Roughness'].default_value = .35
+    if linked:
+        n = tree.nodes.new('ShaderNodeValue')
+        n.outputs[0].default_value = value
+        tree.links.new(n.outputs[0],spec)
+    if name == 'Texture':
+        image = bpy.data.images.new('Specular image', width=2, height=2)
+        image.pixels[:] = [0.2,0.4,0.6,0.8]*4
+        image.pack()
+        node = tree.nodes.new('ShaderNodeTexImage')
+        node.image = image
+        tree.links.new(node.outputs['Alpha'],spec)
+    if name == 'Mixed shader':
+        mix = tree.nodes.new('ShaderNodeMixShader')
+        tree.links.new(p.outputs[0], mix.inputs[1])
+        tree.links.new(p.outputs[0], mix.inputs[2])
+        tree.links.new(mix.outputs[0], tree.nodes.get('Material Output').inputs['Surface'])
+bpy.ops.wm.save_as_mainfile(filepath=str(root/'materials.blend'))
+""")
+        subprocess.run(["blender", "-b", "--factory-startup", "-t", "2",
+                        "--python-exit-code", "1", "--python", str(script), "--", str(fixture)],
+                       check=True, capture_output=True, timeout=90)
+        blend = fixture / "materials.blend"
+        original = blend.read_bytes()
+        glb, report = fixture / "out.glb", fixture / "out.json"
+        meta = bi.convert(fixture, blend, glb, report, "blender")
+        materials = meta["materialDiagnostics"]
+        self.assertFalse(materials["truncated"])
+        src = {m["name"]: m for m in materials["source"]}
+        dst = {m["name"]: m for m in materials["exported"]}
+        self.assertEqual(materials["sourceCount"], 7)
+        def inputs(name):
+            return src[name]["principled"][0]["inputs"]
+        self.assertEqual(inputs("Zero")["specularLevel"]["default"], 0)
+        self.assertEqual(inputs("Quarter")["specularLevel"]["default"], .25)
+        self.assertAlmostEqual(inputs("Linked")["specularLevel"]["constant"], .1)
+        self.assertTrue(inputs("Linked")["specularLevel"]["linked"])
+        self.assertEqual(inputs("Texture")["specularLevel"]["images"], ["Specular image"])
+        self.assertFalse(src["Mixed shader"]["principled"][0]["directSurface"])
+        self.assertTrue(src["Mixed shader"]["notes"])
+        # Report actual GLB values and implicit defaults, not a guessed mapping.
+        data = glb.read_bytes()
+        n = struct.unpack_from("<I", data, 12)[0]
+        doc = json.loads(data[20:20+n])
+        for m in doc["materials"]:
+            actual = m.get("extensions", {}).get("KHR_materials_specular", {})
+            row = dst[m["name"]]
+            self.assertEqual(row["specularFactor"], actual.get("specularFactor", 1))
+            self.assertEqual(row["specularFactorExplicit"], "specularFactor" in actual)
+            self.assertEqual(row["specularColorFactor"], actual.get("specularColorFactor", [1,1,1]))
+        if inputs("Quarter")["specularLevel"]["socket"] == "Specular IOR Level":
+            self.assertEqual(dst["Zero"]["specularFactor"], 0)
+            self.assertAlmostEqual(dst["Quarter"]["specularFactor"], .5)
+            self.assertEqual(dst["High"]["specularColorFactor"], [1.5]*3)
+            self.assertEqual(dst["Default"]["specularFactor"], 1)
+            self.assertFalse(dst["Default"]["specularFactorExplicit"])
+            self.assertTrue(dst["Texture"]["textures"]["specularTexture"]["images"][0]["embedded"])
+        self.assertEqual(blend.read_bytes(), original)
+
+    @unittest.skipUnless(shutil.which("blender"), "Blender not installed")
     def test_http_conversion(self):
         fixture = self.storage / "fixture"
         fixture.mkdir()
@@ -206,6 +287,9 @@ bpy.ops.wm.save_as_mainfile(filepath=str(root/'unbound.blend'))
                 self.assertEqual(glb[:4], b"glTF")
                 length = struct.unpack_from("<I", glb, 12)[0]
                 doc = json.loads(glb[20:20+length])
+                self.assertEqual(metadata["materialDiagnostics"]["source"][0]["name"], "Textured")
+                self.assertEqual(metadata["materialDiagnostics"]["source"][0]["principled"][0]["inputs"]["baseColor"]["images"], ["skin.png"])
+                self.assertTrue(metadata["materialDiagnostics"]["exported"][0]["textures"]["baseColorTexture"]["images"][0]["embedded"])
                 self.assertTrue(doc.get("skins"), metadata)
                 self.assertFalse(any(n.get("name") == "HiddenHelper" for n in doc["nodes"]))
                 self.assertTrue(doc["images"][0]["bufferView"] >= 0)

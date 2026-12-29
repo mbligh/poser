@@ -7,6 +7,9 @@ import struct
 
 import bpy
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from material_diagnostics import inspect_source, material_report
+
 args = sys.argv[sys.argv.index("--") + 1:]
 root, blend, output, report = (pathlib.Path(p).resolve() for p in args[:4])
 settings = json.loads(args[4]) if len(args) > 4 else {}
@@ -17,7 +20,6 @@ discard_morph_normals = settings.get("discardMorphNormals", False)
 warnings = []
 daz_roots = []
 if blend.suffix.lower() == ".duf":
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     from daz_import import import_duf
     library = pathlib.Path(args[5]).resolve()
     addon = pathlib.Path(args[6]).absolute()
@@ -41,6 +43,14 @@ for library in bpy.data.libraries:
     path = absolute(library.filepath, library.parent)
     if not inside(path) or not path.is_file() or getattr(library, "is_missing", False):
         raise RuntimeError(f"Missing or external linked Blender library: {library.name}")
+
+# Capture shader settings before missing textures are removed or resized.
+try:
+    source_materials = inspect_source(bpy.context.scene.objects)
+except Exception as error:
+    # A diagnostic must not prevent an otherwise valid conversion.
+    source_materials = None
+    warnings.append(f"Could not inspect source materials: {error}")
 
 # Blender paths may be absolute from the author's computer, Windows paths,
 # or broken relative paths. Prefer exact in-package paths, then a unique
@@ -409,6 +419,12 @@ if not skin_export["skinnedNodes"]:
 images = doc.get("images", [])
 image_views = {image["bufferView"] for image in images if "bufferView" in image}
 image_bytes = sum(doc["bufferViews"][index]["byteLength"] for index in image_views)
+material_diagnostics = None
+if source_materials is not None:
+    try:
+        material_diagnostics = material_report(source_materials, doc, bpy.app.version_string)
+    except Exception as error:
+        warnings.append(f"Could not compare exported materials: {error}")
 report.write_text(json.dumps({"warnings": warnings, "triangles": triangles,
                               "vertices": vertices, "meshCount": len(doc.get("meshes", [])),
                               "morphTargetCount": morph_targets, "morphData": morph_data,
@@ -418,4 +434,5 @@ report.write_text(json.dumps({"warnings": warnings, "triangles": triangles,
                               "protectedLinkedTriangles": protected_linked,
                               "protectedOtherTriangles": protected_other,
                               "resizedTextures": resized, "skinBefore": skin_before,
-                              "skinAfter": skin_after, "skinExport": skin_export}), encoding="utf-8")
+                              "skinAfter": skin_after, "skinExport": skin_export,
+                              "materialDiagnostics": material_diagnostics}), encoding="utf-8")

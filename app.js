@@ -1497,7 +1497,7 @@ function refreshExtraction(recut){
    const positions=cutSegments(state.cut);
    state.line.geometry.dispose();state.line.geometry=new T.BufferGeometry().setAttribute('position',new T.Float32BufferAttribute(positions,3));
   }
-  const alignment=referenceAlignment(model,state.rig);state.alignment=alignment;
+  const alignment=referenceAlignment(model,state.rig,{correctTorso:$('reference-torso-correction').checked});state.alignment=alignment;
   const minimum=num('reference-minimum'),issues=referenceClearance(state.cut,alignment,minimum);
   const geometry=state.proxy.geometry,position=geometry.attributes.position,color=geometry.attributes.color;
   const normalColor=new T.Color(0xc7bba6),bad=new T.Color(0xff3535);
@@ -1536,6 +1536,7 @@ async function startExtraction(saved=null){
    }
    $('reference-folder').value=typeof saved.folder==='string'?saved.folder.slice(0,200):'';
   }
+  $('reference-torso-correction').checked=saved?.correctTorso!==false;
   const values=rig.values.map((value,i)=>Number.isFinite(saved?.values?.[i])?T.MathUtils.clamp(saved.values[i],0,100):value);
   deformShape(rig,values);
   $('reference-opacity-value').textContent=$('reference-opacity').value+'%';
@@ -1551,6 +1552,7 @@ $('stop-reference').onclick=()=>stopExtraction('Clothing fitting closed');
 $('reference-opacity').oninput=()=>{$('reference-opacity-value').textContent=$('reference-opacity').value+'%';refreshReferenceMaterials();};
 for(const id of ['reference-waist','reference-hem'])$(id).oninput=()=>refreshExtraction(true);
 $('reference-minimum').oninput=()=>refreshExtraction(false);
+$('reference-torso-correction').onchange=()=>refreshExtraction(false);
 $('save-reference').onclick=async()=>{
  const state=extraction;if(!state?.alignment)return;
  const name=$('reference-name').value.trim(),folder=$('reference-folder').value.trim();
@@ -1871,7 +1873,7 @@ $('library-file').onchange=async e=>{
 function download(data,name,type){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([data],{type}));a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
 function referenceRecord(){
  if(!extraction)return undefined;
- return {values:extraction.rig.values.slice(),details:{...extraction.rig.detailValues},name:$('reference-name').value,folder:$('reference-folder').value,
+ return {values:extraction.rig.values.slice(),details:{...extraction.rig.detailValues},correctTorso:$('reference-torso-correction').checked,name:$('reference-name').value,folder:$('reference-folder').value,
   ...Object.fromEntries(['waist','hem','minimum','relief','opacity'].map(id=>[id,num('reference-'+id)]))};
 }
 function projectRecord(){

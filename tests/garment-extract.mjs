@@ -186,9 +186,21 @@ for(const side of ['L','R'])for(const [a,b] of [['upperarm01','lowerarm01'],['lo
  }
 }
 for(const id of ['spine01','neck01']){
- assert(alignment.torso(point(id)).point.distanceTo(sourceBones.get(id).getWorldPosition(new T.Vector3()))<1e-6,'Torso centerline landmark '+id);
+ const mapped=alignment.torso(point(id)).point,dest=sourceBones.get(id).getWorldPosition(new T.Vector3());
+ assert(Math.abs(mapped.x-dest.x)<1e-6&&Math.abs(mapped.y-dest.y)<1e-6,'Torso height and lateral landmark '+id);
+ assert(Math.abs(mapped.z-dest.z)<.10*alignment.scale,'Bounded sagittal registration '+id);
 }
 
+if(/Sports_Female_02/i.test(process.argv[2])){
+ assert(alignment.registration.length>=10,'Source torso registration must locate usable sagittal sections');
+ const uncorrected=referenceAlignment(source,rig,{correctTorso:false});
+ const shifts=alignment.positions.map((p,i)=>p.clone().sub(uncorrected.positions[i]));
+ assert(shifts.every(d=>Math.abs(d.x)<1e-7&&Math.abs(d.y)<1e-7),'Registration translates in depth only');
+ assert(shifts.some(d=>d.z<-.045*alignment.scale),'Correction must reach the protruding chest/abdomen');
+ const middle=alignment.registration.filter(s=>s.t>.3&&s.t<.65);
+ assert(middle.every(s=>s.delta<-.035*alignment.scale),'The source thorax lies farther back relative to its pivots');
+ console.log('Torso registration samples (mm)',alignment.registration.map(s=>Math.round(s.delta*1000)).join(', '));
+}
 console.log('Reference workflow: cut line segments',cutLines.length/6,'clearance flags',flags.filter(Boolean).length,'adjusted garment vertices',ref.corrected,'mean roundtrip error (source units)',errors.reduce((a,b)=>a+b,0)/errors.length);
 assert(errors.filter(e=>e<.005*alignment.scale).length>exact.length*.5,'most outer sculpt should round trip without changing the source');
 assert(alignment.torso(point('head')).point.distanceTo(alignment.headAnchor)<1e-6);
@@ -201,6 +213,7 @@ const refBefore=refMesh.geometry.attributes.position.array.slice();
 rig.points=Float32Array.from(base,(v,i)=>i%3===0?v*.9:v);
 const narrower=referenceAlignment(source,rig);
 assert(narrower.positions.some((p,i)=>p.distanceTo(alignment.positions[i])>.005));
+assert.deepEqual(narrower.registration,alignment.registration,'Reference morphs must not change skeletal registration');
 const narrowRef=fitReferenceTrousers(seatSource,rig,narrower,{minimum:2});
 const narrowMesh=garment(rig,narrowRef.source);
 narrowMesh.userData.fit(0,.002);

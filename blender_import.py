@@ -171,13 +171,17 @@ def conversion_options(data):
     triangles = data.get("targetTriangles", 0)
     texture = data.get("maxTextureSize", 0)
     bake = data.get("bakeMorphs", False)
+    discard_normals = data.get("discardMorphNormals", False)
     if type(triangles) is not int or triangles != 0 and not 100 <= triangles <= 10_000_000:
         raise ValueError("Invalid triangle target (0 or 100–10000000).")
     if type(texture) is not int or texture not in (0, 512, 1024, 2048, 4096, 8192):
         raise ValueError("Invalid texture size.")
     if type(bake) is not bool:
         raise ValueError("Invalid Bake shape keys option.")
-    return {"targetTriangles": triangles, "maxTextureSize": texture, "bakeMorphs": bake}
+    if type(discard_normals) is not bool:
+        raise ValueError("Invalid Discard morph target normals option.")
+    return {"targetTriangles": triangles, "maxTextureSize": texture, "bakeMorphs": bake,
+            "discardMorphNormals": discard_normals}
 
 
 def convert(source, blend, output, report, blender, settings=None, report_only=False):

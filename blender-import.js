@@ -28,7 +28,7 @@ export async function readConversion(response, approve, progress=()=>{}) {
   const metadata=JSON.parse(new TextDecoder().decode(header));
   const length=metadata.glbBytes??(Number(response.headers.get('Content-Length'))-4-n);
   if(!Number.isSafeInteger(length)||length<12||length>0xffffffff)throw Error('Invalid converted GLB length.');
-  if(!await approve(metadata,length))throw new ImportCancelled('Import cancelled. Choose a smaller triangle budget or texture size and retry.');
+  if(!await approve(metadata,length))throw new ImportCancelled('Import cancelled. Adjust the triangle budget, texture size or morph options and retry.');
   const data=new Uint8Array(length);
   await fill(data,true);
   if(new DataView(data.buffer).getUint32(0,true)!==0x46546c67)throw Error('Invalid converted GLB.');
@@ -48,7 +48,8 @@ export function conversionDiagnostics(meta,length,settings,elapsed) {
   'Last conversion: '+settings.file,
   'Requested: '+(settings.targetTriangles?fmt(settings.targetTriangles)+' triangles':'original detail')+
     ' · '+(settings.maxTextureSize?fmt(settings.maxTextureSize)+' px textures':'original textures')+
-    ' · '+(settings.bakeMorphs?'bake shape keys':'preserve shape keys'),
+    ' · '+(settings.bakeMorphs?'bake shape keys':'preserve shape keys')+
+    (settings.discardMorphNormals?' · discard morph normals':' · preserve morph normals'),
   'GLB size: '+mib(length),
  ];
  if(Number.isFinite(meta.imageBytes))lines.push('Embedded images: '+mib(meta.imageBytes)+' · other GLB data: '+mib(Math.max(0,length-meta.imageBytes)));
@@ -60,6 +61,7 @@ export function conversionDiagnostics(meta,length,settings,elapsed) {
     fmt(meta.protectedLinkedTriangles||0)+' linked · '+fmt(meta.protectedOtherTriangles||0)+' other triangles');
  if(meta.vertices!=null)lines.push('Exported vertices: '+fmt(meta.vertices)+' · meshes: '+fmt(meta.meshCount));
  if(meta.morphTargetCount!=null)lines.push('Morph targets (per primitive): '+fmt(meta.morphTargetCount));
+ if(meta.morphData)lines.push('Morph data (dense accessor sizes): '+['position','normal','tangent'].map(k=>k+' '+mib(meta.morphData[k]?.bytes||0)).join(' · '));
  lines.push('Textures: '+(meta.imageCount!=null?fmt(meta.imageCount)+' embedded · ':'')+fmt(meta.resizedTextures||0)+' resized');
  lines.push('Conversion time: '+(elapsed/1000).toFixed(1)+' s');
  function skinLine(label,skin){
@@ -73,6 +75,7 @@ export function conversionDiagnostics(meta,length,settings,elapsed) {
   lines.push('','Skinning diagnostics');
   skinLine('Source Blender',meta.skinBefore);
   skinLine('After optimization',meta.skinAfter);
+  for(const rig of meta.skinBefore.armatures||[])lines.push('  Source rig '+rig.name+': '+fmt(rig.bones)+' bones · '+fmt(rig.deformBones)+' deform-enabled · '+fmt(rig.weightedBones)+' with positive mesh weights');
   const e=meta.skinExport;
   lines.push('Exported GLB: '+fmt(e.skins)+' skins · '+fmt(e.skinnedNodes)+' skinned nodes · '+fmt(e.skinnedMeshes)+' skinned meshes · '+fmt(e.joints)+' joints');
   lines.push('  '+fmt(e.weightedPrimitives)+' primitives with JOINTS/WEIGHTS · '+fmt(e.attributeVertices)+' vertices with skin attributes');
@@ -100,7 +103,7 @@ export function setupBlenderImport(loadGLB) {
  const dialog=$('blender-dialog'), packages=$('blender-packages'), files=$('blender-models');
  const status=$('blender-status'), result=$('blender-warnings'), report=$('blender-report');
  const decision=$('blender-decision');
- const controls=['blender-directory-button','blender-file-button','blender-packages','blender-models','blender-triangles','blender-textures','blender-bake-morphs','blender-analyze','blender-convert'];
+ const controls=['blender-directory-button','blender-file-button','blender-packages','blender-models','blender-triangles','blender-textures','blender-bake-morphs','blender-discard-morph-normals','blender-analyze','blender-convert'];
  let entries=[], available=false, busy=false;
  function sync(){
   for(const id of controls)$(id).disabled=busy;
@@ -160,7 +163,7 @@ export function setupBlenderImport(loadGLB) {
   });
  };
  function confirmLarge(reasons){
-  $('blender-decision-message').textContent=reasons.join('; ')+'. Loading may be slow or exhaust browser memory. Load anyway, or cancel and try a smaller texture size or triangle budget. Choose within two minutes.';
+  $('blender-decision-message').textContent=reasons.join('; ')+'. Loading may be slow or exhaust browser memory. Load anyway, or cancel and try a smaller texture size, triangle budget or morph optimization. Choose within two minutes.';
   decision.hidden=false;
   return new Promise((resolve,reject)=>{
    function finish(accepted){
@@ -181,7 +184,8 @@ export function setupBlenderImport(loadGLB) {
   status.textContent='Converting with Blender… Optimizing geometry and textures may take several minutes.';
   const settings={
    id:packages.value,file:files.value,targetTriangles:Number($('blender-triangles').value),
-   maxTextureSize:Number($('blender-textures').value),bakeMorphs:$('blender-bake-morphs').checked
+   maxTextureSize:Number($('blender-textures').value),bakeMorphs:$('blender-bake-morphs').checked,
+   discardMorphNormals:$('blender-discard-morph-normals').checked
   };
   const started=Date.now();
   const response=await checked('/api/blender/convert',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...settings,reportOnly})});

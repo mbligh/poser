@@ -11,6 +11,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -81,11 +82,13 @@ class ImportTests(unittest.TestCase):
         with patch.dict(os.environ, {"POSER_TEST_LIMIT": "0"}):
             with self.assertRaises(ValueError):
                 bi.limit_mib("POSER_TEST_LIMIT", 1024)
-        self.assertEqual(bi.conversion_options({}), {"targetTriangles": 0, "maxTextureSize": 0, "bakeMorphs": False})
+        self.assertEqual(bi.conversion_options({}), {"targetTriangles": 0, "maxTextureSize": 0, "bakeMorphs": False, "discardMorphNormals": False})
         self.assertEqual(bi.conversion_options({"bakeMorphs": True})["targetTriangles"], 0)
         self.assertTrue(bi.conversion_options({"bakeMorphs": True})["bakeMorphs"])
+        self.assertTrue(bi.conversion_options({"discardMorphNormals": True})["discardMorphNormals"])
+        self.assertFalse(bi.conversion_options({"discardMorphNormals": True})["bakeMorphs"])
         for options in [{"targetTriangles": -1}, {"targetTriangles": True}, {"targetTriangles": 10.5},
-                        {"maxTextureSize": 2000}, {"bakeMorphs": "true"}]:
+                        {"maxTextureSize": 2000}, {"bakeMorphs": "true"}, {"discardMorphNormals": "true"}]:
             with self.assertRaises(ValueError):
                 bi.conversion_options(options)
 
@@ -102,6 +105,14 @@ bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.object.armature_add()
 rig = bpy.context.object
 rig.name = 'TestRig'
+bpy.ops.object.mode_set(mode='EDIT')
+for name in ['UnusedDeform', 'Control']:
+    bone = rig.data.edit_bones.new(name)
+    bone.head = (0, 0, 1)
+    bone.tail = (0, 0, 2)
+    bone.parent = rig.data.edit_bones[0]
+bpy.ops.object.mode_set(mode='OBJECT')
+rig.data.bones['Control'].use_deform = False
 bpy.ops.mesh.primitive_cube_add()
 mesh = bpy.context.object
 mesh.name = 'MorphBody'
@@ -169,8 +180,17 @@ bpy.ops.wm.save_as_mainfile(filepath=str(root/'unbound.blend'))
             base = f"http://127.0.0.1:{server.server_port}/api/blender"
             def request(path="", body=None, content="application/json"):
                 r = urllib.request.Request(base + path, data=body, headers={"Content-Type": content})
-                with urllib.request.urlopen(r, timeout=120) as response:
-                    return response.read()
+                # The response can finish before the server deletes its
+                # temporary output and releases the shared conversion lock.
+                for attempt in range(20):
+                    try:
+                        with urllib.request.urlopen(r, timeout=120) as response:
+                            return response.read()
+                    except urllib.error.HTTPError as error:
+                        if path != "/convert" or error.code != 429 or attempt == 19:
+                            raise
+                        error.close()
+                        time.sleep(.1)
             try:
                 original = (fixture / "figure.blend").read_bytes()
                 info = json.loads(request("/upload", framed([("model/figure.blend", original),
@@ -202,6 +222,10 @@ bpy.ops.wm.save_as_mainfile(filepath=str(root/'unbound.blend'))
                 self.assertEqual(metadata["imageCount"], len(doc["images"]))
                 self.assertGreater(metadata["vertices"], 0)
                 self.assertGreater(metadata["morphTargetCount"], 0)
+                self.assertGreater(metadata["morphData"]["position"]["bytes"], 0)
+                self.assertGreater(metadata["morphData"]["normal"]["bytes"], 0)
+                self.assertEqual(metadata["skinBefore"]["armatures"], [
+                    {"name": "TestRig", "bones": 3, "deformBones": 2, "weightedBones": 1}])
                 self.assertEqual(metadata["skinBefore"]["weightedMeshes"], 1)
                 self.assertEqual(metadata["skinBefore"]["boundMeshes"], 1)
                 self.assertEqual(metadata["skinBefore"]["hiddenArmatureMeshes"], 1)
@@ -226,6 +250,24 @@ bpy.ops.wm.save_as_mainfile(filepath=str(root/'unbound.blend'))
                 self.assertLess(preserved["triangles"], full_triangles)
                 self.assertGreater(preserved["protectedMorphTriangles"], 100)
                 self.assertGreater(preserved["triangles"], 100)
+                # Drop only target normals, leaving shape positions, base normals,
+                # the rig and the triangle-count budget unchanged.
+                no_normals, doc, _ = reconvert(targetTriangles=100, maxTextureSize=512, discardMorphNormals=True)
+                self.assertEqual(no_normals["triangles"], preserved["triangles"])
+                self.assertEqual(no_normals["morphTargetCount"], preserved["morphTargetCount"])
+                # glTF can merge vertices that differed only in morph normals.
+                # The count of position targets should survive, not necessarily
+                # the same number of exported vertices/accessor bytes.
+                self.assertEqual(no_normals["morphData"]["position"]["accessors"],
+                                 preserved["morphData"]["position"]["accessors"])
+                self.assertGreater(no_normals["morphData"]["position"]["bytes"], 0)
+                self.assertEqual(no_normals["morphData"]["normal"]["bytes"], 0)
+                self.assertLess(no_normals["glbBytes"], preserved["glbBytes"])
+                self.assertEqual(no_normals["skinExport"]["skinnedMeshes"], 1)
+                targets = [target for m in doc["meshes"] for p in m["primitives"] for target in p.get("targets", [])]
+                self.assertTrue(targets)
+                self.assertTrue(all("POSITION" in target and "NORMAL" not in target for target in targets))
+                self.assertTrue(all("NORMAL" in p["attributes"] for m in doc["meshes"] for p in m["primitives"]))
                 # Bake morphs without reducing triangles; the same full-detail
                 # skin survives, but no editable morphs are exported.
                 baked, doc, _ = reconvert(targetTriangles=0, maxTextureSize=512, bakeMorphs=True)

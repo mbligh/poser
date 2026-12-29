@@ -5,12 +5,13 @@ import {setupBlenderImport,conversionDiagnostics} from '../blender-import.js';
 
 const MiB=1024**2;
 const diagnostics=conversionDiagnostics({triangles:234892,beforeTriangles:266674,afterTriangles:234892,
- imageBytes:320*MiB,imageCount:63,resizedTextures:63,protectedMorphTriangles:200000},
+ imageBytes:320*MiB,imageCount:63,resizedTextures:63,protectedMorphTriangles:200000,morphData:{position:{bytes:100*MiB},normal:{bytes:30*MiB}}},
  351.1*MiB,{file:'figure.blend',targetTriangles:100000,maxTextureSize:2048,bakeMorphs:false},3000);
 assert.match(diagnostics.report,/351.1 MiB/);
 assert.match(diagnostics.report,/320.0 MiB · other GLB data: 31.1 MiB/);
 assert.match(diagnostics.report,/above requested budget/);
 assert.match(diagnostics.report,/200,000 shape-key/);
+assert.match(diagnostics.report,/position 100.0 MiB · normal 30.0 MiB/);
 assert.deepEqual(diagnostics.reasons,['GLB exceeds 256 MiB']);
 
 class Element {
@@ -44,7 +45,8 @@ globalThis.fetch=async(url,options)=>{
  if(settings.reportOnly){
   assert.equal(settings.targetTriangles,0);
   assert.equal(settings.bakeMorphs,true);
-  const skin={meshCount:31,armatureCount:1,boundMeshes:20,enabledMeshes:20,weightedMeshes:20,weightedVertices:1000,details:[]};
+  assert.equal(settings.discardMorphNormals,true);
+  const skin={meshCount:31,armatureCount:1,boundMeshes:20,enabledMeshes:20,weightedMeshes:20,weightedVertices:1000,details:[],armatures:[{name:"Rig",bones:554,deformBones:200,weightedBones:150}]};
   return Response.json({...meta,skinBefore:skin,skinAfter:skin,skinExport:{skins:1,skinnedNodes:20,skinnedMeshes:20,joints:554,weightedPrimitives:20,attributeVertices:2000}});
  }
  let offset=0;
@@ -90,6 +92,7 @@ assert.equal(loaded,1);
 assert.match($('blender-status').textContent,/Imported/);
 assert.match($('blender-report').textContent,/1,600,000/);
 $('blender-bake-morphs').checked=true;
+$('blender-discard-morph-normals').checked=true;
 $('blender-triangles').value='0';$('blender-triangles').onchange();
 assert.equal($('blender-bake-morphs').checked,true);
 assert.equal($('blender-bake-morphs').disabled,false);
@@ -97,7 +100,9 @@ await $('blender-analyze').onclick();
 assert.equal(loaded,1,'analysis must not call the GLB loader');
 assert.match($('blender-status').textContent,/Analysis complete/);
 assert.match($('blender-report').textContent,/original detail · 1,024 px textures · bake shape keys/);
+assert.match($('blender-report').textContent,/discard morph normals/);
 assert.match($('blender-report').textContent,/Source Blender: 31 visible meshes/);
+assert.match($('blender-report').textContent,/Source rig Rig: 554 bones · 200 deform-enabled · 150 with positive mesh weights/);
 assert.match($('blender-report').textContent,/After optimization: 31 visible meshes/);
 assert.match($('blender-report').textContent,/Exported GLB: 1 skins · 20 skinned nodes/);
 console.log('Inline decision, report preservation, cancellation, explicit load, independent baking and analysis-only verified.');

@@ -13,6 +13,7 @@ settings = json.loads(args[4]) if len(args) > 4 else {}
 target = settings.get("targetTriangles", 0)
 texture_limit = settings.get("maxTextureSize", 0)
 bake_morphs = settings.get("bakeMorphs", False)
+discard_morph_normals = settings.get("discardMorphNormals", False)
 warnings = []
 if pathlib.Path(bpy.data.filepath).resolve() != blend:
     raise RuntimeError("Blender could not open the selected source file.")
@@ -148,6 +149,7 @@ def inspect_skinning(objects):
     result = dict(meshCount=len(meshes), armatureCount=sum(o.type == "ARMATURE" for o in objects),
                   boundMeshes=0, enabledMeshes=0, weightedMeshes=0, weightedVertices=0,
                   parentOnlyMeshes=0, hiddenArmatureMeshes=0, envelopeMeshes=0, details=[])
+    weighted_bones = {}
     for obj in meshes:
         mods = [m for m in obj.modifiers if m.type == "ARMATURE" and m.object and m.object.type == "ARMATURE"]
         parent_only = not mods and obj.parent and obj.parent.type == "ARMATURE"
@@ -161,8 +163,19 @@ def inspect_skinning(objects):
         names = {bone.name for mod in mods if mod.use_vertex_groups
                  for bone in mod.object.data.bones if bone.use_deform}
         indices = {group.index for group in obj.vertex_groups if group.name in names}
-        weighted = (sum(any(g.group in indices and g.weight > 0 for g in vertex.groups)
-                        for vertex in obj.data.vertices) if indices else 0)
+        weighted = 0
+        used_indices = set()
+        if indices:
+            for vertex in obj.data.vertices:
+                positive = {g.group for g in vertex.groups if g.group in indices and g.weight > 0}
+                if positive:
+                    weighted += 1
+                    used_indices.update(positive)
+        used_names = {group.name for group in obj.vertex_groups if group.index in used_indices}
+        for mod in mods:
+            if mod.use_vertex_groups:
+                weighted_bones.setdefault(mod.object, set()).update(
+                    bone.name for bone in mod.object.data.bones if bone.use_deform and bone.name in used_names)
         result["boundMeshes"] += bool(mods)
         result["enabledMeshes"] += enabled
         result["weightedMeshes"] += weighted > 0
@@ -174,6 +187,12 @@ def inspect_skinning(objects):
                                       enabled=enabled, hiddenArmature=hidden, envelope=envelope,
                                       parentOnly=bool(parent_only), weightedVertices=weighted,
                                       vertices=len(obj.data.vertices), matchingGroups=len(indices)))
+    result["armatures"] = [
+        dict(name=rig.name, bones=len(rig.data.bones),
+             deformBones=sum(bone.use_deform for bone in rig.data.bones),
+             weightedBones=len(weighted_bones.get(rig, set())))
+        for rig in objects if rig.type == "ARMATURE"
+    ]
     return result
 
 
@@ -313,7 +332,7 @@ if exposed:
     warnings.append(f"Temporarily exposed {exposed} hidden armature(s) required by visible meshes for GLB skinning.")
 
 options = dict(filepath=str(output), export_format="GLB", export_apply=apply_modifiers,
-               export_skins=True, export_morph=True, export_morph_normal=True,
+               export_skins=True, export_morph=True, export_morph_normal=not discard_morph_normals,
                export_animations=False, export_materials="EXPORT", use_visible=True)
 # The same exporter exists in Blender 3.6+; only request optional flags
 # when supported by the installed version.
@@ -335,15 +354,25 @@ with output.open("rb") as f:
         raise RuntimeError("GLB has no JSON chunk.")
     doc = json.loads(f.read(json_length))
 triangles = vertices = morph_targets = 0
+morph_accessors = {semantic: set() for semantic in ("POSITION", "NORMAL", "TANGENT")}
 for mesh in doc.get("meshes", []):
     for primitive in mesh.get("primitives", []):
         position = primitive.get("attributes", {}).get("POSITION")
         if position is not None:
             vertices += doc["accessors"][position]["count"]
         morph_targets += len(primitive.get("targets", []))
+        for morph in primitive.get("targets", []):
+            for semantic, accessors in morph_accessors.items():
+                if semantic in morph:
+                    accessors.add(morph[semantic])
         if primitive.get("mode", 4) == 4:
             accessor = primitive.get("indices", primitive["attributes"]["POSITION"])
             triangles += doc["accessors"][accessor]["count"] // 3
+# glTF morph deltas are VEC3 floats. Count unique logical accessor bytes
+# (dense decoded sizes, not necessarily on-disk bytes for sparse accessors).
+morph_data = {semantic.lower(): dict(accessors=len(indices),
+                   bytes=sum(doc["accessors"][index]["count"] * 3 * 4 for index in indices))
+              for semantic, indices in morph_accessors.items()}
 # A skeleton node alone is not a skin. Count actual node skin assignments
 # and mesh primitives with JOINTS/WEIGHTS accessor pairs in the exported GLB.
 skins = doc.get("skins", [])
@@ -374,7 +403,7 @@ image_views = {image["bufferView"] for image in images if "bufferView" in image}
 image_bytes = sum(doc["bufferViews"][index]["byteLength"] for index in image_views)
 report.write_text(json.dumps({"warnings": warnings, "triangles": triangles,
                               "vertices": vertices, "meshCount": len(doc.get("meshes", [])),
-                              "morphTargetCount": morph_targets,
+                              "morphTargetCount": morph_targets, "morphData": morph_data,
                               "imageCount": len(images), "imageBytes": image_bytes,
                               "beforeTriangles": before, "afterTriangles": after,
                               "protectedMorphTriangles": protected_morph,

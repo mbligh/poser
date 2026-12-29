@@ -179,7 +179,8 @@
 <label>Triangle budget <select id="blender-triangles"><option value="0">Original detail</option><option value="1000000">1,000,000 (very high)</option><option value="500000" selected>500,000 (high)</option><option value="250000">250,000 (balanced)</option><option value="100000">100,000 (light)</option><option value="50000">50,000 (very light)</option></select></label>
 <label>Maximum texture size <select id="blender-textures"><option value="0">Original size</option><option value="4096">4096 px</option><option value="2048" selected>2048 px</option><option value="1024">1024 px</option><option value="512">512 px</option></select></label>
 <label class="toggle"><input type="checkbox" id="blender-bake-morphs"> Bake shape keys (independent of triangle budget)</label>
-<p class="muted">Triangle targets apply to the whole figure. Bake shape keys removes editable morphs even with Original detail. Original sources are never modified. Analyze only converts on the server and returns diagnostics without loading the GLB.</p>
+<label class="toggle"><input type="checkbox" id="blender-discard-morph-normals"> Discard morph target normals</label>
+<p class="muted">Discarding morph normals retains editable shape keys and normal map textures, but may affect shading as morphs change. Triangle targets apply to the whole figure. Bake shape keys removes editable morphs even with Original detail. Original sources are never modified. Analyze only converts on the server and returns diagnostics without loading the GLB.</p>
 <p class="muted" id="blender-status" role="status"></p>
 <pre id="blender-report" aria-live="polite"></pre>
 <div id="blender-decision" hidden>

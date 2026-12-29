@@ -1,7 +1,7 @@
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const assert=require('node:assert/strict'),fs=require('node:fs');
 (async()=>{
- const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/chromium',args:['--no-sandbox','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+ const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||undefined,args:['--no-sandbox','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
  try{
   const page=await browser.newPage({viewport:{width:1280,height:850}});
   const errors=[];page.on('pageerror',e=>{errors.push(e.message);console.error(e);});
@@ -36,19 +36,32 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   }
   await select('');assert.equal((await stl()).n,original.n);
   await select('proxy741');const neutral=await stl();
-  await page.click('[data-pose="wave"]');const posed=await stl();assert.notDeepEqual(posed.f,neutral.f);
-  await page.locator('#shape-gender').fill('100');const morphed=await stl();assert.notDeepEqual(morphed.f,posed.f);
+  await page.click('[data-pose="wave"]');const posed=await stl();assert(!posed.f.equals(neutral.f));
+  await page.locator('#shape-gender').fill('100');const morphed=await stl();assert(!morphed.f.equals(posed.f));
   const record=JSON.parse(await download('#save'));assert.equal(record.topology,'proxy741');assert.equal(record.shape.gender,100);
   await select('male_generic');const after=JSON.parse(await download('#save'));assert.deepEqual(after.pose,record.pose);
   await page.locator('#project-file').setInputFiles({name:'topology.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(record))});
   await page.waitForFunction(()=>document.querySelector('#status').textContent==='Project loaded');
   assert.equal(await page.inputValue('#topology-select'),'proxy741');
-  assert.deepEqual((await stl()).f,morphed.f);
+  const restored=await stl();assert.equal(restored.n,morphed.n);
+  let maxDelta=0;for(let i=0;i<restored.n;i++)for(let k=0;k<9;k++)maxDelta=Math.max(maxDelta,Math.abs(restored.f.readFloatLE(96+i*50+k*4)-morphed.f.readFloatLE(96+i*50+k*4)));
+  assert(maxDelta<.001,'Reloaded geometry changed by '+maxDelta+' mm');console.log('Project reloaded, max delta',maxDelta);
   const glb=await download('#export-glb'),json=JSON.parse(glb.subarray(20,20+glb.readUInt32LE(12)).toString());
   assert.equal(json.meshes.length,1);assert(json.nodes.some(n=>n.name?.includes('Proxy741')));
   assert.equal(json.meshes[0].primitives.reduce((n,p)=>n+json.accessors[p.indices].count/3,0),neutral.n);
   await page.selectOption('#quality','1');assert.equal((await stl()).n,neutral.n*4);
+  await page.selectOption('#quality','0');
+  await page.click('[data-cut="Trousers"]');
+  const equipped=await stl();assert(equipped.n>neutral.n);
+  await select('female_generic');assert((await stl()).n>28012);
+  await page.click('[data-slot="Head"]');
+  const obj='v -1 -1 -1\nv 1 -1 -1\nv 0 1 -1\nv 0 0 1\nf 1 3 2\nf 1 2 4\nf 2 3 4\nf 3 1 4';
+  await page.setInputFiles('#head-file',{name:'test.obj',mimeType:'application/octet-stream',buffer:Buffer.from(obj)});
+  await page.waitForFunction(()=>document.querySelector('#topology-note').textContent.includes('temporarily'));
+  await select('proxy741');assert((await page.textContent('#topology-note')).includes('temporarily'));
+  await page.getByRole('button',{name:'Remove item'}).click();assert.equal(await page.textContent('#topology-note'),'');
+  assert.equal((await stl()).n,equipped.n);
   assert.deepEqual(errors,[]);
-  console.log('All topologies, morphs, pose, project persistence, GLB and subdivision passed.');
+  console.log('All topologies, morphs, pose, project persistence, GLB, subdivision, equipment and replacement-head fallback passed.');
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1);});

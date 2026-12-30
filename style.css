@@ -103,3 +103,11 @@ dialog [hidden]{display:none}
 .registration-meshes label span{overflow-wrap:anywhere;min-width:0}
 .registration-meshes select{flex:none;width:96px;font-size:11px}
 #detail-controls input[type=search]{width:100%;min-width:0;color:var(--text);background:var(--bg);border:1px solid #3b4858;border-radius:5px;padding:6px}
+
+/* Shared mesh tree: keep group actions visible even when collapsed. */
+.mesh-tree-line{display:flex;align-items:center;gap:3px;min-width:0}
+.mesh-tree-line>.inspector-row,.mesh-tree-line>label{flex:1;min-width:0}
+.mesh-tree-toggle,.mesh-tree-spacer{flex:0 0 16px;width:16px}
+.mesh-tree-toggle{padding:2px 0;line-height:1.2;font-size:12px}
+.mesh-tree-children{margin-left:9px;padding-left:6px;border-left:1px solid var(--line)}
+.mesh-tree-children[hidden]{display:none}

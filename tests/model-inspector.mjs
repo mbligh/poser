@@ -176,6 +176,19 @@ function exportCheck(name){
  const row=find(lookup('inspector-tree'),e=>e.tag==='div'&&e.children.some(c=>c.tag==='button'&&c.textContent===name));
  return find(row,e=>e.title==='Include in export subset');
 }
+// Group controls work while collapsed, and leaf overrides show a mixed state.
+let groupCheck=exportCheck('Jacket');groupCheck.checked=true;groupCheck.onchange();
+assert.equal(exportCheck('Buttons').checked,true);
+assert.equal(exportCheck('Jacket fabric').checked,true);
+let leafCheck=exportCheck('Buttons');leafCheck.checked=false;leafCheck.onchange();
+assert.equal(groupCheck.indeterminate,true);
+lookup('inspector-clear-subset').onclick();
+const groupRow=find(lookup('inspector-tree'),e=>e.tag==='div'&&e.children.some(c=>c.tag==='button'&&c.textContent==='Jacket'));
+const groupVisible=find(groupRow,e=>e.title==='Show in viewport');
+groupVisible.checked=false;groupVisible.onchange();
+assert.ok(!jacket.layers.isEnabled(0)&&!buttons.layers.isEnabled(0)&&mesh.layers.isEnabled(0));
+lookup('inspector-show-all').onclick();
+assert.equal(groupVisible.checked,true);
 let check=exportCheck('Jacket fabric');check.checked=true;check.onchange();
 lookup('inspector-search').value='Buttons';lookup('inspector-search').oninput();
 check=exportCheck('Buttons');check.checked=true;check.onchange();

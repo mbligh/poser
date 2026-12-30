@@ -54,6 +54,9 @@ function sourceMesh(label,scale){
  m.name=label;model.add(m);model.updateMatrixWorld(true);m.bind(new T.Skeleton(bones));return m;
 }
 const body=sourceMesh('Body',1.08),shirt=sourceMesh('Shirt',1.13),adapter=detectRigAdapter(model);
+body.userData.poserCollectionPaths=JSON.stringify([['Character']]);
+shirt.userData.poserCollectionPaths=JSON.stringify([['Character','Clothing']]);
+
 assert.equal(adapter?.id,'genesis9-v1');
 if(process.argv[2]){
  const glb=await new GLTFExporter().parseAsync(model,{binary:true});

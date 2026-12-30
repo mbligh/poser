@@ -1,3 +1,4 @@
+import { buildMeshTree, renderMeshTree } from './mesh-tree.js';
 import { setupBlenderImport } from './blender-import.js';
 import { createModelInspector } from './model-inspector.js';
 import { createImportedMaterialEditor } from './material-editor.js';
@@ -578,25 +579,36 @@ function renderRegistration(box){
  const submit=document.createElement('button');submit.className='wide primary';submit.textContent='Register selected body';
  const named=candidates.filter(c=>/\bbody\b|genesis.?9|genesis.?8|skin|flesh/i.test(c.name)&&!/cloth|shirt|trouser|boot|hair|eye|lash|brow|tear|mouth|teeth/i.test(c.name));
  const defaults=new Set((named.length?named:[candidates.slice().sort((a,b)=>b.vertices-a.vertices)[0]]).map(c=>c.id));
- const rows=candidates.map(c=>{
-  const label=document.createElement('label'),text=document.createElement('span');text.textContent=c.name+' #'+(c.id+1);text.title=c.vertices.toLocaleString()+' vertices';
-  const role=document.createElement('select');role.dataset.registrationMesh=c.id;role.setAttribute('aria-label',c.name+' registration role');
+ const roles=new Map(candidates.map(c=>[c.id,defaults.has(c.id)?'body':'none'])),rows=[];
+ renderMeshTree(list,buildMeshTree(model,candidates),{rowFor(node){
+  const label=document.createElement('label'),text=document.createElement('span'),c=node.record;
+  text.textContent=c?c.name+' #'+(c.id+1):node.name+' ('+node.records.length+')';
+  text.title=c?c.vertices.toLocaleString()+' vertices':node.path;
+  const role=document.createElement('select');
+  if(c)role.dataset.registrationMesh=c.id;else role.dataset.registrationGroup=node.key;
+  role.setAttribute('aria-label',node.name+(c?' registration role':' group registration role'));
   role.replaceChildren(new Option('Body','body'),new Option('Follow shape','follow'),new Option('Unchanged','none'));
-  role.value=defaults.has(c.id)?'body':'none';label.append(text,role);list.append(label);role.onchange=refresh;return {c,role};
- });
+  if(!c){const mixed=new Option('Mixed','mixed');mixed.disabled=true;role.append(mixed);}
+  label.append(text,role);rows.push({node,role});
+  role.onchange=()=>{for(const r of node.records)roles.set(r.id,role.value);refresh();};
+  return label;
+ }});
  function refresh(){
-  const body=rows.filter(r=>r.role.value==='body');submit.disabled=!body.length;
+  for(const {node,role} of rows){
+   const values=new Set(node.records.map(c=>roles.get(c.id)));role.value=values.size===1?[...values][0]:'mixed';
+  }
+  const body=candidates.filter(c=>roles.get(c.id)==='body');submit.disabled=!body.length;
   status.textContent=body.length+' body mesh'+(body.length===1?'':'es')+' selected';
-  if(check.checked)modelInspector.previewSubset(body.map(r=>r.c.mesh));
+  if(check.checked)modelInspector.previewSubset(body.map(c=>c.mesh));
  }
  check.onchange=()=>{if(check.checked)refresh();else modelInspector.clearSubsetPreview();};
  panel.ontoggle=()=>{if(!panel.open&&check.checked){check.checked=false;modelInspector.clearSubsetPreview();}};
  visible.onclick=()=>{
-  for(const {c,role} of rows)role.value=c.mesh.layers.isEnabled(0)?'body':'none';
+  for(const c of candidates)roles.set(c.id,c.mesh.layers.isEnabled(0)?'body':'none');
   refresh();
  };
  submit.onclick=async()=>{
-  const body=rows.filter(r=>r.role.value==='body').map(r=>r.c.id),follow=rows.filter(r=>r.role.value==='follow').map(r=>r.c.id);
+  const body=candidates.filter(c=>roles.get(c.id)==='body').map(c=>c.id),follow=candidates.filter(c=>roles.get(c.id)==='follow').map(c=>c.id);
   submit.disabled=true;status.textContent='Registering…';
   try{await registerBody({version:1,body,follow,values:{}});}
   catch(e){status.textContent=e.message;msg(e.message);console.error(e);submit.disabled=false;}

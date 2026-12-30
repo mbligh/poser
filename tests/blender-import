@@ -197,6 +197,11 @@ rig.data.bones['Control'].use_deform = False
 bpy.ops.mesh.primitive_cube_add()
 mesh = bpy.context.object
 mesh.name = 'MorphBody'
+outer = bpy.data.collections.new('Character')
+inner = bpy.data.collections.new('BodyParts')
+bpy.context.scene.collection.children.link(outer)
+outer.children.link(inner)
+inner.objects.link(mesh)
 bpy.ops.object.mode_set(mode='EDIT')
 bpy.ops.mesh.subdivide(number_cuts=10)
 bpy.ops.object.mode_set(mode='OBJECT')
@@ -291,6 +296,8 @@ bpy.ops.wm.save_as_mainfile(filepath=str(root/'unbound.blend'))
                 self.assertEqual(metadata["materialDiagnostics"]["source"][0]["principled"][0]["inputs"]["baseColor"]["images"], ["skin.png"])
                 self.assertTrue(metadata["materialDiagnostics"]["exported"][0]["textures"]["baseColorTexture"]["images"][0]["embedded"])
                 self.assertTrue(doc.get("skins"), metadata)
+                body_node = next(n for n in doc["nodes"] if n.get("name") == "MorphBody")
+                self.assertIn(["Character", "BodyParts"], json.loads(body_node["extras"]["poserCollectionPaths"]))
                 self.assertFalse(any(n.get("name") == "HiddenHelper" for n in doc["nodes"]))
                 self.assertTrue(doc["images"][0]["bufferView"] >= 0)
                 meshes = {m["name"]: m for m in doc["meshes"]}

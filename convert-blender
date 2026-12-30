@@ -355,6 +355,24 @@ options = dict(filepath=str(output), export_format="GLB", export_apply=apply_mod
 # The same exporter exists in Blender 3.6+; only request optional flags
 # when supported by the installed version.
 properties = bpy.ops.export_scene.gltf.get_rna_type().properties
+# Collection membership is independent of object parenting. Preserve paths
+# as node extras without introducing collection transforms into the rig.
+if "export_extras" in properties:
+    collection_paths = {}
+    def collect_paths(collection, path):
+        for obj in collection.objects:
+            collection_paths.setdefault(obj, []).append(path)
+        for child in collection.children:
+            collect_paths(child, path + [child.name])
+    collect_paths(bpy.context.scene.collection, [])
+    for obj, paths in collection_paths.items():
+        if obj.type != "MESH":
+            continue
+        try:
+            obj["poserCollectionPaths"] = json.dumps(paths)
+        except (RuntimeError, TypeError, AttributeError) as error:
+            warnings.append(f"{obj.name}: cannot preserve collection membership: {error}")
+    options["export_extras"] = True
 if "export_rest_position_armature" in properties:
     options["export_rest_position_armature"] = True
 if "export_influence_nb" in properties:

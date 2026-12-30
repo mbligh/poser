@@ -1,6 +1,7 @@
 // Inspect the loaded scene, not the original file format: names, geometry,
 // original materials and the exact Three.js runtime skeleton/weight bindings.
 import * as T from 'three';
+import {buildMeshTree,filterMeshTree,renderMeshTree} from './mesh-tree.js';
 
 const fmt=n=>Number(n).toLocaleString();
 const name=o=>String(o?.userData?.name||o?.name||o?.type||'Unnamed');
@@ -199,12 +200,13 @@ export function createModelInspector({panel,scene,materialFor,onViewChange,onSel
  const tree=$('inspector-tree'),summary=$('inspector-summary'),detail=$('inspector-details'),pose=$('inspector-pose-bone');
  const search=$('inspector-search'),mode=$('inspector-view');
  let model=null,info=null,visibility=null,selected=null,poseBone=null,rows=new Map(),downloading=false,subset=new Set();
+ let meshTree=[],expanded=new Set(),groupRecords=new Map();
  const subsetDownload=$('inspector-download-subset'),subsetClear=$('inspector-clear-subset'),renderOutput=$('inspector-render-output');
  const box=new T.Box3(),helper=new T.Box3Helper(box,0xffbc55);
  helper.visible=false;helper.renderOrder=100;helper.material.depthTest=false;scene.add(helper);
  function ensure(){
   if(info||!model)return;
-  info=inspectModel(model);visibility=createInspectorVisibility(info.meshes);
+  info=inspectModel(model);visibility=createInspectorVisibility(info.meshes);meshTree=buildMeshTree(model,info.meshes);
  }
  function updateSummary(){
   if(!info)return;
@@ -221,7 +223,7 @@ export function createModelInspector({panel,scene,materialFor,onViewChange,onSel
  }
  function updateHighlight(){
   helper.visible=false;
-  if(!panel.open||!selected||!info||selected.object.isBone)return;
+  if(!panel.open||!selected||!info||selected.object?.isBone)return;
   const meshes=selectedMeshes().filter(r=>!visibility.hidden.has(r)&&r.object.layers.isEnabled(0));
   if(!meshes.length)return;
   box.makeEmpty();model.updateMatrixWorld(true);
@@ -235,12 +237,14 @@ export function createModelInspector({panel,scene,materialFor,onViewChange,onSel
   }catch(e){console.warn('Cannot highlight selected geometry:',e);return;}
   helper.visible=!box.isEmpty()&&Number.isFinite(box.min.x)&&Number.isFinite(box.max.x);
  }
- function selectedMeshes(){return selected&&!selected.object.isBone?descendantMeshes(selected,info):[];}
+ function targets(r){return r.meshRecords??(r.object?.isBone?[]:r.vertices!=null?[r]:descendantMeshes(r,info));}
+ function selectedMeshes(){return selected?targets(selected):[];}
  function updateRows(){
   for(const [r,{button,check,exportCheck}] of rows){
    button.classList.toggle('active',r===selected);
-   if(check)check.checked=!visibility.hidden.has(r);
-   if(exportCheck)exportCheck.checked=subset.has(r);
+   const meshes=targets(r);
+   if(check){const count=meshes.filter(m=>!visibility.hidden.has(m)).length;check.checked=count===meshes.length;check.indeterminate=count>0&&count<meshes.length;}
+   if(exportCheck){const count=meshes.filter(m=>subset.has(m)).length;exportCheck.checked=count===meshes.length;exportCheck.indeterminate=count>0&&count<meshes.length;}
   }
   updateExportControls();
  }
@@ -266,7 +270,7 @@ export function createModelInspector({panel,scene,materialFor,onViewChange,onSel
  }
  function choose(record){
   onViewChange();selected=record;
-  if(record.object.isBone)onSelectBone(record.object);
+  if(record.object?.isBone)onSelectBone(record.object);
   if(visibility.isolated){
    const meshes=selectedMeshes();
    if(meshes.length)visibility.isolate(meshes);else visibility.unisolate();
@@ -276,20 +280,21 @@ export function createModelInspector({panel,scene,materialFor,onViewChange,onSel
  }
  function createRow(record){
   const row=element('div','','inspector-row'),button=element('button',record.name,'inspector-node');
-  button.type='button';button.title=record.type+' · '+path(record.object);
+  button.type='button';button.title=record.type+' · '+(record.path||path(record.object));
   button.onclick=()=>choose(record);button.setAttribute('aria-label',record.name+' ('+record.type+')');
   row.append(button);
-  const kind=element('small',record.object.isBone?'Bone':record.object.isSkinnedMesh?'Skin':record.object.isMesh?'Mesh':record.type);
+  const kind=element('small',record.object?.isBone?'Bone':record.object?.isSkinnedMesh?'Skin':record.object?.isMesh?'Mesh':record.type);
   row.append(kind);
   let check,exportCheck;
-  if(record.vertices!=null){
+  const meshes=targets(record);
+  if(meshes.length){
    check=element('input');check.type='checkbox';check.checked=!visibility.hidden.has(record);
    check.title='Show in viewport';check.setAttribute('aria-label','Show '+record.name);
-   check.onchange=()=>changeView(()=>visibility.set(record,!check.checked));
+   check.onchange=()=>changeView(()=>meshes.forEach(m=>visibility.set(m,!check.checked)));
    row.append(check);
    exportCheck=element('input');exportCheck.type='checkbox';exportCheck.checked=subset.has(record);
    exportCheck.title='Include in export subset';exportCheck.setAttribute('aria-label','Export '+record.name);
-   exportCheck.onchange=()=>{if(exportCheck.checked)subset.add(record);else subset.delete(record);updateRows();};
+   exportCheck.onchange=()=>{for(const m of meshes){if(exportCheck.checked)subset.add(m);else subset.delete(m);}updateRows();};
    row.append(exportCheck);
   }
   rows.set(record,{button,check,exportCheck});return row;
@@ -315,7 +320,15 @@ export function createModelInspector({panel,scene,materialFor,onViewChange,onSel
   if(!info)return;
   rows=new Map();tree.replaceChildren();
   const term=search.value.trim().toLowerCase();
-  if(mode.value==='hierarchy'&&!term){
+  if(mode.value==='meshes'){
+   const matches=filterMeshTree(meshTree,term);
+   if(!matches.length)tree.append(element('p','No matching objects.','muted'));
+   renderMeshTree(tree,matches,{expanded,searching:!!term,rowFor(n){
+    if(n.record)return createRow(n.record);
+    if(!groupRecords.has(n.key))groupRecords.set(n.key,{name:n.name,type:n.type,path:n.path,object:n.object,meshRecords:n.records});
+    return createRow(groupRecords.get(n.key));
+   }});
+  }else if(mode.value==='hierarchy'&&!term){
    tree.append(branch(info.byObject.get(model),true));
   }else{
    const list=mode.value==='meshes'?info.meshes:mode.value==='bones'?info.bones:info.nodes;
@@ -395,9 +408,9 @@ export function createModelInspector({panel,scene,materialFor,onViewChange,onSel
   detail.replaceChildren();
   if(!selected||!info){detail.append(element('p','Select a mesh or bone to inspect it.','muted'));return;}
   detail.append(element('strong',selected.name+' · '+selected.type));
-  detail.append(element('div',path(selected.object),'muted inspector-path'));
+  detail.append(element('div',(selected.path||path(selected.object)),'muted inspector-path'));
   const r=selected,o=r.object,meshes=selectedMeshes(),lines=[];
-  if(o.isBone)lines.push(...boneLines(o));
+  if(o?.isBone)lines.push(...boneLines(o));
   else if(r.vertices!=null){
    const w=r.weights;
    lines.push(fmt(r.vertices)+' vertices · '+fmt(r.triangles)+' triangles · '+fmt(r.morphs)+' morph target(s)');
@@ -460,7 +473,7 @@ export function createModelInspector({panel,scene,materialFor,onViewChange,onSel
  $('inspector-download-report').onclick=()=>{const report=captureRendering();if(report)onDownloadReport?.(report);};
  return {
   setModel(next){
-   visibility?.showAll();helper.visible=false;model=next;info=null;visibility=null;selected=null;poseBone=null;rows=new Map();subset=new Set();renderOutput.textContent='';updateExportControls();
+   visibility?.showAll();helper.visible=false;model=next;info=null;visibility=null;meshTree=[];expanded=new Set();groupRecords=new Map();selected=null;poseBone=null;rows=new Map();subset=new Set();renderOutput.textContent='';updateExportControls();
    panel.hidden=!model;panel.open=false;search.value='';mode.value='meshes';tree.replaceChildren();detail.replaceChildren();summary.textContent=pose.textContent='';
   },
   influencingBones(){ensure();return info?influencingBones(info):new Set();},

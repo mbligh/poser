@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+import * as T from 'three';
+import {buildMeshTree,filterMeshTree} from '../mesh-tree.js';
+const root=new T.Group(),jacket=new T.Group();jacket.name='Jacket';root.add(jacket);
+function mesh(name,parent=root){const m=new T.Mesh();m.name=name;parent.add(m);return m;}
+const body=mesh('Body'),fabric=mesh('Fabric',jacket),buttons=mesh('Buttons',jacket),zip=mesh('Zip',fabric);
+for(const o of [fabric,buttons,zip])o.userData.poserCollectionPaths=JSON.stringify([['Other'],['Clothing','Outerwear'],['Z','Other']]);
+const records=[body,fabric,buttons,zip].map((object,id)=>({object,name:object.name,id}));
+const tree=buildMeshTree(root,records),clothing=tree.find(n=>n.name==='Clothing');
+assert.deepEqual(clothing.records,records.slice(1));
+assert.equal(tree.length,2);
+const group=clothing.children[0].children[0];assert.equal(group.name,'Jacket');
+assert.equal(group.children[0].name,'Fabric');
+assert.deepEqual(group.children[0].records,[records[1],records[3]]);
+const leaves=nodes=>nodes.flatMap(n=>n.record?[n.record]:leaves(n.children));
+assert.deepEqual(leaves(tree).map(r=>r.id).sort(),[0,1,2,3]);
+const matches=filterMeshTree(tree,'buttons');
+assert.deepEqual(leaves(matches),[records[2]]);
+assert.deepEqual(matches[0].records,records.slice(1));
+assert.deepEqual(leaves(filterMeshTree(tree,'jacket')).map(r=>r.id).sort(),[1,2,3]);
+console.log('Mesh tree: real object ancestry, nested collection metadata, unique leaves, deterministic multiply-linked membership and ancestor-preserving search passed.');

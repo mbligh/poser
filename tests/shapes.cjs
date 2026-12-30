@@ -6,6 +6,11 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   const page=await browser.newPage({viewport:{width:1280,height:850}});
   const errors=[];
   page.on('pageerror',e=>{errors.push(e.message);console.error(e);});
+  // Read raw HM08 positions before posing, export or print processing.
+  await page.route('**/app.js*',async route=>{
+   const response=await route.fetch();
+   await route.fulfill({response,body:await response.text()+'\nwindow.clayPositions=()=>bodyRig.mesh.geometry.attributes.position.array;'});
+  });
   await page.goto(process.env.POSER_URL||'http://127.0.0.1:9789');
   const preset=page.locator('#shape-preset');
   await preset.waitFor({timeout:20000});
@@ -13,6 +18,33 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   assert.equal(await page.locator('[data-model]').getAttribute('data-model'),'makehuman');
   assert.equal(await page.textContent('#figure-name'),'MakeHuman · anatomical');
   assert.equal(await preset.inputValue(),'Human');
+  // Reference position hashes from the last pre-Genesis version e7b4834.
+  // Check endpoints and combined settings so Slender cannot couple to Build.
+  const original={
+   "50/50/50": "20ef3533fa81f92bf550425e493fd9a9615f6a367a6179350ab2c5e6b82cb212",
+   "0/50/50": "96074dd4940d0e8705115b6d0ff1871cacf4b82c41fae8a06b4047e6d9a8a4b1",
+   "100/50/50": "8da3bc7d59d1ba4644c5d1116c2760cbbaefe72f5dfa136be924b1bfc9147730",
+   "50/0/50": "10d87fb36358dabd5a8f77ea124a57f8e2a0004b22d1224102c6714bff9f7c57",
+   "50/100/50": "05c1bc3f50459b68adee5bc2789af6bc0a971bd1035eee2ae45fe996124141af",
+   "0/30/20": "8a3370cf6fffbb1e84fe4c8d0e28af7e2a2590abf21e08db26bdeff3f8c89309",
+   "100/30/20": "e61030ff41245ca265755cf54e83fc4e55f124975a448ad6970aa33bc70093f1",
+   "50/50/0": "6615bc88ecbd2dd9d440816be592f2212782ad02b0b606e9ec979394c8fc198b",
+   "50/50/100": "5d7f9cb0495b89607a9dcc083b00999659179802d4180bedfa34c007d6c4cdfa"
+};
+  const actual=await page.evaluate(async cases=>{
+   const result={};
+   for(const key of [...cases,'50/50/50']){
+    const values=key.split('/');
+    for(const [i,name] of ['gender','build','muscle'].entries()){
+     const input=document.querySelector('#shape-'+name);
+     input.value=values[i];input.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+    const digest=await crypto.subtle.digest('SHA-256',window.clayPositions());
+    result[key]=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
+   }
+   return result;
+  },Object.keys(original));
+  assert.deepEqual(actual,original);
   await page.uncheck('#repair');await page.uncheck('#base');
   async function download(selector){
    const result=page.waitForEvent('download');

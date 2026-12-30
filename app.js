@@ -423,11 +423,13 @@ function shapeTransform(rig,values,detailValues=rig.detailValues){
   add(sex+'young',Math.max(0,2*fraction-1)*(1-age));
   add(sex+'old',fraction*age);
   add(sex+(build<.5?'min':'max')+'weight',fraction*Math.abs(2*build-1));
-  const strength=fraction*muscleStrength(2*build-1,2*muscle-1);
-  if(muscle<.5){
+  // Only registered imports use the compensated Slender target. Keep
+  // native HM08 weight and muscle controls independent, including pivots.
+  if(rig.importedTransfer&&muscle<.5){
+   const strength=fraction*muscleStrength(2*build-1,2*muscle-1);
    add(sex+'minweight',strength*slenderBlend.thin);
    add(sex+'minmuscle',strength*slenderBlend.soft);
-  }else add(sex+'maxmuscle',strength);
+  }else add(sex+(muscle<.5?'min':'max')+'muscle',fraction*Math.abs(2*muscle-1));
   add(sex+'ideal',fraction*hero);
  }
  add('ears',ears);
@@ -514,7 +516,7 @@ function commonShapeField(box,field,value,change){
 // controls to preserve their seam smoothing and existing project geometry.
 function importedBodyEditor(reference,alignment,controller,record){
  const {base,indices,deltas,count,details}=reference;
- const rig={base,indices,deltas,count,details,pivots:{length:reference.pivots.length},detailValues:{},values:[]};
+ const rig={importedTransfer:true,base,indices,deltas,count,details,pivots:{length:reference.pivots.length},detailValues:{},values:[]};
  for(const [id,value] of Object.entries(record.details||{})){
   const field=details.fields.get(id);
   if(field&&Number.isFinite(value)&&value)rig.detailValues[id]=T.MathUtils.clamp(Math.round(value),field.min,100);
@@ -564,6 +566,7 @@ async function registerBody(record){
   finishDrag();clearDetailPreview();modelInspector.resetView();msg('Loading anatomical reference…');
   reference=(await gltfLoader().loadAsync('vendor/bundled/MakeHuman.glb')).scene;
   const rig=await loadShapeRig(reference);
+  rig.importedTransfer=true;
   if(model!==selectedModel||rigAdapter!==adapter)throw Error('Character changed during registration.');
   msg('Registering anatomical surfaces…');
   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));

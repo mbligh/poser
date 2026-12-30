@@ -6,7 +6,7 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {GLTFExporter} from 'three/addons/exporters/GLTFExporter.js';
 import {detectRigAdapter} from '../rig-adapter.js';
 import {referenceAlignment} from '../garment-extract.js';
-import {slenderBlend,muscleStrength,buildSurfaceMap,registrationCandidates,referenceSurface,fitReference,alignedDeltas,transferShapeFields,createRegisteredShape} from '../anatomical-shape.js';
+import {abdominalProfiles,abdominalWeights,slenderBlend,muscleStrength,buildSurfaceMap,registrationCandidates,referenceSurface,fitReference,alignedDeltas,transferShapeFields,createRegisteredShape} from '../anatomical-shape.js';
 import {posedPoints,snapshotGLB,disposeGLBSnapshot} from '../glb-export.js';
 
 globalThis.FileReader=class{async readAsArrayBuffer(blob){this.result=await blob.arrayBuffer();this.onloadend?.();}};
@@ -180,6 +180,38 @@ for(const muscle of [0,50,100])for(const build of [0,50,100]){
  }
 }
 joined.dispose();
+const profiles=abdominalProfiles(rig).map(f=>alignedDeltas(rig,alignment,f));
+const [abBody]=transferShapeFields([candidates[0]],adapter,surface,[...fields,...profiles],alignment.scale);
+for(const f of abBody.fields.slice(4)){
+ assert.equal(foldCount(f),0);
+ assert(f.some(x=>x>.001));
+}
+assert(Math.max(...abBody.fields[5])>Math.max(...abBody.fields[4]));
+assert(abdominalWeights(.9,1,1)[1]<abdominalWeights(.2,1,1)[1]);
+// Sample both rectus columns at HM08 rows above the navel. Distinct
+// peaks must survive the fitted projection and displacement regularization.
+for(const side of [-1,1]){
+ const depths=[];
+ for(const height of [.204,.24,.265,.29,.316]){
+  const target=new T.Vector3(.03*side,height,.15);
+  let best=Infinity,id;
+  indices.forEach((key,i)=>{
+   const d=new T.Vector3().fromArray(base,3*key).distanceTo(target);
+   if(d<best){best=d;id=i;}
+  });
+  depths.push(abBody.fields[5][id*3+2]);
+ }
+ console.log('Transferred abdominal profile (mm)',depths.map(d=>(d*1000).toFixed(2)));
+ assert(Math.min(depths[0],depths[2],depths[4])>Math.max(depths[1],depths[3])+.001);
+}
+const absControl=createRegisteredShape([abBody,transfer[1]],[0],[1]);
+const neutralSkin=body.geometry.attributes.position.array.slice(),neutralShirt=shirt.geometry.attributes.position.array.slice();
+absControl.set({abs:100});
+assert.notDeepEqual(body.geometry.attributes.position.array,neutralSkin);
+assert.deepEqual(shirt.geometry.attributes.position.array,neutralShirt);
+absControl.set({abs:0});
+assert.deepEqual(body.geometry.attributes.position.array,neutralSkin);
+absControl.dispose();
 const g=body.geometry,material=body.material,original=g.attributes.position.array.slice(),originalSkin=g.attributes.skinWeight,bind=body.skeleton.boneInverses.map(m=>m.toArray());
 const clothing=shirt.geometry.attributes.position.array.slice(),shirtOriginal=shirt.geometry;
 const control=createRegisteredShape([transfer[0]],[candidates[0].id]);
@@ -197,7 +229,7 @@ assert.notDeepEqual(posedPoints(body),beforePose);
 const snapshot=snapshotGLB(model,null);
 assert.deepEqual(snapshot.children.find(o=>o.name==='Body').geometry.attributes.position.array,posedPoints(body));disposeGLBSnapshot(snapshot);
 assert.deepEqual(body.skeleton.boneInverses.map(m=>m.toArray()),bind);
-assert.deepEqual(control.snapshot().values,{build:50,muscle:100});
+assert.deepEqual(control.snapshot().values,{build:50,muscle:100,abs:0});
 control.set({build:50,muscle:50});assert.deepEqual(body.geometry.attributes.position.array,original);
 assert.deepEqual(body.geometry.attributes.normal.array,g.attributes.normal.array);
 control.dispose();assert.equal(body.geometry,g);assert.equal(shirt.geometry,shirtOriginal);

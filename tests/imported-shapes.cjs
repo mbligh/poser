@@ -12,7 +12,7 @@ const {execFileSync}=require('node:child_process');
   await page.goto(process.env.POSER_URL||'http://127.0.0.1:9789');
   await page.locator('#shape-preset').waitFor({timeout:30000});
   assert.equal(await page.locator('#shape-preset').inputValue(),'Human');
-  assert.equal(await page.locator('#shape-controls input').count(),7);
+  assert.equal(await page.locator('#shape-controls input').count(),8);
   await page.locator('#glb-file').setInputFiles(fixture);
   await page.waitForFunction(()=>document.querySelector('#figure-name').textContent==='Imported GLB');
   assert.equal(await page.locator('#shape-preset').isVisible(),false);
@@ -63,7 +63,7 @@ const {execFileSync}=require('node:child_process');
   await page.locator('[data-model="makehuman"]').click();
   await page.locator('#shape-preset').waitFor({timeout:30000});
   assert.equal(await page.locator('#shape-preset').inputValue(),'Human');
-  assert.equal(await page.locator('#shape-controls input').count(),7);
+  assert.equal(await page.locator('#shape-controls input').count(),8);
   assert.deepEqual(errors,[]);
   console.log('Imported Body shape UI, search, preview invalidation, pose, export, reset, project roundtrip, legacy defaults and MakeHuman switch passed.');
  } finally {await browser?.close();fs.rmSync(tmp,{recursive:true,force:true});}

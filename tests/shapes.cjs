@@ -50,7 +50,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   assert(delta(posed,human)>1);
   await preset.selectOption('Dwarf');
   assert.equal(await page.locator('#sliders input').nth(2).inputValue(),'-75');
-  for(const id of ['gender','build','muscle','age','hero','ears','stature']){
+  for(const id of ['gender','build','muscle','age','hero','ears','stature','abs']){
    const before=await geometry();
    await page.locator('#shape-'+id).fill('57');
    assert(delta(before,await geometry())>.001,id);
@@ -59,7 +59,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   const section=page.locator('#detail-controls > details').filter({has:page.locator('summary', {hasText:/^Head$/})});
   assert(await section.count()===1);
   await section.locator('summary').first().click();
-  assert.equal(await page.locator('#shape-controls input').count(),7);
+  assert.equal(await page.locator('#shape-controls input').count(),8);
   const detailed=page.locator('[data-detail="head/head-scale-horiz"]');
   assert(await detailed.isVisible());
   const beforeDetail=await geometry();

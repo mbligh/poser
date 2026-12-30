@@ -2,7 +2,45 @@
 // The source mesh, skin, bind transforms and materials are not replaced.
 import * as T from 'three';
 
-export const commonShapeKeys=['build','muscle'];
+export const commonShapeKeys=['build','muscle','abs'];
+// Approximate paired rectus envelopes in neutral HM08 metres. Cache the
+// two endpoint depths on the canonical skin, independent of the posed mesh.
+// The central tendon and three curved intersections stay below the bellies.
+export function abdominalProfiles(rig){
+ if(rig.abdominal)return rig.abdominal;
+ const lean=new Float32Array(rig.base.length),strong=lean.slice();
+ const smooth=T.MathUtils.smoothstep,bell=x=>Math.exp(-x*x);
+ for(const id of new Set(rig.indices)){
+  const i=3*id,x=rig.base[i],u=Math.abs(x),y=rig.base[i+1],z=rig.base[i+2];
+  if(y<=.075||y>=.365||u>=.133||z<=.085)continue;
+  const mask=smooth(z,.085,.122)*smooth(y,.075,.145)*(1-smooth(y,.317,.365));
+  const width=.059+.012*smooth(y,.14,.29);
+  const edge=1-smooth(u,width-.019,width+.012);
+  const mid=bell(u/.011);
+  const t=u/width,side=Math.sign(x);
+  const lower=.181+.008*t*t+.002*side*t;
+  const middle=.239-.006*t+.004*side*t;
+  const upper=.292-.011*t*t-.003*side*t;
+  const bands=bell((y-lower)/.010)+bell((y-middle)/.011)+bell((y-upper)/.012);
+  const navel=bell(u/.016)*bell((y-.184)/.023);
+  const belly=(1-mid)*edge*Math.max(0,1-bands)*(1-.22*t*t);
+  const groove=edge*(.8*mid+.65*bands*(1-mid))+.45*bell((u-width)/.013);
+  const oblique=bell((u-width-.024)/.024)*(1-smooth(u,.104,.133));
+  const fade=mask*(1-navel)*(.2+.8*smooth(y,.145,.205));
+  // The lean profile has a flatter surface. Larger bellies push forward
+  // and slightly outwards, with a softer flank beyond the lateral border.
+  for(const [field,depth] of [[lean,.0035*belly-.0028*groove+.001*oblique],
+                            [strong,.010*belly-.0038*groove+.003*oblique]]){
+   field[i+2]=fade*depth;field[i]=field[i+2]*x*2.5;
+  }
+ }
+ return rig.abdominal=[lean,strong];
+}
+export function abdominalWeights(build,muscle,definition){
+ // Build is a proxy for soft tissue coverage, not a fat measurement.
+ const visibility=definition*(1-.88*T.MathUtils.smoothstep(build,.25,1));
+ return [visibility*(1-muscle),visibility*muscle];
+}
 // HM08's fixed-weight low-muscle target increases soft tissue volume.
 // Bias Slender toward Thin and taper its contribution as Build reaches
 // Thin, keeping the total thin-target coefficient at or below one.
@@ -159,7 +197,7 @@ export function fitReference(rig,alignment,body,adapter){
 // Regularize the transferred field, never the original imported vertices.
 // Limit changes across short edges where adjacent samples jump between
 // reference triangles on opposite sides of a crease.
-function regularize(graph,field,valid){
+function regularize(graph,field,valid,detail){
  const {nodes,ids}=graph,values=new Float64Array(nodes.length*3),counts=new Uint32Array(nodes.length);
  ids.forEach((id,i)=>{
   if(!valid[i])return;
@@ -167,7 +205,7 @@ function regularize(graph,field,valid){
   for(let k=0;k<3;k++)values[3*id+k]+=field[3*i+k];
  });
  nodes.forEach((node,i)=>{if(counts[i])for(let k=0;k<3;k++)values[3*i+k]/=counts[i];});
- diffuse(graph,values,5,.18);
+ diffuse(graph,values,detail ? 2 : 5,detail ? .72 : .18);
  const d=new T.Vector3(),a=new T.Vector3();
  for(let pass=0;pass<6;pass++){
   for(let i=0;i<nodes.length;i++)for(const j of nodes[i].edges){
@@ -190,10 +228,11 @@ export function referenceSurface(rig,alignment){
 
 // Map reference morph displacements through the aligned reference's local
 // Jacobian rather than copying absolute target surface positions.
-export function alignedDeltas(rig,alignment){
+export function alignedDeltas(rig,alignment,profile=null){
  const out=new Float32Array(rig.indices.length*3),v=new T.Vector3(),base=new T.Vector3();
  rig.indices.forEach((id,i)=>{
-  v.fromArray(rig.points,id*3).sub(base.fromArray(rig.base,id*3));
+  if(profile)v.fromArray(profile,id*3);
+  else v.fromArray(rig.points,id*3).sub(base.fromArray(rig.base,id*3));
   v.applyMatrix3(alignment.linears[i]).toArray(out,i*3);
  });
  return out;
@@ -242,7 +281,7 @@ export function transferShapeFields(candidates,adapter,nearest,referenceFields,s
   return {...candidate,fields:local,matched,weighted};
  });
  const graph=surfaceGraph(points,new T.Uint32BufferAttribute(indices,1),scale);
- for(const field of fields)regularize(graph,field,valid);
+ fields.forEach((field,i)=>regularize(graph,field,valid,i>=4));
  for(const {mesh,vertices,fields:local} of records){
   const linears=linearSkin(mesh);
   for(let i=0;i<vertices;i++){
@@ -281,15 +320,20 @@ export function createRegisteredShape(records,bodyIds,followIds=[]){
  // Release renderer-side buffers for replaced geometries; the CPU source
  // remains intact for reset, and any unmodified shared mesh can re-upload.
  for(const original of new Set(entries.map(r=>r.original)))original.dispose();
- const values={build:50,muscle:50};
+ const values={build:50,muscle:50,abs:0};
  function set(next={}){
   for(const key of commonShapeKeys)if(Number.isFinite(next[key]))values[key]=clamp(Math.round(next[key]),0,100);
   const a=(values.build-50)/50,b=(values.muscle-50)/50;
-  const active=a!==0||b!==0,p=new T.Vector3(),t=new T.Vector3();
+  const [lean,strong]=abdominalWeights(values.build/100,values.muscle/100,values.abs/100);
+  const active=a!==0||b!==0||values.abs!==0,p=new T.Vector3(),t=new T.Vector3();
   for(const r of entries){
    const g=r.g,pos=g.attributes.position.array,norm=g.attributes.normal.array,tangent=g.attributes.tangent;
    const f=r.fields[a<0?0:1],h=r.fields[b<0?2:3],aw=Math.abs(a),bw=muscleStrength(a,b);
    for(let i=0;i<pos.length;i++)pos[i]=r.base[i]+aw*f[i]+bw*h[i];
+   if(values.abs&&r.fields.length>=6){
+    const low=r.fields[4],high=r.fields[5];
+    for(let i=0;i<pos.length;i++)pos[i]+=lean*low[i]+strong*high[i];
+   }
    g.attributes.position.needsUpdate=true;
    if(active){
     g.computeVertexNormals();

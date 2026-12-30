@@ -3,7 +3,7 @@ import { setupBlenderImport } from './blender-import.js';
 import { createModelInspector } from './model-inspector.js';
 import { createImportedMaterialEditor } from './material-editor.js';
 import { createImportedShapes, morphSections } from './imported-shapes.js';
-import { slenderBlend, muscleStrength, commonShapeKeys, registrationCandidates, referenceSurface, fitReference, alignedDeltas, transferShapeFields, createRegisteredShape } from './anatomical-shape.js';
+import { abdominalProfiles, abdominalWeights, slenderBlend, muscleStrength, commonShapeKeys, registrationCandidates, referenceSurface, fitReference, alignedDeltas, transferShapeFields, createRegisteredShape } from './anatomical-shape.js';
 import { readGzipJSON, bindPoseBVH, poseRootRotation, poseRootRecord, referenceHandPose, retargetHandDelta, referenceBranchDelta } from './poses.js';
 import {topologies,loadTopology,createTopology} from './topology.js';
 import { clippedTrousers, fitTrousers, referenceAlignment, referenceClearance, cutSegments, fitReferenceTrousers, referenceJoints, sanitizeReferencePose, sanitizeReferenceOffsets, referenceOffsetLimit, sanitizeLegProfile } from './garment-extract.js';
@@ -363,14 +363,15 @@ const shapeFields = [
  ['stature','Height','Short','Tall'],
  ['age','Age','Young adult','Elderly'],
  ['hero','Proportions','Realistic','Heroic'],
- ['ears','Ear shape','Round','Pointed']
+ ['ears','Ear shape','Round','Pointed'],
+ ['abs','Abdominal definition','Original','Defined']
 ];
 const bodyPresets = {
- Human:    [50,50,50,50, 0, 0,  0],
- Elf:      [40,29,43,77, 0,25,100],
- Dwarf:    [70,78,78, 9,40,60,  0],
- Halfling: [45,62,32, 0, 5, 0, 38],
- Orc:      [82,70,98,69,15,96, 70]
+ Human:    [50,50,50,50, 0, 0,  0, 0],
+ Elf:      [40,29,43,77, 0,25,100, 0],
+ Dwarf:    [70,78,78, 9,40,60,  0, 0],
+ Halfling: [45,62,32, 0, 5, 0, 38, 0],
+ Orc:      [82,70,98,69,15,96, 70, 0]
 };
 let bodyRig=null,shapePack,detailPack,extraction=null,importedShapes=createImportedShapes(null),registeredShape=null;
 async function loadShapeRig(scene){
@@ -414,7 +415,7 @@ async function loadShapeRig(scene){
 function deformShape(rig,values){
  const {mesh,original,indices,pivots,deltas,count}=rig;
  rig.values=values.slice();
- const [gender,build,muscle,stature,age,hero,ears]=values.map(x=>x/100);
+ const [gender,build,muscle,stature,age,hero,ears,abs=0]=values.map(x=>x/100);
  const layers=[];
  function add(name,weight){if(weight)layers.push([deltas[name],weight/100000]);}
  // At the middle of the gender slider preserve the original neutral mesh.
@@ -432,6 +433,10 @@ function deformShape(rig,values){
  }
  add('ears',ears);
  const details=detailOffsets(rig.details,rig.detailValues,(count+pivots.length)*3);
+ if(abs){
+  const [low,high]=abdominalProfiles(rig),[lean,strong]=abdominalWeights(build,muscle,abs);
+  for(let i=0;i<low.length;i++)details[i]+=lean*low[i]+strong*high[i];
+ }
  const height=2*stature-1;
  function deform(point,index){
   const i=index*3;
@@ -528,12 +533,14 @@ async function registerBody(record){
    const alignment=referenceAlignment(model,rig,{bodyMeshes,correctTorso:true});
    const fitted=fitReference(rig,alignment,body,adapter);
    const nearest=referenceSurface(rig,fitted),fields=[];
-   for(const key of commonShapeKeys)for(const value of [0,100]){
+   for(const key of ['build','muscle'])for(const value of [0,100]){
     const values=bodyPresets.Human.slice();values[shapeFields.findIndex(f=>f[0]===key)]=value;deformShape(rig,values);
     fields.push(alignedDeltas(rig,alignment));
    }
-   const transfer=group=>transferShapeFields(group,adapter,nearest,fields,alignment.scale);
-   records=[...transfer(body),...follow.flatMap(c=>transfer([c]))];
+   // Followers track bulk, without embossing abdominal grooves into clothing.
+   const profiles=abdominalProfiles(rig).map(field=>alignedDeltas(rig,alignment,field));
+   records=transferShapeFields(body,adapter,nearest,[...fields,...profiles],alignment.scale);
+   for(const c of follow)records.push(...transferShapeFields([c],adapter,nearest,fields,alignment.scale));
    const matched=records.slice(0,body.length).reduce((n,r)=>n+r.matched,0);
    if(!matched)throw Error('No nearby anatomical surface correspondence; use a neutral standing figure and select its body.');
   }finally{
@@ -554,7 +561,7 @@ function renderRegistration(box){
    controller.set({[field[0]]:value});align();
   });
   const reset=document.createElement('button');reset.className='wide';reset.textContent='Reset body shape';
-  reset.onclick=()=>{if(busy||loading)return;controller.set({build:50,muscle:50});align();renderShape();};
+  reset.onclick=()=>{if(busy||loading)return;controller.set({build:50,muscle:50,abs:0});align();renderShape();};
   box.append(reset);
   const status=document.createElement('p');status.className='muted';
   const body=controller.entries.filter(r=>controller.snapshot().body.includes(r.id)),n=body.reduce((s,r)=>s+r.vertices,0),matched=body.reduce((s,r)=>s+r.matched,0);
@@ -614,7 +621,7 @@ function renderRegistration(box){
 function renderImportedShape(box,advanced){
  const controller=importedShapes,fields=controller.fields;
  renderRegistration(box);
- $('shape-note').textContent=registeredShape?'Build and musculature are relative to the original imported body (50 = original). Joint positions are unchanged; clothing following is approximate.':rigAdapter?'Register the bare body to enable standard build and musculature controls. Native shape keys are optional.':'This rig does not yet have a recognized anatomical mapping.';
+ $('shape-note').textContent=registeredShape?'Build and musculature start at 50. Abdominal definition adds relief to bare skin and softens as Build increases. Joint positions are unchanged; clothing following is approximate.':rigAdapter?'Register the bare body to enable standard build and musculature controls. Native shape keys are optional.':'This rig does not yet have a recognized anatomical mapping.';
  if(!fields.length){if(!rigAdapter)$('shape-note').textContent+=' No editable native shape keys.';return;}
  const nativePanel=shapeSubsection(advanced,'Detailed native adjustments');
  const filter=document.createElement('input');filter.type='search';filter.placeholder='Find morph…';filter.setAttribute('aria-label','Find morph');

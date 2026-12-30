@@ -50,7 +50,7 @@ function sagittalIndex(positions,indices,lo,hi,width,centerX){
  };
 }
 function median(values){const a=values.slice().sort((a,b)=>a-b),i=Math.floor(a.length/2);return a.length%2?a[i]:(a[i-1]+a[i])/2;}
-function torsoRegistration(model,rig,sourceMap,neutralMap,scale,sourceBones,refit=false){
+function torsoRegistration(model,rig,sourceMap,neutralMap,scale,sourceBones,refit=false,bodyMeshes=null){
  const ids=new Map([...sourceBones].map(([id,b])=>[b,id]));
  const srcHip=average(sourceMap.get('upperleg01.L'),sourceMap.get('upperleg01.R'));
  const refHip=average(neutralMap.get('upperleg01.L'),neutralMap.get('upperleg01.R'));
@@ -66,7 +66,7 @@ function torsoRegistration(model,rig,sourceMap,neutralMap,scale,sourceBones,refi
  if(!refit&&previous?.model===model&&previous.signature===signature)return previous.samples;
  const sourcePositions=[],sourceIndices=[];
  model.traverse(o=>{
-  if(!o.isSkinnedMesh||!o.geometry.attributes.position)return;
+  if(!o.isSkinnedMesh||!o.geometry.attributes.position||(bodyMeshes&&!bodyMeshes.has(o)))return;
   // Exclude hair and other independent accessories. A triangle is a torso
   // candidate if its skin weights belong mostly to spine/pelvis/neck or
   // upper thigh; this includes exposed skin and close-fitting garments.
@@ -221,7 +221,7 @@ function legProfileAt(samples,manual,a,b,y,z,scale){
 // The torso uses a shared anatomical centerline: Biped Spine1 is not at
 // the same anatomical height as HM08's waist, so matching names alone
 // would badly stretch the abdomen.
-export function referenceAlignment(model,rig,{correctTorso=true,refit=false,fitSamples=null,pose={},jointOffsets={},legSource=null,refitLegs=false,legSamples=null,correctLegs=true,legProfile=null}={}){
+export function referenceAlignment(model,rig,{correctTorso=true,refit=false,fitSamples=null,pose={},jointOffsets={},legSource=null,refitLegs=false,legSamples=null,correctLegs=true,legProfile=null,bodyMeshes=null}={}){
  model.updateMatrixWorld(true);
  const adapter=detectRigAdapter(model);
  if(!adapter)throw Error('A supported neutral humanoid source is required.');
@@ -260,8 +260,8 @@ export function referenceAlignment(model,rig,{correctTorso=true,refit=false,fitS
  if(fy.some((y,i)=>i&&y<=fy[i-1])||ty.some((y,i)=>i&&y<=ty[i-1]))throw Error('Use a neutral standing source model and plausible body dimensions.');
  const hipScale=to.L.hip.distanceTo(to.R.hip)/from.L.hip.distanceTo(from.R.hip);
  const shoulderScale=source('upperarm01.L').distanceTo(source('upperarm01.R'))/target('upperarm01.L').distanceTo(target('upperarm01.R'));
- const registration=correctTorso?(refit?torsoRegistration(model,rig,sourceMap,targetMap,scale,sourceBones,true):
-  sanitizeRegistration(fitSamples,scale)||torsoRegistration(model,rig,sourceMap,neutralMap,scale,sourceBones)):[],torsoSpan=source('neck01').y-th.y;
+ const registration=correctTorso?(refit?torsoRegistration(model,rig,sourceMap,targetMap,scale,sourceBones,true,bodyMeshes):
+  sanitizeRegistration(fitSamples,scale)||torsoRegistration(model,rig,sourceMap,neutralMap,scale,sourceBones,false,bodyMeshes)):[],torsoSpan=source('neck01').y-th.y;
  function torso(p){
   let k=0;while(k<fy.length-2&&p.y>fy[k+1])k++;
   const df=fy[k+1]-fy[k],dt=ty[k+1]-ty[k],t=(p.y-fy[k])/df;

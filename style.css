@@ -97,3 +97,9 @@ dialog [hidden]{display:none}
 #shape-controls input[type=search]{width:100%;min-width:0;color:var(--text);background:var(--bg);border:1px solid #3b4858;border-radius:5px;padding:6px}
 #detail-controls .joint-row span{min-width:0;overflow-wrap:anywhere}
 #detail-controls .joint-row output{flex:none;margin-left:6px}
+#body-registration{border-top:1px solid var(--line);padding-top:8px}
+.registration-meshes{max-height:260px;overflow:auto}
+.registration-meshes label{gap:4px;margin:5px 0}
+.registration-meshes label span{overflow-wrap:anywhere;min-width:0}
+.registration-meshes select{flex:none;width:96px;font-size:11px}
+#detail-controls input[type=search]{width:100%;min-width:0;color:var(--text);background:var(--bg);border:1px solid #3b4858;border-radius:5px;padding:6px}

@@ -2,6 +2,7 @@ import { setupBlenderImport } from './blender-import.js';
 import { createModelInspector } from './model-inspector.js';
 import { createImportedMaterialEditor } from './material-editor.js';
 import { createImportedShapes, morphSections } from './imported-shapes.js';
+import { commonShapeKeys, registrationCandidates, referenceSurface, alignedDeltas, transferShapeFields, createRegisteredShape } from './anatomical-shape.js';
 import { readGzipJSON, bindPoseBVH, poseRootRotation, poseRootRecord, referenceHandPose, retargetHandDelta, referenceBranchDelta } from './poses.js';
 import {topologies,loadTopology,createTopology} from './topology.js';
 import { clippedTrousers, fitTrousers, referenceAlignment, referenceClearance, cutSegments, fitReferenceTrousers, referenceJoints, sanitizeReferencePose, sanitizeReferenceOffsets, referenceOffsetLimit, sanitizeLegProfile } from './garment-extract.js';
@@ -370,7 +371,7 @@ const bodyPresets = {
  Halfling: [45,62,32, 0, 5, 0, 38],
  Orc:      [82,70,98,69,15,96, 70]
 };
-let bodyRig=null,shapePack,detailPack,extraction=null,importedShapes=createImportedShapes(null);
+let bodyRig=null,shapePack,detailPack,extraction=null,importedShapes=createImportedShapes(null),registeredShape=null;
 async function loadShapeRig(scene){
  if(!shapePack){
   const response=await fetch('vendor/bundled/shapes-v2.bin');
@@ -485,25 +486,134 @@ function shapeSubsection(container,label){
  const details=document.createElement('details'),summary=document.createElement('summary');
  summary.textContent=label;details.append(summary);container.append(details);return details;
 }
+// Use the same macro slider labels and endpoints for both character paths.
+function commonShapeField(box,field,value,change){
+ const [key,label,low,high]=field,wrapper=document.createElement('div');
+ const {el}=slider(wrapper,label,value,0,100,1,change);
+ el.id='shape-'+key;el.setAttribute('aria-description',low+' to '+high);
+ const ends=document.createElement('div');ends.className='shape-ends';
+ for(const caption of [low,high]){const span=document.createElement('span');span.textContent=caption;ends.append(span);}
+ wrapper.append(ends);box.append(wrapper);
+}
+async function registerBody(record){
+ if(loading||busy||extraction||!rigAdapter||registeredShape)throw Error('Return to the imported figure before registering the body.');
+ const selectedModel=model,adapter=rigAdapter,candidates=registrationCandidates(model,adapter);
+ if(record?.version!==1||!Array.isArray(record.body)||!Array.isArray(record.follow))throw Error('Invalid body registration.');
+ const body=candidates.filter(c=>record.body.includes(c.id)),follow=candidates.filter(c=>record.follow.includes(c.id)&&!record.body.includes(c.id));
+ if(!body.length)throw Error('Select at least one skinned body mesh.');
+ if(body.length!==new Set(record.body).size||follow.length!==new Set(record.follow).size)throw Error('Saved registration mesh selection no longer matches the source.');
+ if([...body,...follow].some(c=>c.mesh.geometry.morphAttributes.position?.length&&!c.mesh.geometry.morphTargetsRelative))throw Error('Absolute source morphs are unsupported; reimport with baked shape keys.');
+ busy=true;let reference;
+ try{
+  finishDrag();clearDetailPreview();modelInspector.resetView();msg('Loading anatomical reference…');
+  reference=(await gltfLoader().loadAsync('vendor/bundled/MakeHuman.glb')).scene;
+  const rig=await loadShapeRig(reference);
+  if(model!==selectedModel||rigAdapter!==adapter)throw Error('Character changed during registration.');
+  msg('Registering anatomical surfaces…');
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  if(model!==selectedModel||rigAdapter!==adapter)throw Error('Character changed during registration.');
+  const whole=root.quaternion.clone(),rotations=joints.map(j=>[j.object,j.object.quaternion.clone()]),native=importedShapes.snapshot();
+  let records;
+  try{
+   // Always map to the original neutral import, not the current pose or
+   // native morph overrides. Restore those exactly when computation ends.
+   root.quaternion.identity();for(const j of joints)j.object.quaternion.copy(j.rest);
+   importedShapes.reset();root.updateMatrixWorld(true);
+   const bodyMeshes=new Set(body.map(c=>c.mesh));
+   const alignment=referenceAlignment(model,rig,{bodyMeshes,correctTorso:true});
+   const nearest=referenceSurface(rig,alignment),fields=[];
+   for(const [index,value] of [[1,0],[1,100],[2,0],[2,100]]){
+    const values=bodyPresets.Human.slice();values[index]=value;deformShape(rig,values);
+    fields.push(alignedDeltas(rig,alignment));
+   }
+   records=[...body,...follow].map(c=>transferShapeFields(c,adapter,nearest,fields,alignment.scale));
+   const matched=records.slice(0,body.length).reduce((n,r)=>n+r.matched,0);
+   if(!matched)throw Error('No nearby anatomical surface correspondence; use a neutral standing figure and select its body.');
+  }finally{
+   root.quaternion.copy(whole);for(const [bone,q] of rotations)bone.quaternion.copy(q);
+   importedShapes.restore(native);root.updateMatrixWorld(true);
+  }
+  registeredShape=createRegisteredShape(records,body.map(c=>c.id),follow.map(c=>c.id));
+  registeredShape.set(record.values);align();renderShape();
+  msg('Body registered · build and muscularity ready');
+ }finally{if(reference)disposable(reference);busy=false;}
+}
+function renderRegistration(box){
+ if(!rigAdapter)return;
+ if(registeredShape){
+  const controller=registeredShape;
+  for(const field of shapeFields.filter(f=>commonShapeKeys.includes(f[0])))commonShapeField(box,field,controller.values[field[0]],value=>{
+   if(controller!==registeredShape||busy||loading||extraction)return;
+   controller.set({[field[0]]:value});align();
+  });
+  const reset=document.createElement('button');reset.className='wide';reset.textContent='Reset body shape';
+  reset.onclick=()=>{if(busy||loading)return;controller.set({build:50,muscle:50});align();renderShape();};
+  box.append(reset);
+  const status=document.createElement('p');status.className='muted';
+  const body=controller.entries.filter(r=>controller.snapshot().body.includes(r.id)),n=body.reduce((s,r)=>s+r.vertices,0),matched=body.reduce((s,r)=>s+r.matched,0);
+  status.textContent=Math.round(100*matched/Math.max(1,n))+'% of selected body vertices matched within the anatomical search distance. Original materials and skinning retained.';box.append(status);
+  const clear=document.createElement('button');clear.className='wide';clear.textContent='Clear body registration';
+  clear.onclick=()=>{if(busy||loading)return;controller.dispose();registeredShape=null;align();renderShape();};box.append(clear);return;
+ }
+ const candidates=registrationCandidates(model,rigAdapter);
+ if(!candidates.length)return;
+ const panel=shapeSubsection(box,'Register body meshes');
+ panel.id='body-registration';
+ const note=document.createElement('p');note.className='muted';note.textContent='Choose bare body meshes. Clothing can follow the transferred shape but is excluded from the anatomical fit.';
+ const visible=document.createElement('button');visible.className='wide';visible.textContent='Use visible meshes as body';
+ const preview=document.createElement('label');preview.className='toggle';
+ const check=document.createElement('input');check.type='checkbox';check.id='registration-preview';preview.append(check,'Preview body only');
+ const list=document.createElement('div');list.className='registration-meshes';
+ const status=document.createElement('p');status.className='muted';status.setAttribute('role','status');
+ const submit=document.createElement('button');submit.className='wide primary';submit.textContent='Register selected body';
+ const named=candidates.filter(c=>/\bbody\b|genesis.?9|genesis.?8|skin|flesh/i.test(c.name)&&!/cloth|shirt|trouser|boot|hair|eye|lash|brow|tear|mouth|teeth/i.test(c.name));
+ const defaults=new Set((named.length?named:[candidates.slice().sort((a,b)=>b.vertices-a.vertices)[0]]).map(c=>c.id));
+ const rows=candidates.map(c=>{
+  const label=document.createElement('label'),text=document.createElement('span');text.textContent=c.name+' #'+(c.id+1);text.title=c.vertices.toLocaleString()+' vertices';
+  const role=document.createElement('select');role.dataset.registrationMesh=c.id;role.setAttribute('aria-label',c.name+' registration role');
+  role.replaceChildren(new Option('Body','body'),new Option('Follow shape','follow'),new Option('Unchanged','none'));
+  role.value=defaults.has(c.id)?'body':'none';label.append(text,role);list.append(label);role.onchange=refresh;return {c,role};
+ });
+ function refresh(){
+  const body=rows.filter(r=>r.role.value==='body');submit.disabled=!body.length;
+  status.textContent=body.length+' body mesh'+(body.length===1?'':'es')+' selected';
+  if(check.checked)modelInspector.previewSubset(body.map(r=>r.c.mesh));
+ }
+ check.onchange=()=>{if(check.checked)refresh();else modelInspector.clearSubsetPreview();};
+ panel.ontoggle=()=>{if(!panel.open&&check.checked){check.checked=false;modelInspector.clearSubsetPreview();}};
+ visible.onclick=()=>{
+  for(const {c,role} of rows)role.value=c.mesh.layers.isEnabled(0)?'body':'none';
+  refresh();
+ };
+ submit.onclick=async()=>{
+  const body=rows.filter(r=>r.role.value==='body').map(r=>r.c.id),follow=rows.filter(r=>r.role.value==='follow').map(r=>r.c.id);
+  submit.disabled=true;status.textContent='Registering…';
+  try{await registerBody({version:1,body,follow,values:{}});}
+  catch(e){status.textContent=e.message;msg(e.message);console.error(e);submit.disabled=false;}
+ };
+ panel.append(note,visible,preview,list,status,submit);refresh();
+}
 function renderImportedShape(box,advanced){
  const controller=importedShapes,fields=controller.fields;
- $('shape-note').textContent=fields.length?'Imported shape keys: matching names and defaults are linked across meshes. Joint positions and clothing without matching keys do not adjust automatically. Pose correctives are manual, not driven.':'No editable shape keys in this model. Reconvert without Bake shape keys, or import a source containing morph targets.';
- if(!fields.length)return;
+ renderRegistration(box);
+ $('shape-note').textContent=registeredShape?'Build and musculature are relative to the original imported body (50 = original). Joint positions are unchanged; clothing following is approximate.':rigAdapter?'Register the bare body to enable standard build and musculature controls. Native shape keys are optional.':'This rig does not yet have a recognized anatomical mapping.';
+ if(!fields.length){if(!rigAdapter)$('shape-note').textContent+=' No editable native shape keys.';return;}
+ const nativePanel=shapeSubsection(advanced,'Detailed native adjustments');
  const filter=document.createElement('input');filter.type='search';filter.placeholder='Find morph…';filter.setAttribute('aria-label','Find morph');
- const reset=document.createElement('button');reset.className='wide';reset.textContent='Reset to imported shape';
- const count=document.createElement('p');count.className='muted';
- box.append(filter,reset,count);
+ const reset=document.createElement('button');reset.className='wide';reset.textContent='Reset native morphs';
+ const count=document.createElement('p'),groups=document.createElement('div');count.className='muted';
+ nativePanel.append(filter,reset,count,groups);
  function draw(){
-  advanced.replaceChildren();
+  groups.replaceChildren();
   const query=filter.value.trim().toLowerCase(),matches=fields.filter(f=>[f.name,f.label,f.section,...f.meshNames].some(s=>s.toLowerCase().includes(query)));
   count.textContent=matches.length+' of '+fields.length+' morph controls';
   for(const section of morphSections){
    const group=matches.filter(f=>f.section===section);if(!group.length)continue;
-   const container=shapeSubsection(advanced,section+' ('+group.length+')');container.open=Boolean(query)||section==='General';
+   const container=shapeSubsection(groups,section+' ('+group.length+')');container.open=Boolean(query)||section==='General';
    for(const f of group){
     const field=document.createElement('div');
     const {el}=slider(field,f.label,f.value,f.min,f.max,.01,value=>{
-     if(controller!==importedShapes||loading||extraction)return;
+     if(controller!==importedShapes||loading||busy||extraction)return;
      controller.set(f.id,value);align();
     });
     el.dataset.morph=f.id;el.title=(f.name||f.label)+' · Imported: '+f.baseline+' · '+f.meshNames.join(', ');
@@ -512,8 +622,8 @@ function renderImportedShape(box,advanced){
   }
  }
  filter.oninput=draw;
- reset.onclick=()=>{if(controller!==importedShapes||loading||extraction)return;controller.reset();align();draw();};
- draw();
+ reset.onclick=()=>{if(controller!==importedShapes||loading||busy||extraction)return;controller.reset();align();draw();};
+ nativePanel.ontoggle=()=>{if(nativePanel.open&&!groups.childElementCount)draw();};
 }
 function renderShape(){
  const rig=extraction?.rig||bodyRig;
@@ -531,20 +641,9 @@ function renderShape(){
  menu.lastChild.disabled=true;
  syncPreset();
  menu.onchange=()=>{rig.detailValues={};editShape(bodyPresets[menu.value]);renderShape();};
- shapeFields.forEach(([key,label,low,high],i)=>{
-  const field=document.createElement('div');
-  slider(field,label,rig.values[i],0,100,1,value=>{
-   const values=rig.values.slice();values[i]=value;
-   editShape(values);syncPreset();
-  });
-  const input=field.querySelector('input');
-  input.id='shape-'+key;input.setAttribute('aria-description',low+' to '+high);
-  const ends=document.createElement('div');ends.className='shape-ends';
-  for(const caption of [low,high]){
-   const span=document.createElement('span');span.textContent=caption;ends.append(span);
-  }
-  field.append(ends);box.append(field);
- });
+ shapeFields.forEach((field,i)=>commonShapeField(box,field,rig.values[i],value=>{
+  const values=rig.values.slice();values[i]=value;editShape(values);syncPreset();
+ }));
  function addField(container,f){
   const field=document.createElement('div');
   slider(field,f.label,rig.detailValues[f.id]||0,f.min,100,1,value=>{
@@ -683,7 +782,7 @@ async function changeModel(type,data=null,adapterMode='auto'){
   if(adapterMode!=='auto'&&adapterMode!=='native-v1'&&adapter?.id!==adapterMode)throw Error('Saved anatomical rig mapping is unavailable for this GLB.');
   const rig=type==='makehuman'?await loadShapeRig(next):null;
   modelInspector.setModel(null);
-  if(model){stopExtraction();clearDetailPreview();releaseSkin(bodyRig?.skinMaterials);root.remove(model);disposable(model);releaseGLBMaterials();}
+  if(model){stopExtraction();clearDetailPreview();registeredShape?.dispose();registeredShape=null;releaseSkin(bodyRig?.skinMaterials);root.remove(model);disposable(model);releaseGLBMaterials();}
   root.clear();model=next;kind=type;glbData=data;accessories=[];selected=null;currentProjectName=currentProjectFolder='';
   glbAppearance={clay:false,relief:.15};
   root.add(model);model.traverse(o=>{if(o.isMesh){if(kind==='glb')setupGLBMaterials(o);else o.material=clay;o.frustumCulled=false;}});
@@ -2224,7 +2323,7 @@ function referenceRecord(){
   ...Object.fromEntries(['waist','hem','minimum','relief','opacity'].map(id=>[id,num('reference-'+id)]))};
 }
 function projectRecord(){
- if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,rigAdapter:kind==='glb'?(rigAdapter?.id||'native-v1'):undefined,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,topology:bodyRig?bodyRig.topologyId||'':undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,glbMaterialOverrides:kind==='glb'?glbMaterialEditor.snapshot():undefined,glbMorphs:kind==='glb'?importedShapes.snapshot():undefined,extractionReference:referenceRecord(),mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),poseExtras:canUseStockPoses()?extraPose():undefined,figureRotation:wholeControl.values.slice(),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
+ if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,rigAdapter:kind==='glb'?(rigAdapter?.id||'native-v1'):undefined,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,topology:bodyRig?bodyRig.topologyId||'':undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,glbMaterialOverrides:kind==='glb'?glbMaterialEditor.snapshot():undefined,glbMorphs:kind==='glb'?importedShapes.snapshot():undefined,anatomicalShape:kind==='glb'?registeredShape?.snapshot():undefined,extractionReference:referenceRecord(),mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),poseExtras:canUseStockPoses()?extraPose():undefined,figureRotation:wholeControl.values.slice(),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
 }
 let currentProjectName='',currentProjectFolder='';
 function saveProject(){
@@ -2298,6 +2397,7 @@ async function applyProject(p){if(p.version!==1||!Object.hasOwn(names,p.kind))th
   // Old projects retain their original undisplaced STL by default.
   glbAppearance.relief=Number.isFinite(p.glbAppearance?.relief)?T.MathUtils.clamp(p.glbAppearance.relief,0,.5):0;
   glbMaterialEditor.restore(p.glbMaterialOverrides);
+  if(p.anatomicalShape)await registerBody(p.anatomicalShape);
   importedShapes.restore(p.glbMorphs);renderShape();
   renderGLBAppearance();
  }

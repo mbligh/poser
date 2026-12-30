@@ -466,6 +466,8 @@ export function createModelInspector({panel,scene,materialFor,onViewChange,onSel
   influencingBones(){ensure();return info?influencingBones(info):new Set();},
   setPoseBone(bone){poseBone=bone;if(panel.open&&model){ensure();updatePose();}},
   updateHighlight,
+  previewSubset(meshes){ensure();if(!info)return;const chosen=new Set(meshes);changeView(()=>visibility.isolate(info.meshes.filter(r=>chosen.has(r.object))));},
+  clearSubsetPreview(){if(info&&visibility.isolated)changeView(()=>visibility.unisolate());},
   resetView(){visibility?.showAll();selected=null;helper.visible=false;if(info){updateRows();updateSummary();updateDetail();}},
  };
 }

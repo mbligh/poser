@@ -12,7 +12,7 @@ import threading
 import uuid
 import zipfile
 
-MAX_BYTES = 2 * 1024**3
+MAX_BYTES = 4 * 1024**3
 MAX_FILES = 10000
 SOURCE_SUFFIXES = {".blend", ".duf"}
 MAX_MANIFEST = 4 * 1024**2
@@ -119,7 +119,7 @@ def list_packages(storage):
 
 def upload(storage, stream, length):
     if not 4 < length <= MAX_BYTES + MAX_MANIFEST + 4:
-        raise ValueError("Upload exceeds 2 GiB or is empty.")
+        raise ValueError("Upload exceeds 4 GiB or is empty.")
     manifest_size = struct.unpack(">I", read_exact(stream, 4))[0]
     if not 0 < manifest_size <= min(MAX_MANIFEST, length - 4):
         raise ValueError("Invalid upload manifest length.")
@@ -137,7 +137,7 @@ def upload(storage, stream, length):
         paths.add(name)
         total += size
     if total > MAX_BYTES or total != length - manifest_size - 4:
-        raise ValueError("Upload size does not match manifest or exceeds 2 GiB.")
+        raise ValueError("Upload size does not match manifest or exceeds 4 GiB.")
     root = packages_root(storage)
     label = pathlib.PurePosixPath(files[0]["path"].split("/")[0]).stem
     ident = (re.sub(r"[^a-zA-Z0-9_-]+", "-", label).strip("-")[:80] or "model") + "-" + uuid.uuid4().hex[:12]

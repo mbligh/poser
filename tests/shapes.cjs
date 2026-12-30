@@ -9,7 +9,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   // Read raw HM08 positions before posing, export or print processing.
   await page.route('**/app.js*',async route=>{
    const response=await route.fetch();
-   await route.fulfill({response,body:await response.text()+'\nwindow.clayPositions=()=>bodyRig.mesh.geometry.attributes.position.array;'});
+   await route.fulfill({response,body:await response.text()+'\nwindow.switchTopology=chooseTopology;window.clayPositions=()=>bodyRig.mesh.geometry.attributes.position.array;'});
   });
   await page.goto(process.env.POSER_URL||'http://127.0.0.1:9789');
   const preset=page.locator('#shape-preset');
@@ -45,6 +45,46 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
    return result;
   },Object.keys(original));
   assert.deepEqual(actual,original);
+  // Compare at identical slider settings. Muscle proxies already have relief.
+  const layer=await page.evaluate(async()=>{
+   const set=(key,value)=>{
+    const input=document.querySelector('#shape-'+key);
+    input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}));
+   };
+   const stats=[];
+   for(const [gender,id] of [[0,'female_muscle_13442'],[100,'male_muscle_13290']]){
+    set('gender',gender);set('muscle',100);
+    const before=window.clayPositions().slice();
+    set('muscle-layer',100);
+    const after=window.clayPositions().slice();
+    await window.switchTopology(id);
+    const corrected=window.clayPositions().slice();
+    set('muscle-layer',0);
+    const off=window.clayPositions();
+    let low=0,high=0,arm=0,leg=0;
+    for(let i=0;i<before.length;i+=3){
+     const x=Math.abs(before[i]),y=before[i+1],dz=after[i+2]-before[i+2];
+     if(y>.14&&y<.32&&x<.10){low=Math.min(low,dz);high=Math.max(high,dz);}
+     if(y<-.10)leg=Math.max(leg,Math.abs(dz));
+     if(y>.33&&x>.14)arm=Math.max(arm,corrected[i+2]-off[i+2]);
+     for(let k=i;k<i+3;k++){
+      if(off[k]!==before[k])throw Error('Layer reset changed geometry');
+      if(y<.29&&corrected[k]!==off[k])throw Error('Doubled proxy relief');
+     }
+    }
+    stats.push({low,high,arm,leg});
+    set('muscle-layer',100);
+    await window.switchTopology('');
+    if(!window.clayPositions().every((v,i)=>v===after[i]))throw Error('Topology switch lost relief');
+    set('muscle-layer',0);
+   }
+   set('gender',50);set('muscle',50);
+   return stats;
+  });
+  for(const {low,high,arm,leg} of layer)assert(low<-.001&&high>.001&&arm>.004&&leg>.001,JSON.stringify(layer));
+  await page.locator('#shape-muscle-layer').fill('65');
+  await preset.selectOption('Human');
+  assert.equal(await page.locator('#shape-muscle-layer').inputValue(),'0');
   await page.uncheck('#repair');await page.uncheck('#base');
   async function download(selector){
    const result=page.waitForEvent('download');
@@ -82,7 +122,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   assert(delta(posed,human)>1);
   await preset.selectOption('Dwarf');
   assert.equal(await page.locator('#sliders input').nth(2).inputValue(),'-75');
-  for(const id of ['gender','build','muscle','age','hero','ears','stature','abs']){
+  for(const id of ['gender','build','muscle','age','hero','ears','stature','abs','muscle-layer']){
    const before=await geometry();
    await page.locator('#shape-'+id).fill('57');
    assert(delta(before,await geometry())>.001,id);
@@ -104,6 +144,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   const saved=JSON.parse(await download('#save')),expected=await geometry();
   assert.equal(saved.pose['lowerarm01.L'][2],-75);
   assert.equal(saved.shape.ears,57);
+  assert.equal(saved.muscleLayer,57);
   assert.equal(saved.detailShape['head/head-scale-horiz'],75);
   assert.equal(saved.detailShape['armslegs/upperlegs-height'],50);
   async function open(project){
@@ -113,7 +154,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await open(saved);
   assert.equal(await preset.inputValue(),'Custom');
   assert(delta(expected,await geometry())<.001);
-  delete saved.shape;delete saved.detailShape;
+  delete saved.muscleLayer;delete saved.shape;delete saved.detailShape;
   await open(saved);
   assert.equal(await preset.inputValue(),'Human');
   assert(delta(posed,await geometry())<.001);

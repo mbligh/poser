@@ -128,6 +128,7 @@ async function chooseTopology(id){
   if(rig.topologyMesh){rig.topologyMesh.removeFromParent();rig.topologyMesh.geometry.dispose();}
   rig.topologyMesh=next;rig.topologyId=id;
   if(next)rig.mesh.add(next);
+  if(rig.muscleLayer)shapeBody(rig.values);
   $('topology-select').value=id;applyAppearance();align();
   msg('Topology: '+topologies[id]);
  }catch(e){
@@ -412,6 +413,34 @@ async function loadShapeRig(scene){
  restFrames(rig);canonicalPoseFrames ||= new Map([...rig.frames].map(([id,m])=>[id,m.clone()]));rig.neutralHeadFrame=rig.frames.get('head').clone();return rig;
 }
 
+let musclePack;
+async function loadMuscleLayer(count){
+ if(musclePack)return;
+ const response=await fetch('vendor/bundled/muscle-layer-v1.bin');
+ if(!response.ok)throw Error('Muscle layer unavailable');
+ const rows=new Int16Array(await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+ if(!rows.length||rows.length%13)throw Error('Invalid muscle layer');
+ for(let i=0;i<rows.length;i+=13)if(rows[i]<0||rows[i]>=count)throw Error('Invalid muscle vertex');
+ musclePack=rows;
+}
+function addMuscleLayer(details,rig,gender,build,muscle){
+ // Each record stores a vertex and two (relief, shoulder correction) pairs.
+ const female=rig.topologyId==='female_muscle_13442',male=rig.topologyId==='male_muscle_13290';
+ const sculpted=female||male;
+ const mix=male?1:female?0:gender;
+ const strength=rig.muscleLayer/100/100000;
+ const relief=sculpted?0:strength*(.6+.4*muscle)*(1-.7*T.MathUtils.smoothstep(build,.5,1));
+ // On a sculpted proxy only repair its own shoulder, independent of Build.
+ const correction=sculpted?strength:relief;
+ for(let i=0;i<musclePack.length;i+=13){
+  const offset=3*musclePack[i];
+  for(let k=0;k<3;k++){
+   const j=i+1+k;
+   details[offset+k]+=relief*((1-mix)*musclePack[j]+mix*musclePack[j+6])
+    +correction*((1-mix)*musclePack[j+3]+mix*musclePack[j+9]);
+  }
+ }
+}
 function shapeTransform(rig,values,detailValues=rig.detailValues){
  const {pivots,deltas,count}=rig;
  const [gender,build,muscle,stature,age,hero,ears,abs=0]=values.map(x=>x/100);
@@ -434,6 +463,7 @@ function shapeTransform(rig,values,detailValues=rig.detailValues){
  }
  add('ears',ears);
  const details=detailOffsets(rig.details,detailValues,(count+pivots.length)*3);
+ if(rig.muscleLayer)addMuscleLayer(details,rig,gender,build,muscle);
  if(abs){
   const [low,high]=abdominalProfiles(rig),[lean,strong]=abdominalWeights(build,muscle,abs);
   for(let i=0;i<low.length;i++)details[i]+=lean*low[i]+strong*high[i];
@@ -702,18 +732,27 @@ function renderShape(){
  $('shape-note').textContent=extraction?'Fit the reference underneath the imported trousers. Red marks insufficient clothing clearance.':'Choose Human to reset the shape. Height changes the printed size relative to the Human scale in Print settings.';
  $('height-label').textContent=bodyRig?'Human scale (mm)':'Figure height (mm)';
  const box=$('shape-controls'),advanced=$('detail-controls'),menu=$('shape-preset');
+ const experimental=$('muscle-controls');
+ experimental.replaceChildren();
+ experimental.hidden=!rig||rig!==bodyRig||!musclePack;
  menu.closest('label').hidden=!rig;box.replaceChildren();advanced.replaceChildren();
  if(!rig){if(kind==='glb')renderImportedShape(box,advanced);return;}
  function syncPreset(){
-  menu.value=Object.keys(rig.detailValues).length?'Custom':Object.keys(bodyPresets).find(name=>bodyPresets[name].every((v,i)=>v===rig.values[i]))||'Custom';
+  menu.value=rig.muscleLayer||Object.keys(rig.detailValues).length?'Custom':Object.keys(bodyPresets).find(name=>bodyPresets[name].every((v,i)=>v===rig.values[i]))||'Custom';
  }
  menu.replaceChildren(...[...Object.keys(bodyPresets),'Custom'].map(name=>new Option(name,name)));
  menu.lastChild.disabled=true;
  syncPreset();
- menu.onchange=()=>{rig.detailValues={};editShape(bodyPresets[menu.value]);renderShape();};
+ menu.onchange=()=>{rig.muscleLayer=0;rig.detailValues={};editShape(bodyPresets[menu.value]);renderShape();};
  shapeFields.forEach((field,i)=>commonShapeField(box,field,rig.values[i],value=>{
   const values=rig.values.slice();values[i]=value;editShape(values);syncPreset();
  }));
+ if(!experimental.hidden){
+  commonShapeField(experimental,['muscle-layer','Muscle layer (experimental)','Off','Sculpted'],rig.muscleLayer||0,value=>{
+   rig.muscleLayer=value;editShape(rig.values);syncPreset();
+  });
+  experimental.title='On Female muscle 13442 and Male muscle 13290 this only corrects the shoulder transition.';
+ }
  function addField(container,f){
   const field=document.createElement('div');
   slider(field,f.label,rig.detailValues[f.id]||0,f.min,100,1,value=>{
@@ -852,6 +891,7 @@ async function changeModel(type,data=null,adapterMode='auto'){
   const adapter=type==='glb'&&adapterMode!=='native-v1'?detectRigAdapter(next):null;
   if(adapterMode!=='auto'&&adapterMode!=='native-v1'&&adapter?.id!==adapterMode)throw Error('Saved anatomical rig mapping is unavailable for this GLB.');
   const rig=type==='makehuman'?await loadShapeRig(next):null;
+  if(rig)try{await loadMuscleLayer(rig.count);}catch(e){console.warn(e.message);}
   modelInspector.setModel(null);
   if(model){stopExtraction();clearDetailPreview();registeredShape?.dispose();registeredShape=null;releaseSkin(bodyRig?.skinMaterials);root.remove(model);disposable(model);releaseGLBMaterials();}
   root.clear();model=next;kind=type;glbData=data;accessories=[];selected=null;currentProjectName=currentProjectFolder='';
@@ -2398,7 +2438,7 @@ function referenceRecord(){
   ...Object.fromEntries(['waist','hem','minimum','relief','opacity'].map(id=>[id,num('reference-'+id)]))};
 }
 function projectRecord(){
- if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,rigAdapter:kind==='glb'?(rigAdapter?.id||'native-v1'):undefined,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,topology:bodyRig?bodyRig.topologyId||'':undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,glbMaterialOverrides:kind==='glb'?glbMaterialEditor.snapshot():undefined,glbMorphs:kind==='glb'?importedShapes.snapshot():undefined,anatomicalShape:kind==='glb'?registeredShape?.snapshot():undefined,extractionReference:referenceRecord(),mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),poseExtras:canUseStockPoses()?extraPose():undefined,figureRotation:wholeControl.values.slice(),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
+ if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,rigAdapter:kind==='glb'?(rigAdapter?.id||'native-v1'):undefined,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,muscleLayer:bodyRig?.muscleLayer||undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,topology:bodyRig?bodyRig.topologyId||'':undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,glbMaterialOverrides:kind==='glb'?glbMaterialEditor.snapshot():undefined,glbMorphs:kind==='glb'?importedShapes.snapshot():undefined,anatomicalShape:kind==='glb'?registeredShape?.snapshot():undefined,extractionReference:referenceRecord(),mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),poseExtras:canUseStockPoses()?extraPose():undefined,figureRotation:wholeControl.values.slice(),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
 }
 let currentProjectName='',currentProjectFolder='';
 function saveProject(){
@@ -2485,6 +2525,7 @@ async function applyProject(p){if(p.version!==1||!Object.hasOwn(names,p.kind))th
     if(v)bodyRig.detailValues[id]=v;
    }
   }
+  bodyRig.muscleLayer=musclePack&&Number.isFinite(p.muscleLayer)?T.MathUtils.clamp(Math.round(p.muscleLayer),0,100):0;
   shapeBody(shapeFields.map(([key],i)=>Number.isFinite(p.shape?.[key])?T.MathUtils.clamp(Math.round(p.shape[key]),0,100):bodyPresets.Human[i]));
   renderShape();
  }

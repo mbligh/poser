@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Bake paired MakeHuman proxy relief onto HM08. Requires NumPy and SciPy."""
+import gzip
+import json
+from pathlib import Path
+import struct
+
+import numpy as np
+from scipy.spatial import cKDTree
+
+root = Path(__file__).resolve().parent / 'vendor/bundled'
+raw = (root / 'shapes-v2.bin').read_bytes()
+start = 4 + struct.unpack_from('<I', raw)[0]
+header = json.loads(raw[4:start])
+base = np.frombuffer(raw, '<i4', header['count'] * 3, start).reshape(-1, 3) / 1e5
+
+
+def surface(name):
+    with gzip.open(root / 'topologies' / (name + '.json.gz')) as stream:
+        data = json.load(stream)
+    scale = [abs(base[int(a), i] - base[int(b), i]) / distance
+             for i, (a, b, distance) in enumerate(data['scales'])]
+    points = (base[data['refs']] * np.array(data['weights'])[:, :, None]).sum(1)
+    points += np.array(data['offsets']) * scale
+    faces = np.array(data['faces'])
+    return points[faces[:, [0, 1, 2, 0, 2, 3]].reshape(-1, 3)]
+
+
+def depth(name, origins, directions):
+    # Intersect the same lines with both proxies, irrespective of vertex order.
+    triangles = surface(name)
+    tree = cKDTree(triangles.mean(1))
+    dot = lambda a, b: np.sum(a * b, axis=-1)
+    results = []
+    for i in range(0, len(origins), 256):
+        p = origins[i:i+256, None]
+        d = directions[i:i+256, None]
+        _, near = tree.query(p[:, 0], 64)
+        a, b, c = triangles[near].transpose(2, 0, 1, 3)
+        e, f, v = b - a, c - a, p - a
+        h, q = np.cross(d, f), np.cross(v, e)
+        det = dot(e, h)
+        det[abs(det) < 1e-12] = np.nan
+        u, w, t = dot(v, h) / det, dot(d, q) / det, dot(f, q) / det
+        valid = (u >= -1e-7) & (w >= -1e-7) & (u+w <= 1.0000001) & (abs(t) < .025)
+        t[~valid] = np.inf
+        results.extend(t[np.arange(len(p)), abs(t).argmin(1)])
+    result = np.array(results)
+    result[~np.isfinite(result)] = np.nan
+    return result
+
+
+def fade(value, lo, hi):
+    t = np.clip((value-lo)/(hi-lo), 0, 1)
+    return t*t*(3-2*t)
+
+
+# Coordinates in metres on the neutral HM08 rest mesh. Use front depth on
+# the abdomen, and radial depth around each limb, fading out before joints.
+ids = np.unique(header['skin'])
+points = base[ids]
+sx, y, z = points.T
+x = abs(sx)
+abdomen = fade(y, .065, .15)*fade(y, .37, .31)*fade(x, .135, .085)*fade(z, .065, .105)
+axis = np.array([.145223, -.175261, -.001404])
+axis /= np.linalg.norm(axis)
+arm = np.column_stack((x-.167713, y-.52458, z-.014605))
+along = arm @ axis
+arm -= along[:, None]*axis
+upper = fade(along, .01, .055)*fade(along, .219, .17)*fade(np.linalg.norm(arm, axis=1), .095, .07)
+leg_x = np.interp(y, [-.72, -.35, 0], [.225, .15, .095])
+leg = np.column_stack((x-leg_x, np.zeros_like(y), z-np.interp(y, [-.65, -.32, 0], [0, .028, .02])))
+legs = fade(y, -.7, -.56)*fade(y, -.015, -.105)*fade(np.linalg.norm(leg, axis=1), .14, .095)
+mask = abdomen + upper + legs
+direction = np.where((upper > 0)[:, None], arm, leg)
+direction[abdomen > 0] = [0, 0, 1]
+direction[:, 0] *= np.sign(sx)
+direction /= np.maximum(1e-8, np.linalg.norm(direction, axis=1))[:, None]
+keep = mask > 0
+p, d = points[keep], direction[keep]
+# Fill the anterior deltoid/biceps notch, tapering along and around the arm.
+bridge = upper*np.exp(-((along-.061)/.032)**2)*fade(direction[:, 2], -.15, .8)
+fields = []
+for sex, number in [('female', 13442), ('male', 13290)]:
+    diff = depth(f'{sex}_muscle_{number}', p, d) - depth(sex+'_generic', p, d)
+    if np.isfinite(diff).mean() < .97:
+        raise ValueError('Insufficient proxy coverage')
+    relief = np.clip(np.nan_to_num(diff), -.009, .009)*mask[keep]
+    # Cancel negative relief in the notch before adding a small positive fill.
+    correction = bridge[keep]*(.005 + .9*np.maximum(0, -relief))
+    # Remove the overall shrinkage of the muscular proxies from the new layer.
+    # Keep the unmodified notch correction for an already muscular surface.
+    for region in (abdomen, upper, legs):
+        weights = region[keep]
+        relief -= weights * min(0, relief[weights > .8].mean())
+    fields.extend([relief[:, None]*d, correction[:, None]*d])
+    for name, region in [('abdomen', abdomen), ('arm', upper), ('leg', legs)]:
+        values = relief[region[keep] > .5]*1000
+        print(sex, name, 'mm', np.round(np.percentile(values, [0, 10, 90, 100]), 2))
+
+# One sparse record per vertex: index, then two xyz vectors per sex in 10 µm.
+rows = np.column_stack([ids[keep], np.rint(np.column_stack(fields)*1e5)]).astype('<i2')
+rows = rows[rows[:, 1:].any(1)]
+(root / 'muscle-layer-v1.bin').write_bytes(gzip.compress(rows.tobytes(), mtime=0))

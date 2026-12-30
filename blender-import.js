@@ -49,6 +49,11 @@ export function materialDiagnosticLines(data){
   'Blender 4.x Specular IOR Level 0.5 corresponds to glTF specular factor 1. Higher values can be encoded in linear specular colour.',
   'Linked socket defaults are not evaluated shader values. GLB factors are defaults when omitted; textures multiply or otherwise modify them.'];
  if(data.truncated)lines.push('Material diagnostics truncated to keep report size bounded.');
+ const graphs=data.shaderGraphs,trees=new Map((graphs?.trees||[]).map(tree=>[tree.id,tree]));
+ if(graphs){
+  lines.push('Captured '+fmt(trees.size)+' shader trees (including shared nested group definitions). Full node connections and instance inputs are in Download conversion report JSON.');
+  if(graphs.truncated)lines.push('Shader graph capture truncated; omitted tree references or partial node/link lists may exist.');
+ }
  const source=data.source||[],exported=data.exported||[];
  const names=new Set([...source,...exported].map(m=>m.name));
  for(const name of names){
@@ -59,6 +64,21 @@ export function materialDiagnosticLines(data){
   for(const m of originals){
    lines.push('  Source Blender: '+(m.meshes.join(', ')||'no mesh names')+(m.meshCount>m.meshes.length?' (+'+(m.meshCount-m.meshes.length)+' more)':''));
    if(m.surface?.length)lines.push('    Surface: '+m.surface.map(n=>n.node+' ('+n.type+')').join(', '));
+   if(m.renderSettings)lines.push('    Source rendering: '+Object.entries(m.renderSettings).map(([k,v])=>k+' '+materialValue(v)).join(' · '));
+   if(m.shaderTree){
+    const tree=trees.get(m.shaderTree);
+    lines.push('    Source shader graph '+m.shaderTree+(tree?' ('+fmt(tree.nodeCount)+' nodes, '+fmt(tree.linkCount)+' links)':' (omitted)'));
+    if(tree?.error)lines.push('      Graph inspection error: '+tree.error);
+    for(const surface of m.surface||[]){
+     const node=tree?.nodes.find(n=>n.name===surface.node);
+     if(node?.type!=='GROUP')continue;
+     lines.push('      '+node.groupName+' → '+(node.groupTree||'omitted definition'));
+     for(const input of node.inputs||[]){
+      if(!input.enabled)continue;
+      lines.push('        '+input.name+': '+(input.linked?'linked (see graph)':materialValue(input.default)));
+     }
+    }
+   }
    if(m.properties)lines.push('    Material properties: '+Object.entries(m.properties).map(([k,v])=>k+' '+materialValue(v)).join(' · '));
    for(const shader of m.principled){
     lines.push('    '+shader.node+(shader.directSurface?' (direct surface)':' (not confirmed active)'));
@@ -80,6 +100,9 @@ export function materialDiagnosticLines(data){
     ' · KHR_materials_specular '+(m.specularExtension?'present':'absent'));
    lines.push('    Roughness: '+materialValue(m.roughness)+' · metallic: '+materialValue(m.metallic)+' · IOR: '+materialValue(m.ior)+
     ' · alpha: '+m.alphaMode+' · base colour: '+materialValue(m.baseColor));
+   if(m.transmission!=null)lines.push('    Transmission: '+materialValue(m.transmission)+' · clearcoat: '+materialValue(m.clearcoat)+
+    ' · coat roughness: '+materialValue(m.clearcoatRoughness)+' · anisotropy: '+materialValue(m.anisotropyStrength)+
+    ' · double sided: '+String(m.doubleSided));
    for(const [key,ref] of Object.entries(m.textures||{}))lines.push('    '+key+' #'+ref.index+' (UV '+ref.texCoord+'): '+
     (ref.images.map(i=>(i.name||'image #'+i.index)+(i.embedded?' (embedded)':'')).join(', ')||'no image reference'));
    if(!Object.keys(m.textures||{}).length)lines.push('    No reported PBR texture references.');

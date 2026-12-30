@@ -104,7 +104,7 @@ bpy.ops.wm.read_factory_settings(use_empty=True)
 for i, (name, value, linked) in enumerate([
     ('Zero', 0, False), ('Quarter', .25, False), ('High', .75, False),
     ('Default', .5, False), ('Linked', .1, True), ('Texture', .2, False),
-    ('Mixed shader', .2, False)
+    ('Mixed shader', .2, False), ('Eye coat', .5, False)
 ]):
     bpy.ops.mesh.primitive_cube_add(location=(i*3,0,0))
     m = bpy.data.materials.new(name)
@@ -126,6 +126,9 @@ for i, (name, value, linked) in enumerate([
         node = tree.nodes.new('ShaderNodeTexImage')
         node.image = image
         tree.links.new(node.outputs['Alpha'],spec)
+    if name == 'Eye coat':
+        (p.inputs.get('Transmission Weight') or p.inputs['Transmission']).default_value = .8
+        (p.inputs.get('Coat Weight') or p.inputs['Clearcoat']).default_value = .4
     if name == 'Mixed shader':
         mix = tree.nodes.new('ShaderNodeMixShader')
         tree.links.new(p.outputs[0], mix.inputs[1])
@@ -144,7 +147,9 @@ bpy.ops.wm.save_as_mainfile(filepath=str(root/'materials.blend'))
         self.assertFalse(materials["truncated"])
         src = {m["name"]: m for m in materials["source"]}
         dst = {m["name"]: m for m in materials["exported"]}
-        self.assertEqual(materials["sourceCount"], 7)
+        self.assertEqual(materials["sourceCount"], 8)
+        self.assertAlmostEqual(dst["Eye coat"]["transmission"], .8)
+        self.assertAlmostEqual(dst["Eye coat"]["clearcoat"], .4)
         def inputs(name):
             return src[name]["principled"][0]["inputs"]
         self.assertEqual(inputs("Zero")["specularLevel"]["default"], 0)
@@ -171,6 +176,104 @@ bpy.ops.wm.save_as_mainfile(filepath=str(root/'materials.blend'))
             self.assertEqual(dst["Default"]["specularFactor"], 1)
             self.assertFalse(dst["Default"]["specularFactorExplicit"])
             self.assertTrue(dst["Texture"]["textures"]["specularTexture"]["images"][0]["embedded"])
+        self.assertEqual(blend.read_bytes(), original)
+
+    @unittest.skipUnless(shutil.which("blender"), "Blender not installed")
+    def test_nested_shader_graphs(self):
+        fixture = self.storage / "shader-graphs"
+        fixture.mkdir()
+        script = fixture / "create.py"
+        script.write_text("""
+import bpy, pathlib, sys
+root = pathlib.Path(sys.argv[-1])
+bpy.ops.wm.read_factory_settings(use_empty=True)
+def socket(tree, name, direction, kind):
+    if hasattr(tree, 'interface'):
+        return tree.interface.new_socket(name=name, in_out=direction, socket_type=kind)
+    return (tree.inputs if direction == 'INPUT' else tree.outputs).new(kind, name)
+invert = bpy.data.node_groups.new('Invert Roughness', 'ShaderNodeTree')
+socket(invert, 'Factor', 'INPUT', 'NodeSocketFloat')
+socket(invert, 'Result', 'OUTPUT', 'NodeSocketFloat')
+gi = invert.nodes.new('NodeGroupInput')
+go = invert.nodes.new('NodeGroupOutput')
+math = invert.nodes.new('ShaderNodeMath')
+math.operation = 'SUBTRACT'
+math.inputs[0].default_value = 1
+invert.links.new(gi.outputs['Factor'], math.inputs[1])
+invert.links.new(math.outputs[0], go.inputs['Result'])
+skin = bpy.data.node_groups.new('DAZ Dual Lobe PBR', 'ShaderNodeTree')
+socket(skin, 'Roughness', 'INPUT', 'NodeSocketFloat').default_value = .4
+socket(skin, 'Opacity', 'INPUT', 'NodeSocketFloat').default_value = .9
+socket(skin, 'Shader', 'OUTPUT', 'NodeSocketShader')
+gi = skin.nodes.new('NodeGroupInput')
+go = skin.nodes.new('NodeGroupOutput')
+nested = skin.nodes.new('ShaderNodeGroup')
+nested.node_tree = invert
+principled = skin.nodes.new('ShaderNodeBsdfPrincipled')
+transparent = skin.nodes.new('ShaderNodeBsdfTransparent')
+mix = skin.nodes.new('ShaderNodeMixShader')
+skin.links.new(gi.outputs['Roughness'], nested.inputs['Factor'])
+skin.links.new(nested.outputs['Result'],principled.inputs['Roughness'])
+skin.links.new(gi.outputs['Opacity'],mix.inputs[0])
+skin.links.new(transparent.outputs[0], mix.inputs[1])
+skin.links.new(principled.outputs[0], mix.inputs[2])
+skin.links.new(mix.outputs[0], go.inputs['Shader'])
+for i, name in enumerate(['Face', 'Arms']):
+    bpy.ops.mesh.primitive_cube_add(location=(i*3,0,0))
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    bpy.context.object.data.materials.append(m)
+    tree = m.node_tree
+    group = tree.nodes.new('ShaderNodeGroup')
+    group.node_tree = skin
+    group.inputs['Roughness'].default_value = .2 if i == 0 else .8
+    group.inputs['Opacity'].default_value = .75
+    tree.links.new(group.outputs['Shader'], tree.nodes.get('Material Output').inputs['Surface'])
+    if i:
+        image = bpy.data.images.new('Arms roughness', width=2, height=2)
+        image.colorspace_settings.name = 'Non-Color'
+        image.pack()
+        node = tree.nodes.new('ShaderNodeTexImage')
+        node.image = image
+        tree.links.new(node.outputs['Color'], group.inputs['Roughness'])
+bpy.ops.wm.save_as_mainfile(filepath=str(root/'groups.blend'))
+""")
+        subprocess.run(["blender", "-b", "--factory-startup", "-t", "2",
+                        "--python-exit-code", "1", "--python", str(script), "--", str(fixture)],
+                       check=True, capture_output=True, timeout=90)
+        blend = fixture / "groups.blend"
+        original = blend.read_bytes()
+        meta = bi.convert(fixture, blend, fixture / "out.glb", fixture / "out.json", "blender")
+        diag = meta["materialDiagnostics"]
+        graphs = diag["shaderGraphs"]
+        self.assertFalse(graphs["truncated"])
+        self.assertEqual(len(graphs["trees"]), 4)
+        trees = {g["id"]: g for g in graphs["trees"]}
+        src = {m["name"]: m for m in diag["source"]}
+        def nodes(tree, kind):
+            return [n for n in tree["nodes"] if n["type"] == kind]
+        face_tree = trees[src["Face"]["shaderTree"]]
+        arms_tree = trees[src["Arms"]["shaderTree"]]
+        face_group, arms_group = nodes(face_tree, "GROUP")[0], nodes(arms_tree, "GROUP")[0]
+        self.assertEqual(face_group["groupTree"], arms_group["groupTree"])
+        self.assertAlmostEqual(face_group["inputs"][0]["default"], .2)
+        self.assertAlmostEqual(arms_group["inputs"][0]["default"], .8)
+        self.assertFalse(face_group["inputs"][0]["linked"])
+        self.assertTrue(arms_group["inputs"][0]["linked"])
+        image = nodes(arms_tree, "TEX_IMAGE")[0]
+        self.assertEqual(image["image"]["colorSpace"], "Non-Color")
+        self.assertTrue(any(l["fromNode"] == image["name"] and l["toNode"] == arms_group["name"]
+                            and l["toSocket"] == 0 for l in arms_tree["links"]))
+        group = trees[face_group["groupTree"]]
+        nested = nodes(group, "GROUP")[0]
+        nested_tree = trees[nested["groupTree"]]
+        math = nodes(nested_tree, "MATH")[0]
+        self.assertEqual(math["operation"], "SUBTRACT")
+        self.assertEqual(math["inputs"][0]["default"], 1)
+        group_input = nodes(group, "GROUP_INPUT")[0]
+        self.assertEqual(group_input["outputs"][0]["identifier"], face_group["inputs"][0]["identifier"])
+        mix = nodes(group, "MIX_SHADER")[0]
+        self.assertEqual({l["toSocket"] for l in group["links"] if l["toNode"] == mix["name"]}, {0, 1, 2})
         self.assertEqual(blend.read_bytes(), original)
 
     @unittest.skipUnless(shutil.which("blender"), "Blender not installed")

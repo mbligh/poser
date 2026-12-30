@@ -2,6 +2,8 @@
 import json
 import math
 
+from shader_graph import ShaderGraphs
+
 # Keep the extra metadata comfortably below the browser's 8 MiB report limit.
 MAX_MATERIALS = 256
 MAX_BYTES = 1024 * 1024
@@ -80,9 +82,15 @@ def inspect_source(objects):
             if slot.material:
                 used.setdefault(slot.material, set()).add(label(obj.name))
     records = []
+    graphs = ShaderGraphs()
     for material, meshes in sorted(used.items(), key=lambda item: item[0].name)[:MAX_MATERIALS]:
         row = {"name": label(material.name), "meshCount": len(meshes), "meshes": sorted(meshes)[:8],
-               "principled": [], "notes": []}
+               "principled": [], "notes": [],
+               "renderSettings": {key: getattr(material, key) for key in
+                                  ("surface_render_method", "blend_method", "alpha_threshold",
+                                   "use_backface_culling", "use_transparency_overlap",
+                                   "use_raytrace_refraction", "use_screen_refraction")
+                                  if hasattr(material, key)}}
         if not material.use_nodes or not material.node_tree:
             row["notes"].append("No node shader; only material properties are available.")
             row["properties"] = {key: number_or_vector(getattr(material, key))
@@ -113,9 +121,10 @@ def inspect_source(objects):
             if len(principled) > 4:
                 row["notes"].append("Additional Principled nodes omitted.")
             if any(node.type == "GROUP" for node in nodes):
-                row["notes"].append("Shader groups are not evaluated; internal settings may not be represented.")
+                row["shaderTree"] = graphs.register(material.node_tree)
+                row["notes"].append("Shader group topology and instance sockets are recorded separately; shader results are not evaluated.")
         records.append(row)
-    return len(used), records
+    return len(used), records, graphs.snapshot()
 
 
 def texture_ref(doc, info):
@@ -153,10 +162,20 @@ def inspect_export(doc):
                "specularColorFactor": spec.get("specularColorFactor", [1, 1, 1]),
                "specularColorFactorExplicit": "specularColorFactor" in spec,
                "alphaMode": material.get("alphaMode", "OPAQUE"),
+               "alphaCutoff": material.get("alphaCutoff", .5),
+               "doubleSided": material.get("doubleSided", False),
+               "transmission": extensions.get("KHR_materials_transmission", {}).get("transmissionFactor", 0),
+               "clearcoat": extensions.get("KHR_materials_clearcoat", {}).get("clearcoatFactor", 0),
+               "clearcoatRoughness": extensions.get("KHR_materials_clearcoat", {}).get("clearcoatRoughnessFactor", 0),
+               "anisotropyStrength": extensions.get("KHR_materials_anisotropy", {}).get("anisotropyStrength", 0),
+               "anisotropyRotation": extensions.get("KHR_materials_anisotropy", {}).get("anisotropyRotation", 0),
                "extensions": sorted(extensions), "textures": {}}
         for container, keys in [(pbr, ("baseColorTexture", "metallicRoughnessTexture")),
                                 (material, ("normalTexture", "occlusionTexture", "emissiveTexture")),
-                                (spec, ("specularTexture", "specularColorTexture"))]:
+                                (spec, ("specularTexture", "specularColorTexture")),
+                                (extensions.get("KHR_materials_transmission", {}), ("transmissionTexture",)),
+                                (extensions.get("KHR_materials_clearcoat", {}), ("clearcoatTexture", "clearcoatRoughnessTexture", "clearcoatNormalTexture")),
+                                (extensions.get("KHR_materials_anisotropy", {}), ("anisotropyTexture",))]:
             for key in keys:
                 if key in container:
                     row["textures"][key] = texture_ref(doc, container[key])
@@ -165,10 +184,10 @@ def inspect_export(doc):
 
 
 def material_report(source, doc, blender_version):
-    source_count, source_rows = source
+    source_count, source_rows, graphs = source
     export_count, export_rows = inspect_export(doc)
     report = {"blenderVersion": blender_version, "sourceCount": source_count, "exportCount": export_count,
-              "source": [], "exported": []}
+              "source": [], "exported": [], "shaderGraphs": graphs}
     # Limit encoded bytes as well as item count; keep the two sides balanced.
     for key, rows in (("source", source_rows), ("exported", export_rows)):
         budget = MAX_BYTES // 2

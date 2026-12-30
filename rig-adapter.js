@@ -112,6 +112,7 @@ function detectGenesis(model){
  const left=up&&perpendicular(pos('upperarm01.L').sub(pos('upperarm01.R')),up);
  const front=left&&unit(left.clone().cross(up));
  if(!front)return null;
+ const bodyFrame=new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(left,up,front));
  // Canonical HM08 local Y follows each segment. X is the direction of
  // negative-Z flexion (forward for arms, backward for knees, palmward
  // for fingers). Use anatomical landmarks to remove export-axis/roll assumptions.
@@ -125,7 +126,8 @@ function detectGenesis(model){
   const b=byId.get(id);
   if(!b)return false;
   worldFrames.set(id,q);
-  byBone.set(b,{id,frame:b.getWorldQuaternion(new T.Quaternion()).invert().multiply(q).normalize()});
+  byBone.set(b,{id,frame:b.getWorldQuaternion(new T.Quaternion()).invert().multiply(q).normalize(),
+   poseFrame:bodyFrame.clone().invert().multiply(q).normalize()});
   return true;
  }
  const torso=['spine05','spine03','spine01','neck01','head'];

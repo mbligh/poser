@@ -1,7 +1,7 @@
 import { setupBlenderImport } from './blender-import.js';
 import { createModelInspector } from './model-inspector.js';
 import { createImportedMaterialEditor } from './material-editor.js';
-import { readGzipJSON, bindPoseBVH, poseRootRotation, poseRootRecord, referenceHandPose, retargetHandDelta } from './poses.js';
+import { readGzipJSON, bindPoseBVH, poseRootRotation, poseRootRecord, referenceHandPose, retargetHandDelta, referenceBranchDelta } from './poses.js';
 import {topologies,loadTopology,createTopology} from './topology.js';
 import { clippedTrousers, fitTrousers, referenceAlignment, referenceClearance, cutSegments, fitReferenceTrousers, referenceJoints, sanitizeReferencePose, sanitizeReferenceOffsets, referenceOffsetLimit, sanitizeLegProfile } from './garment-extract.js';
 import { applyGarmentMask, restoreGarmentMask } from './garment-mask.js';
@@ -753,6 +753,32 @@ function applyImportedPose(record,name,quaternions=false,stockId){
   if(limited.some((x,i)=>Math.abs(x-v[i])>.01))clamped++;
   planned.set(j,limited);
  }
+ // HM08 has three branches directly below root: spine05 and pelvis.L/R.
+ // Genesis hip instead parents *both* the spine and legs. Mapping spine05
+ // to it duplicates trunk rotation in the lower body. Keep the manual hip
+ // control, but for a reference pose put the lower-spine delta on spine1
+ // (Waist) and preserve each source pelvis delta on its own thigh.
+ const fromReference=!bodyRig&&rigAdapter?.id==='genesis9-v1'&&(quaternions||record.poseSpace==='makehuman');
+ let reference;
+ if(fromReference){
+  reference={...extra};
+  const toQ=v=>new T.Quaternion().setFromEuler(new T.Euler(...v.map(rad),'XYZ'));
+  for(const [j,v] of planned)reference[j.id]=toQ(v).toArray();
+  const find=id=>[...planned.keys()].find(j=>j.id===id);
+  const branch=(j,ids)=>j&&referenceBranchDelta(canonicalPoseFrames,reference,ids,rigAdapter.byBone.get(j.object)?.poseFrame);
+  function setDelta(j,q){
+   const angles=poseAngles(j,q),limited=angles.map((x,i)=>angleLimit(j,i,x));
+   if(limited.some((x,i)=>Math.abs(x-angles[i])>.01))clamped++;
+   planned.set(j,limited);
+  }
+  const hip=find('spine05'),waist=find('spine03');
+  const trunk=branch(waist,['spine05','spine04','spine03']);
+  if(hip&&trunk){planned.set(hip,[0,0,0]);setDelta(waist,trunk);}
+  for(const side of ['L','R']){
+   const thigh=find('upperleg01.'+side),pelvis=branch(thigh,['pelvis.'+side]);
+   if(pelvis&&pelvis.angleTo(new T.Quaternion())>1e-7)setDelta(thigh,pelvis.multiply(toQ(planned.get(thigh))).normalize());
+  }
+ }
  finishDrag();
  // The BVH already specifies shoulder-girdle rotations; do not layer a
  // second automatic correction on those bones. Users may turn it back on.
@@ -762,9 +788,7 @@ function applyImportedPose(record,name,quaternions=false,stockId){
  // Shared BVH rotations describe the MakeHuman skeleton, including twist
  // bones missing from the mapped Genesis controls. Retarget the palm frame
  // after the target arm is posed, rather than copying wrist Euler angles.
- if(quaternions&&!bodyRig&&rigAdapter?.id==='genesis9-v1'){
-  const reference={...record};
-  for(const [j,v] of planned)reference[j.id]=new T.Quaternion().setFromEuler(new T.Euler(...v.map(rad),'XYZ')).toArray();
+ if(fromReference){
   for(const side of ['L','R']){
    const joint=id=>joints.find(j=>j.id===id+'.'+side&&j.adapterFrame);
    const wrist=joint('wrist'),elbow=joint('lowerarm01');
@@ -829,7 +853,7 @@ $('pose-file').onchange=async e=>{
 };
 $('save-pose').onclick=()=>{
  if(!canUseStockPoses()||loading)return;
- download(JSON.stringify({version:1,kind:'makehuman-pose',pose:Object.fromEntries(joints.filter(j=>bodyRig||j.adapterFrame).map(j=>[j.id,j.values])),extras:extraPose(),figureRotation:wholeControl.values.slice(),shoulderAssist:$('shoulder-assist').checked}),'poser-pose.json','application/json');
+ download(JSON.stringify({version:1,kind:'makehuman-pose',poseSpace:bodyRig?'makehuman':rigAdapter?.id,pose:Object.fromEntries(joints.filter(j=>bodyRig||j.adapterFrame).map(j=>[j.id,j.values])),extras:extraPose(),figureRotation:wholeControl.values.slice(),shoulderAssist:$('shoulder-assist').checked}),'poser-pose.json','application/json');
 };
 function resetPose(){
  if(loading||!model)return;

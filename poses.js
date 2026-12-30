@@ -130,3 +130,18 @@ export function retargetHandDelta(reference,elbow,wrist,root){
  const basis=wrist.object.parent.getWorldQuaternion(new T.Quaternion()).multiply(wrist.rest).multiply(wrist.adapterFrame);
  return basis.invert().multiply(goal).normalize();
 }
+
+// Compose source branch rotations in HM08 figure-space axes, then express
+// the result in the target anatomical control axes. Each source delta is
+// bind-local; conjugation removes the source bone's roll/rest inclination.
+// The ancestor-to-descendant product is independent of the root rotation.
+export function referenceBranchDelta(frames,record,ids,poseFrame){
+ if(!poseFrame||!frames||ids.some(id=>!frames.has(id)))return null;
+ const result=new T.Quaternion();
+ for(const id of ids){
+  const q=record[id];if(!Array.isArray(q)||q.length!==4||!q.every(Number.isFinite)||Math.hypot(...q)<.001)continue;
+  const rest=new T.Quaternion().setFromRotationMatrix(new T.Matrix4().extractRotation(frames.get(id)));
+  result.multiply(rest.clone().multiply(new T.Quaternion(...q).normalize()).multiply(rest.invert()));
+ }
+ return poseFrame.clone().invert().multiply(result).multiply(poseFrame).normalize();
+}

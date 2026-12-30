@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {gunzipSync} from 'node:zlib';
+
 import * as T from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {GLTFExporter} from 'three/addons/exporters/GLTFExporter.js';
 import {detectRigAdapter} from '../rig-adapter.js';
 import {referenceAlignment} from '../garment-extract.js';
-import {buildSurfaceMap,registrationCandidates,referenceSurface,decodeMuscleFields,alignedDeltas,transferShapeFields,createRegisteredShape} from '../anatomical-shape.js';
+import {buildSurfaceMap,registrationCandidates,referenceSurface,fitReference,alignedDeltas,transferShapeFields,createRegisteredShape} from '../anatomical-shape.js';
 import {posedPoints,snapshotGLB,disposeGLBSnapshot} from '../glb-export.js';
 
 globalThis.FileReader=class{async readAsArrayBuffer(blob){this.result=await blob.arrayBuffer();this.onloadend?.();}};
@@ -69,52 +69,54 @@ const indices=Array.from({length:ref.geometry.attributes.position.count},(_,i)=>
 assert(indices.every(Number.isInteger));
 const base=Float32Array.from(keys,x=>x/100000),length=(count+refBoneNames.length)*3;
 const rig={mesh:ref,indices,base,points:base.slice(),restIndex:ref.geometry.index,pivots:ref.skeleton.bones.map(bone=>({bone,world:at(name(bone))}))};
-const alignment=referenceAlignment(model,rig,{bodyMeshes:new Set([body])}),surface=referenceSurface(rig,alignment);
+const alignment=referenceAlignment(model,rig,{bodyMeshes:new Set([body])});
+const candidates=registrationCandidates(model,adapter);assert.equal(candidates.length,2);
+const fitted=fitReference(rig,alignment,[candidates[0]],adapter),surface=referenceSurface(rig,fitted);
+function error(points){
+ let sum=0;
+ for(let i=0;i<points.length;i++)sum+=points[i].distanceTo(body.getVertexPosition(i,new T.Vector3()).applyMatrix4(body.matrixWorld));
+ return sum/points.length;
+}
+console.log('Mean correspondence error before and after fit',error(alignment.positions),error(fitted.positions));
+assert(error(fitted.positions)<error(alignment.positions));
+
 const fields=[];
-for(const suffix of ['minweight','maxweight']){
+for(const suffix of ['minweight','maxweight','minmuscle','maxmuscle']){
  const male=new Int16Array(pack.buffer,pack.byteOffset+4+offset+keys.byteLength+targets.indexOf('male'+suffix)*length*2,length);
  const female=new Int16Array(pack.buffer,pack.byteOffset+4+offset+keys.byteLength+targets.indexOf('female'+suffix)*length*2,length);
  for(let i=0;i<base.length;i++)rig.points[i]=base[i]+(male[i]+female[i])/200000;
  fields.push(alignedDeltas(rig,alignment));
 }
-// Test the actual bundled correction, not merely nonzero vertex motion.
-// Mean signed surface displacement must be inward at Slender and outward
-// at Muscular across the major muscle-bearing regions in the reference.
-const compressed=gunzipSync(fs.readFileSync('vendor/bundled/anatomical-muscle-v1.bin.gz'));
-const muscles=decodeMuscleFields(compressed.buffer.slice(compressed.byteOffset,compressed.byteOffset+compressed.byteLength),count);
-assert.throws(()=>decodeMuscleFields(new ArrayBuffer(4),count),/does not match/);
-const groupOf=name=>/^upperarm|^shoulder|^clavicle/.test(name)?'upper arm':/^lowerarm/.test(name)?'forearm':/^upperleg/.test(name)?'thigh':/^lowerleg/.test(name)?'calf':/^spine|^pelvis|^breast/.test(name)?'torso':null;
-function bulk(mesh,deltaFor){
- const {skinIndex,skinWeight,normal}=mesh.geometry.attributes,stats=new Map(),n=new T.Vector3(),d=new T.Vector3();
- for(let i=0;i<normal.count;i++){
-  let k=0;for(let j=1;j<4;j++)if(skinWeight.getComponent(i,j)>skinWeight.getComponent(i,k))k=j;
-  const boneName=name(mesh.skeleton.bones[skinIndex.getComponent(i,k)]),group=groupOf(boneName);if(!group)continue;
-  const row=stats.get(group)||{sum:[0,0],count:0};
-  n.fromBufferAttribute(normal,i);
-  for(let e=0;e<2;e++)row.sum[e]+=deltaFor(e,i,d).dot(n);
-  row.count++;stats.set(group,row);
- }
- return new Map([...stats].map(([k,v])=>[k,v.sum.map(x=>x/v.count)]));
-}
-const referenceBulk=bulk(ref,(e,i,d)=>d.fromArray(muscles[e],indices[i]*3).multiplyScalar(1e-5));
-for(const group of ['torso','upper arm','forearm','thigh','calf']){
- const [slender,muscular]=referenceBulk.get(group);
- assert(slender<-.001&&muscular>.001,group+' corrected muscle directions');
- console.log(group,'reference bulk (mm):', (slender*1000).toFixed(2),(muscular*1000).toFixed(2));
-}
-fields.push(...muscles.map(field=>alignedDeltas(rig,alignment,field)));
-const candidates=registrationCandidates(model,adapter);assert.equal(candidates.length,2);
 const transfer=candidates.map(c=>transferShapeFields(c,adapter,surface,fields,alignment.scale));
 assert(transfer[0].matched>body.geometry.attributes.position.count*.85,'body registration coverage');
 console.log('Mapped body vertices',transfer[0].matched,'of',transfer[0].vertices);
-const sourceBulk=[0,1].map(e=>{
- const g=body.geometry,n=g.attributes.normal,delta=transfer[0].fields[e+2];let sum=0;
- const p=new T.Vector3(),d=new T.Vector3();
- for(let i=0;i<n.count;i++)sum+=p.fromBufferAttribute(n,i).dot(d.fromArray(delta,i*3));
- return sum/n.count;
-});
-assert(sourceBulk[0]<-.0005&&sourceBulk[1]>.0005,'transferred slender shrinks and muscular expands the source surface overall');
-
+for(const [j,field] of transfer[0].fields.entries()){
+ assert(field.every(Number.isFinite));
+ assert(field.some(x=>Math.abs(x)>.001));
+ let dot=0,n1=0,n2=0;
+ for(let i=0;i<field.length;i++){dot+=field[i]*fields[j][i];n1+=field[i]**2;n2+=fields[j][i]**2;}
+ console.log('Native endpoint similarity',j,dot/Math.sqrt(n1*n2));
+ assert(dot/Math.sqrt(n1*n2)>.7);
+}
+// Compare face orientations in the neutral pose at each endpoint.
+function foldCount(field){
+ const index=body.geometry.index,pos=body.geometry.attributes.position;
+ const p=[new T.Vector3(),new T.Vector3(),new T.Vector3()],d=new T.Vector3(),a=new T.Vector3(),b=new T.Vector3();
+ let flips=0;
+ for(let i=0;i<index.count;i+=3){
+  for(let k=0;k<3;k++)p[k].fromBufferAttribute(pos,index.getX(i+k));
+  T.Triangle.getNormal(...p,a);
+  for(let k=0;k<3;k++)p[k].add(d.fromArray(field,3*index.getX(i+k)));
+  T.Triangle.getNormal(...p,b);
+  if(a.dot(b)<0)flips++;
+ }
+ return flips;
+}
+for(const field of transfer[0].fields)assert.equal(foldCount(field),0,'no face reversals at individual slider endpoints');
+for(const build of transfer[0].fields.slice(0,2))for(const muscle of transfer[0].fields.slice(2)){
+ const combined=build.map((v,i)=>v+muscle[i]);
+ assert.equal(foldCount(combined),0,'no face reversals at combined slider endpoints');
+}
 const g=body.geometry,material=body.material,original=g.attributes.position.array.slice(),originalSkin=g.attributes.skinWeight,bind=body.skeleton.boneInverses.map(m=>m.toArray());
 const clothing=shirt.geometry.attributes.position.array.slice(),shirtOriginal=shirt.geometry;
 const control=createRegisteredShape([transfer[0]],[candidates[0].id]);

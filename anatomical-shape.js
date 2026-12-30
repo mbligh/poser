@@ -70,8 +70,101 @@ export function buildSurfaceMap(positions,index,masks){
   }
   visit(root);if(!best)return null;
   best.tri.getBarycoord(bestPoint,bary);
-  return {ids:best.ids,weights:[bary.x,bary.y,bary.z],distance:Math.sqrt(dist)};
+  return {point:bestPoint.clone(),ids:best.ids,weights:[bary.x,bary.y,bary.z],distance:Math.sqrt(dist)};
  };
+}
+// Work on welded neutral positions so UV splits share a displacement.
+// Adjacency follows triangle edges, never spatial proximity across limbs.
+function surfaceGraph(points,index,scale){
+ const keys=new Map(),nodes=[],ids=points.map(p=>{
+  const key=[p.x,p.y,p.z].map(x=>Math.round(x*1e6/scale)).join(',');
+  if(!keys.has(key)){keys.set(key,nodes.length);nodes.push({p,edges:new Set()});}
+  return keys.get(key);
+ });
+ const count=index?.count??points.length;
+ for(let i=0;i+2<count;i+=3){
+  for(let k=0;k<3;k++){
+   const a=ids[index?index.getX(i+k):i+k],b=ids[index?index.getX(i+(k+1)%3):i+(k+1)%3];
+   if(a!==b){nodes[a].edges.add(b);nodes[b].edges.add(a);}
+  }
+ }
+ return {nodes,ids};
+}
+function diffuse(graph,data,passes,anchor){
+ const {nodes}=graph;
+ let next=new Float64Array(data.length);
+ const initial=data.slice();
+ for(let pass=0;pass<passes;pass++){
+  for(let i=0;i<nodes.length;i++){
+   const edges=nodes[i].edges;
+   for(let k=0;k<3;k++){
+    const j=3*i+k;
+    let sum=0;for(const n of edges)sum+=data[3*n+k];
+    next[j]=edges.size?anchor*initial[j]+(1-anchor)*(.3*data[j]+.7*sum/edges.size):data[j];
+   }
+  }
+  data.set(next);
+ }
+}
+function sampleBody(candidates,adapter){
+ const positions=[],masks=[],triangles=[];
+ for(const {mesh,vertices} of candidates){
+  const offset=positions.length,regions=mesh.skeleton.bones.map(b=>boneRegion(b,adapter));
+  for(let i=0;i<vertices;i++){
+   positions.push(mesh.getVertexPosition(i,new T.Vector3()).applyMatrix4(mesh.matrixWorld));
+   masks.push(weightsMask(mesh,i,regions));
+  }
+  const index=mesh.geometry.index;
+  for(let i=0;i<(index?.count??vertices);i++)triangles.push(offset+(index?index.getX(i):i));
+ }
+ return buildSurfaceMap(positions,new T.Uint32BufferAttribute(triangles,1),masks);
+}
+// Nonrigid surface fit in neutral world space. Regularize offsets from
+// skeletal alignment, leaving the original anatomical detail untouched.
+export function fitReference(rig,alignment,body,adapter){
+ const nearest=sampleBody(body,adapter),{positions,scale}=alignment;
+ const graph=surfaceGraph(positions,rig.restIndex,scale),{nodes,ids}=graph;
+ const regions=rig.mesh.skeleton.bones.map(b=>region(b.userData.name||b.name));
+ ids.forEach((id,i)=>{nodes[id].mask|=weightsMask(rig.mesh,i,regions);});
+ const offsets=new Float64Array(nodes.length*3),p=new T.Vector3(),v=new T.Vector3();
+ for(const passes of [12,8,5,3]){
+  for(let i=0;i<nodes.length;i++){
+   const node=nodes[i];p.fromArray(offsets,i*3).add(node.p);
+   const hit=nearest(p,node.mask,.09*scale);
+   if(!hit)continue;
+   v.subVectors(hit.point,p).clampLength(0,.025*scale).multiplyScalar(.65);
+   v.add(p).sub(node.p).clampLength(0,.065*scale).toArray(offsets,i*3);
+  }
+  diffuse(graph,offsets,passes,0);
+ }
+ return {...alignment,positions:ids.map(id=>new T.Vector3().fromArray(offsets,id*3).add(nodes[id].p))};
+}
+
+// Regularize the transferred field, never the original imported vertices.
+// Limit changes across short edges where adjacent samples jump between
+// reference triangles on opposite sides of a crease.
+function regularize(graph,field,valid){
+ const {nodes,ids}=graph,values=new Float64Array(nodes.length*3),counts=new Uint32Array(nodes.length);
+ ids.forEach((id,i)=>{
+  if(!valid[i])return;
+  counts[id]++;
+  for(let k=0;k<3;k++)values[3*id+k]+=field[3*i+k];
+ });
+ nodes.forEach((node,i)=>{if(counts[i])for(let k=0;k<3;k++)values[3*i+k]/=counts[i];});
+ diffuse(graph,values,5,.18);
+ const d=new T.Vector3(),a=new T.Vector3();
+ for(let pass=0;pass<6;pass++){
+  for(let i=0;i<nodes.length;i++)for(const j of nodes[i].edges){
+   if(j<=i)continue;
+   const limit=.35*nodes[i].p.distanceTo(nodes[j].p);
+   d.fromArray(values,3*j).sub(a.fromArray(values,3*i));
+   const length=d.length();if(length<=limit)continue;
+   d.multiplyScalar(.5*(1-limit/length));
+   a.add(d).toArray(values,3*i);
+   a.fromArray(values,3*j).sub(d).toArray(values,3*j);
+  }
+ }
+ ids.forEach((id,i)=>{if(valid[i])for(let k=0;k<3;k++)field[3*i+k]=values[3*id+k];});
 }
 export function referenceSurface(rig,alignment){
  const bones=rig.mesh.skeleton.bones.map(b=>region(b.userData.name||b.name));
@@ -81,19 +174,10 @@ export function referenceSurface(rig,alignment){
 
 // Map reference morph displacements through the aligned reference's local
 // Jacobian rather than copying absolute target surface positions.
-// The imported muscle endpoints are CC0 combined muscle/weight targets
-// minus the corresponding weight-only target. Decode separately so the
-// existing MakeHuman shape pack and its original macro controls stay intact.
-export function decodeMuscleFields(buffer,count){
- if(!(buffer instanceof ArrayBuffer)||buffer.byteLength!==4+count*3*2*2||new DataView(buffer).getUint32(0,true)!==count)
-  throw Error('Anatomical muscle field does not match the reference mesh.');
- return [new Int16Array(buffer,4,count*3),new Int16Array(buffer,4+count*3*2,count*3)];
-}
-export function alignedDeltas(rig,alignment,packed=null){
+export function alignedDeltas(rig,alignment){
  const out=new Float32Array(rig.indices.length*3),v=new T.Vector3(),base=new T.Vector3();
  rig.indices.forEach((id,i)=>{
-  if(packed)v.fromArray(packed,id*3).multiplyScalar(.00001);
-  else v.fromArray(rig.points,id*3).sub(base.fromArray(rig.base,id*3));
+  v.fromArray(rig.points,id*3).sub(base.fromArray(rig.base,id*3));
   v.applyMatrix3(alignment.linears[i]).toArray(out,i*3);
  });
  return out;
@@ -116,20 +200,27 @@ export function transferShapeFields(candidate,adapter,nearest,referenceFields,sc
  const fields=referenceFields.map(()=>new Float32Array(n*3));
  const linears=linearSkin(mesh),inverse=new T.Matrix3(),p=new T.Vector3(),v=new T.Vector3(),d=new T.Vector3();
  const max=.20*scale,full=.065*scale;
+ const points=[],valid=new Uint8Array(n);
  let matched=0,weighted=0;
  for(let i=0;i<n;i++){
+  points.push(mesh.getVertexPosition(i,p).applyMatrix4(mesh.matrixWorld).clone());
   const mask=weightsMask(mesh,i,regions);if(!mask)continue;weighted++;
-  mesh.getVertexPosition(i,p).applyMatrix4(mesh.matrixWorld);
   const match=nearest(p,mask,max);if(!match||!localInverse(mesh,i,linears,inverse))continue;
-  matched++;
+  matched++;valid[i]=1;
   // Far protrusions (hair, skirts, unusual features) get progressively
   // less displacement, not an arbitrary unrelated surface correspondence.
   const fade=1-T.MathUtils.smoothstep(match.distance,full,max);
   for(let j=0;j<fields.length;j++){
    v.set(0,0,0);
    match.ids.forEach((id,k)=>v.addScaledVector(d.fromArray(referenceFields[j],id*3),match.weights[k]));
-   v.multiplyScalar(fade).applyMatrix3(inverse).toArray(fields[j],i*3);
+   v.multiplyScalar(fade).toArray(fields[j],i*3);
   }
+ }
+ const graph=surfaceGraph(points,mesh.geometry.index,scale);
+ for(const field of fields)regularize(graph,field,valid);
+ for(let i=0;i<n;i++)if(valid[i]){
+  localInverse(mesh,i,linears,inverse);
+  for(const field of fields)v.fromArray(field,i*3).applyMatrix3(inverse).toArray(field,i*3);
  }
  return {...candidate,fields,matched,weighted};
 }

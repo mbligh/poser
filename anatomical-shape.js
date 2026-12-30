@@ -81,9 +81,21 @@ export function referenceSurface(rig,alignment){
 
 // Map reference morph displacements through the aligned reference's local
 // Jacobian rather than copying absolute target surface positions.
-export function alignedDeltas(rig,alignment){
- const out=new Float32Array(rig.indices.length*3),v=new T.Vector3();
- rig.indices.forEach((id,i)=>{v.fromArray(rig.points,id*3).sub(new T.Vector3().fromArray(rig.base,id*3)).applyMatrix3(alignment.linears[i]).toArray(out,i*3);});
+// The imported muscle endpoints are CC0 combined muscle/weight targets
+// minus the corresponding weight-only target. Decode separately so the
+// existing MakeHuman shape pack and its original macro controls stay intact.
+export function decodeMuscleFields(buffer,count){
+ if(!(buffer instanceof ArrayBuffer)||buffer.byteLength!==4+count*3*2*2||new DataView(buffer).getUint32(0,true)!==count)
+  throw Error('Anatomical muscle field does not match the reference mesh.');
+ return [new Int16Array(buffer,4,count*3),new Int16Array(buffer,4+count*3*2,count*3)];
+}
+export function alignedDeltas(rig,alignment,packed=null){
+ const out=new Float32Array(rig.indices.length*3),v=new T.Vector3(),base=new T.Vector3();
+ rig.indices.forEach((id,i)=>{
+  if(packed)v.fromArray(packed,id*3).multiplyScalar(.00001);
+  else v.fromArray(rig.points,id*3).sub(base.fromArray(rig.base,id*3));
+  v.applyMatrix3(alignment.linears[i]).toArray(out,i*3);
+ });
  return out;
 }
 function linearSkin(mesh){

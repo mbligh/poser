@@ -2,7 +2,7 @@ import { setupBlenderImport } from './blender-import.js';
 import { createModelInspector } from './model-inspector.js';
 import { createImportedMaterialEditor } from './material-editor.js';
 import { createImportedShapes, morphSections } from './imported-shapes.js';
-import { commonShapeKeys, registrationCandidates, referenceSurface, alignedDeltas, transferShapeFields, createRegisteredShape } from './anatomical-shape.js';
+import { commonShapeKeys, registrationCandidates, referenceSurface, decodeMuscleFields, alignedDeltas, transferShapeFields, createRegisteredShape } from './anatomical-shape.js';
 import { readGzipJSON, bindPoseBVH, poseRootRotation, poseRootRecord, referenceHandPose, retargetHandDelta, referenceBranchDelta } from './poses.js';
 import {topologies,loadTopology,createTopology} from './topology.js';
 import { clippedTrousers, fitTrousers, referenceAlignment, referenceClearance, cutSegments, fitReferenceTrousers, referenceJoints, sanitizeReferencePose, sanitizeReferenceOffsets, referenceOffsetLimit, sanitizeLegProfile } from './garment-extract.js';
@@ -495,6 +495,15 @@ function commonShapeField(box,field,value,change){
  for(const caption of [low,high]){const span=document.createElement('span');span.textContent=caption;ends.append(span);}
  wrapper.append(ends);box.append(wrapper);
 }
+let muscleFields;
+async function importedMuscleFields(count){
+ if(!muscleFields){
+  const response=await fetch('vendor/bundled/anatomical-muscle-v1.bin.gz');
+  if(!response.ok)throw Error('Anatomical muscle fields missing. Update the bundled files with git pull.');
+  muscleFields=decodeMuscleFields(await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(),count);
+ }
+ return muscleFields;
+}
 async function registerBody(record){
  if(loading||busy||extraction||!rigAdapter||registeredShape)throw Error('Return to the imported figure before registering the body.');
  const selectedModel=model,adapter=rigAdapter,candidates=registrationCandidates(model,adapter);
@@ -507,7 +516,7 @@ async function registerBody(record){
  try{
   finishDrag();clearDetailPreview();modelInspector.resetView();msg('Loading anatomical reference…');
   reference=(await gltfLoader().loadAsync('vendor/bundled/MakeHuman.glb')).scene;
-  const rig=await loadShapeRig(reference);
+  const rig=await loadShapeRig(reference),muscles=await importedMuscleFields(rig.count);
   if(model!==selectedModel||rigAdapter!==adapter)throw Error('Character changed during registration.');
   msg('Registering anatomical surfaces…');
   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
@@ -522,10 +531,11 @@ async function registerBody(record){
    const bodyMeshes=new Set(body.map(c=>c.mesh));
    const alignment=referenceAlignment(model,rig,{bodyMeshes,correctTorso:true});
    const nearest=referenceSurface(rig,alignment),fields=[];
-   for(const [index,value] of [[1,0],[1,100],[2,0],[2,100]]){
-    const values=bodyPresets.Human.slice();values[index]=value;deformShape(rig,values);
+   for(const value of [0,100]){
+    const values=bodyPresets.Human.slice();values[1]=value;deformShape(rig,values);
     fields.push(alignedDeltas(rig,alignment));
    }
+   fields.push(...muscles.map(field=>alignedDeltas(rig,alignment,field)));
    records=[...body,...follow].map(c=>transferShapeFields(c,adapter,nearest,fields,alignment.scale));
    const matched=records.slice(0,body.length).reduce((n,r)=>n+r.matched,0);
    if(!matched)throw Error('No nearby anatomical surface correspondence; use a neutral standing figure and select its body.');

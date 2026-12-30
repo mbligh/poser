@@ -38,7 +38,7 @@ const materialDiagnostics={blenderVersion:'4.3.2',sourceCount:1,exportCount:1,so
 materialDiagnostics.source[0].shaderTree='g1';
 materialDiagnostics.source[0].surface=[{node:'Dual lobe',type:'GROUP'}];
 materialDiagnostics.shaderGraphs={trees:[{id:'g1',name:'Material',nodeCount:1,linkCount:0,nodes:[{name:'Dual lobe',type:'GROUP',groupName:'DAZ Dual Lobe PBR',groupTree:'g2',inputs:[{name:'Roughness',enabled:true,default:.4,linked:false}]}],links:[]},{id:'g2',name:'DAZ Dual Lobe PBR',nodeCount:0,linkCount:0,nodes:[],links:[]}],truncated:false};
-const meta={materialDiagnostics,glbBytes:glb.length,triangles:1600000,imageCount:4,imageBytes:64,warnings:['Shape keys protected']};
+const meta={materialTranslationEnabled:true,materialTranslations:[{name:"Skin",layers:["dual-lobe roughness and reflection"],fields:{Roughness:{image:"Poser Skin Roughness",range:[.2,.8]}},notes:["Approximation"]}],materialDiagnostics,glbBytes:glb.length,triangles:1600000,imageCount:4,imageBytes:64,warnings:['Shape keys protected']};
 const header=new TextEncoder().encode(JSON.stringify(meta));
 const wire=new Uint8Array(4+header.length+glb.length);
 new DataView(wire.buffer).setUint32(0,header.length);
@@ -51,6 +51,7 @@ globalThis.fetch=async(url,options)=>{
   assert.equal(settings.targetTriangles,0);
   assert.equal(settings.bakeMorphs,true);
   assert.equal(settings.discardMorphNormals,true);
+  assert.equal(settings.translateDazMaterials,true);
   const skin={meshCount:31,armatureCount:1,boundMeshes:20,enabledMeshes:20,weightedMeshes:20,weightedVertices:1000,details:[],armatures:[{name:"Rig",bones:554,deformBones:200,weightedBones:150}]};
   return Response.json({...meta,skinBefore:skin,skinAfter:skin,skinExport:{skins:1,skinnedNodes:20,skinnedMeshes:20,joints:554,weightedPrimitives:20,attributeVertices:2000}});
  }
@@ -108,6 +109,8 @@ await $('blender-analyze').onclick();
 assert.equal(loaded,1,'analysis must not call the GLB loader');
 assert.match($('blender-status').textContent,/Analysis complete/);
 assert.match($('blender-report').textContent,/Material diagnostics/);
+assert.match($('blender-report').textContent,/DAZ shader conversion: 1 adapted/);
+assert.match($('blender-report').textContent,/Poser Skin Roughness/);
 assert.match($('blender-report').textContent,/Captured 2 shader trees/);
 assert.match($('blender-report').textContent,/DAZ Dual Lobe PBR → g2/);
 assert.match($('blender-report').textContent,/Roughness: 0.4/);

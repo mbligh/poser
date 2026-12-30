@@ -193,6 +193,7 @@
 <label>Maximum texture size <select id="blender-textures"><option value="0">Original size</option><option value="4096">4096 px</option><option value="2048">2048 px</option><option value="1024" selected>1024 px</option><option value="512">512 px</option></select></label>
 <label class="toggle"><input type="checkbox" id="blender-bake-morphs" checked> Bake shape keys (independent of triangle budget)</label>
 <label class="toggle"><input type="checkbox" id="blender-discard-morph-normals" checked> Discard morph target normals</label>
+<label class="toggle"><input type="checkbox" id="blender-translate-daz" checked> Convert DAZ shader groups</label>
 <p class="muted">Discarding morph normals retains editable shape keys and normal map textures, but may affect shading as morphs change. Triangle targets apply to the whole figure. Bake shape keys removes editable morphs even with Original detail. Original sources are never modified. Analyze only converts on the server and returns diagnostics without loading the GLB.</p>
 <p class="muted" id="blender-status" role="status"></p>
 <pre id="blender-report" aria-live="polite"></pre>

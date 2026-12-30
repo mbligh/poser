@@ -173,6 +173,7 @@ def conversion_options(data):
     texture = data.get("maxTextureSize", 0)
     bake = data.get("bakeMorphs", False)
     discard_normals = data.get("discardMorphNormals", False)
+    translate_daz = data.get("translateDazMaterials", True)
     if type(triangles) is not int or triangles != 0 and not 100 <= triangles <= 10_000_000:
         raise ValueError("Invalid triangle target (0 or 100–10000000).")
     if type(texture) is not int or texture not in (0, 512, 1024, 2048, 4096, 8192):
@@ -181,8 +182,10 @@ def conversion_options(data):
         raise ValueError("Invalid Bake shape keys option.")
     if type(discard_normals) is not bool:
         raise ValueError("Invalid Discard morph target normals option.")
+    if type(translate_daz) is not bool:
+        raise ValueError("Invalid Convert DAZ materials option.")
     return {"targetTriangles": triangles, "maxTextureSize": texture, "bakeMorphs": bake,
-            "discardMorphNormals": discard_normals}
+            "discardMorphNormals": discard_normals, "translateDazMaterials": translate_daz}
 
 
 def daz_paths(storage):

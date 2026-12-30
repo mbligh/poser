@@ -82,13 +82,13 @@ class ImportTests(unittest.TestCase):
         with patch.dict(os.environ, {"POSER_TEST_LIMIT": "0"}):
             with self.assertRaises(ValueError):
                 bi.limit_mib("POSER_TEST_LIMIT", 1024)
-        self.assertEqual(bi.conversion_options({}), {"targetTriangles": 0, "maxTextureSize": 0, "bakeMorphs": False, "discardMorphNormals": False})
+        self.assertEqual(bi.conversion_options({}), {"targetTriangles": 0, "maxTextureSize": 0, "bakeMorphs": False, "discardMorphNormals": False, "translateDazMaterials": True})
         self.assertEqual(bi.conversion_options({"bakeMorphs": True})["targetTriangles"], 0)
         self.assertTrue(bi.conversion_options({"bakeMorphs": True})["bakeMorphs"])
         self.assertTrue(bi.conversion_options({"discardMorphNormals": True})["discardMorphNormals"])
         self.assertFalse(bi.conversion_options({"discardMorphNormals": True})["bakeMorphs"])
         for options in [{"targetTriangles": -1}, {"targetTriangles": True}, {"targetTriangles": 10.5},
-                        {"maxTextureSize": 2000}, {"bakeMorphs": "true"}, {"discardMorphNormals": "true"}]:
+                        {"maxTextureSize": 2000}, {"bakeMorphs": "true"}, {"discardMorphNormals": "true"}, {"translateDazMaterials": "true"}]:
             with self.assertRaises(ValueError):
                 bi.conversion_options(options)
 
@@ -177,6 +177,134 @@ bpy.ops.wm.save_as_mainfile(filepath=str(root/'materials.blend'))
             self.assertFalse(dst["Default"]["specularFactorExplicit"])
             self.assertTrue(dst["Texture"]["textures"]["specularTexture"]["images"][0]["embedded"])
         self.assertEqual(blend.read_bytes(), original)
+
+    @unittest.skipUnless(shutil.which("blender"), "Blender not installed")
+    def test_daz_material_translation(self):
+        fixture = self.storage / "daz-materials"
+        fixture.mkdir()
+        script = fixture / "create.py"
+        script.write_text("""
+import bpy, sys
+bpy.ops.wm.read_factory_settings(use_empty=True)
+def group(name, shader, values):
+    g = bpy.data.node_groups.new(name, 'ShaderNodeTree')
+    g.interface.new_socket(name='BSDF', in_out='INPUT', socket_type='NodeSocketShader')
+    for key,value in values.items():
+        typ = 'NodeSocketColor' if isinstance(value,tuple) else 'NodeSocketFloat'
+        g.interface.new_socket(name=key,in_out='INPUT',socket_type=typ).default_value=value
+    g.interface.new_socket(name='Shader',in_out='OUTPUT',socket_type='NodeSocketShader')
+    i=g.nodes.new('NodeGroupInput')
+    o=g.nodes.new('NodeGroupOutput')
+    m=g.nodes.new('ShaderNodeMixShader')
+    n=g.nodes.new(shader)
+    g.links.new(i.outputs['Fac'],m.inputs[0])
+    g.links.new(i.outputs['BSDF'],m.inputs[1 if shader!='ShaderNodeBsdfTransparent' else 2])
+    g.links.new(n.outputs[0],m.inputs[2 if shader!='ShaderNodeBsdfTransparent' else 1])
+    g.links.new(m.outputs[0],o.inputs[0])
+    return g
+dual=group('DAZ Dual Lobe PBR','ShaderNodeBsdfGlossy',{'Fac':.65,'Ratio':.85,'IOR':1.275,'Roughness 1':.4,'Roughness 2':.22})
+ref=group('DAZ Refraction','ShaderNodeBsdfRefraction',{'Fac':.9,'IOR':1.89,'Refraction Roughness':.0833,'Refraction Color':(1,1,1,1)})
+coat=group('DAZ Top Coat','ShaderNodeBsdfGlossy',{'Fac':.4,'Roughness':.1775})
+alpha=group('DAZ Transparent','ShaderNodeBsdfTransparent',{'Fac':.7})
+def tex(t,name):
+    im=bpy.data.images.new(name,width=2,height=2,alpha=True)
+    im.colorspace_settings.name='Non-Color'
+    im.pixels[:]=[c for v in [.2,.4,.6,.8] for c in (v,v,v,1)]
+    im.pack()
+    n=t.nodes.new('ShaderNodeTexImage')
+    n.image=im
+    return n.outputs['Color']
+for i,name in enumerate(['Skin','Eye','Brow','Tear','Metal','Mapped spec']):
+    bpy.ops.mesh.primitive_cube_add(location=(i*3,0,0))
+    mat=bpy.data.materials.new(name)
+    mat.use_nodes=True
+    bpy.context.object.data.materials.append(mat)
+    t=mat.node_tree
+    p=t.nodes.get('Principled BSDF')
+    p.inputs['Roughness'].default_value=0
+    p.inputs['Specular IOR Level'].default_value=.5
+    last=p.outputs[0]
+    groups={'Skin':[dual],'Eye':[dual,ref,coat],'Brow':[alpha],'Tear':[alpha],'Metal':[],'Mapped spec':[dual]}[name]
+    for g in groups:
+        n=t.nodes.new('ShaderNodeGroup')
+        n.node_tree=g
+        t.links.new(last,n.inputs['BSDF'])
+        last=n.outputs[0]
+        if name=='Skin':
+            r=tex(t,'Dry roughness')
+            r.node.interpolation='Cubic'
+            # Nested group and arithmetic, as in the real DAZ shader.
+            ramp=bpy.data.node_groups.new('Dry Contrast','ShaderNodeTree')
+            ramp.interface.new_socket(name='Value',in_out='INPUT',socket_type='NodeSocketFloat')
+            ramp.interface.new_socket(name='Value',in_out='OUTPUT',socket_type='NodeSocketFloat')
+            ri=ramp.nodes.new('NodeGroupInput')
+            ro=ramp.nodes.new('NodeGroupOutput')
+            rr=ramp.nodes.new('ShaderNodeValToRGB')
+            rr.color_ramp.interpolation='LINEAR'
+            ramp.links.new(ri.outputs[0],rr.inputs[0])
+            ramp.links.new(rr.outputs[0],ro.inputs[0])
+            rn=t.nodes.new('ShaderNodeGroup')
+            rn.node_tree=ramp
+            t.links.new(r,rn.inputs[0])
+            t.links.new(rn.outputs[0],n.inputs['Roughness 1'])
+            mul=t.nodes.new('ShaderNodeMath')
+            mul.operation='MULTIPLY'
+            mul.inputs[1].default_value=.55
+            t.links.new(rn.outputs[0],mul.inputs[0])
+            t.links.new(mul.outputs[0],n.inputs['Roughness 2'])
+        if name=='Eye' and g in [ref,coat] or name in ['Tear','Mapped spec']:
+            t.links.new(tex(t,name+' '+g.name),n.inputs['Fac'])
+    t.links.new(last,t.nodes.get('Material Output').inputs['Surface'])
+    if name=='Metal':
+        p.inputs['Metallic'].default_value=.8
+        p.inputs['Roughness'].default_value=.12
+bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
+""")
+        blend = fixture / "fixture.blend"
+        subprocess.run(["blender","-b","--factory-startup","-t","2","--python-exit-code","1",
+                        "--python",str(script),"--",str(blend)], check=True,capture_output=True,timeout=90)
+        original=blend.read_bytes()
+        glb,report=fixture/"out.glb",fixture/"out.json"
+        meta=bi.convert(fixture,blend,glb,report,"blender")
+        rows={r["name"]:r for r in meta["materialTranslations"]}
+        self.assertEqual(set(rows),{"Skin","Eye","Brow","Tear","Mapped spec"})
+        self.assertTrue(all(r["layers"] for r in rows.values()),rows)
+        data=glb.read_bytes()
+        size=struct.unpack_from("<I",data,12)[0]
+        doc=json.loads(data[20:20+size])
+        mats={m["name"]:m for m in doc["materials"]}
+        def ext(name,key):
+            return mats[name].get("extensions",{}).get("KHR_materials_"+key,{})
+        self.assertAlmostEqual(ext("Skin","specular")["specularFactor"],.65,places=5)
+        self.assertAlmostEqual(ext("Skin","ior")["ior"],1.275,places=5)
+        self.assertAlmostEqual(mats["Brow"]["pbrMetallicRoughness"]["baseColorFactor"][3],.7,places=5)
+        self.assertEqual(mats["Brow"]["alphaMode"],"BLEND")
+        self.assertEqual(mats["Tear"]["alphaMode"],"BLEND")
+        self.assertAlmostEqual(mats["Metal"]["pbrMetallicRoughness"]["metallicFactor"],.8,places=5)
+        self.assertAlmostEqual(mats["Metal"]["pbrMetallicRoughness"]["roughnessFactor"],.12,places=5)
+        # Verify actual exported channel bytes, not just source socket values.
+        from PIL import Image
+        def pixels(ref,channel):
+            image=doc["images"][doc["textures"][ref["index"]]["source"]]
+            view=doc["bufferViews"][image["bufferView"]]
+            offset=28+size+view.get("byteOffset",0)
+            im=Image.open(io.BytesIO(data[offset:offset+view["byteLength"]])).convert("RGBA")
+            return sorted(p[channel]/255 for p in im.getdata())
+        def check_map(ref,channel,expected):
+            actual=pixels(ref,channel)
+            self.assertEqual(len(actual),len(expected))
+            for a,b in zip(actual,expected):
+                self.assertAlmostEqual(a,b,delta=.025,msg=str(actual))
+        check_map(mats["Skin"]["pbrMetallicRoughness"]["metallicRoughnessTexture"],1,
+                  [v*(.85+.15*.55**2)**.5 for v in [.2,.4,.6,.8]])
+        check_map(ext("Eye","transmission")["transmissionTexture"],0,[.2,.4,.6,.8])
+        check_map(ext("Eye","clearcoat")["clearcoatTexture"],0,[.2,.4,.6,.8])
+        check_map(mats["Tear"]["pbrMetallicRoughness"]["baseColorTexture"],3,[.2,.4,.6,.8])
+        check_map(ext("Mapped spec","specular")["specularTexture"],3,[.2,.4,.6,.8])
+        meta=bi.convert(fixture,blend,glb,report,"blender",settings={"translateDazMaterials":False})
+        self.assertFalse(meta["materialTranslationEnabled"])
+        self.assertEqual(meta["materialTranslations"],[])
+        self.assertEqual(blend.read_bytes(),original)
 
     @unittest.skipUnless(shutil.which("blender"), "Blender not installed")
     def test_nested_shader_graphs(self):

@@ -118,6 +118,16 @@ if texture_limit:
         except (RuntimeError, OSError, ValueError) as error:
             warnings.append(f"Could not resize texture {image.name}: {error}")
 
+# Translate recognized DAZ groups on the temporary conversion copy only.
+material_translations = []
+translation_enabled = settings.get("translateDazMaterials", True)
+if translation_enabled and bpy.app.version >= (4, 0, 0):
+    try:
+        from daz_materials import translate_materials
+        material_translations = translate_materials(bpy.context.scene.objects, texture_limit)
+    except ImportError as error:
+        warnings.append(f"DAZ material translation unavailable: {error}")
+
 # Explicitly report common shader features not represented by standard glTF.
 for material in bpy.data.materials:
     if not material.use_nodes or not material.node_tree:
@@ -453,4 +463,6 @@ report.write_text(json.dumps({"warnings": warnings, "triangles": triangles,
                               "protectedOtherTriangles": protected_other,
                               "resizedTextures": resized, "skinBefore": skin_before,
                               "skinAfter": skin_after, "skinExport": skin_export,
-                              "materialDiagnostics": material_diagnostics}), encoding="utf-8")
+                              "materialDiagnostics": material_diagnostics,
+                              "materialTranslationEnabled": translation_enabled,
+                              "materialTranslations": material_translations}), encoding="utf-8")

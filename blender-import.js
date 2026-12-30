@@ -160,6 +160,15 @@ export function conversionDiagnostics(meta,length,settings,elapsed) {
     (m.hiddenArmature?' (hidden armature)':''));
   }
  }
+ if(meta.materialTranslationEnabled!=null){
+  const rows=meta.materialTranslations||[];
+  lines.push('',meta.materialTranslationEnabled?'DAZ shader conversion: '+rows.filter(r=>r.layers.length).length+' adapted · '+rows.filter(r=>!r.layers.length).length+' unchanged':'DAZ shader conversion disabled');
+  for(const r of rows){
+   lines.push('  '+r.name+': '+(r.layers.join(', ')||'unchanged'));
+   for(const [key,value] of Object.entries(r.fields||{}))lines.push('    '+key+': '+(value.image?value.image+' (range '+value.range.map(materialValue).join('–')+')':materialValue(value)));
+   for(const note of r.notes||[])lines.push('    '+note);
+  }
+ }
  if(meta.materialDiagnostics)for(const line of materialDiagnosticLines(meta.materialDiagnostics))lines.push(line);
  const reasons=[];
  if(length>256*1024**2)reasons.push('GLB exceeds 256 MiB');
@@ -185,7 +194,7 @@ export function setupBlenderImport(loadGLB) {
   const a=document.createElement('a');a.href=url;a.download='poser-conversion-report.json';a.click();
   setTimeout(()=>URL.revokeObjectURL(url),1000);
  };
- const controls=['blender-directory-button','blender-file-button','blender-packages','blender-models','blender-triangles','blender-textures','blender-bake-morphs','blender-discard-morph-normals','blender-analyze','blender-convert'];
+ const controls=['blender-directory-button','blender-file-button','blender-packages','blender-models','blender-triangles','blender-textures','blender-bake-morphs','blender-discard-morph-normals','blender-translate-daz','blender-analyze','blender-convert'];
  let entries=[], available=false, dazAvailable=false, busy=false, imported=false;
  const isDaz=()=>/\.duf$/i.test(files.value);
  function sourceStatus(){
@@ -236,7 +245,7 @@ export function setupBlenderImport(loadGLB) {
  dialog.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
  packages.onchange=()=>{imported=false;selectPackage();sourceStatus();};
  files.onchange=()=>{imported=false;sync();sourceStatus();};
- for(const id of ['blender-triangles','blender-textures','blender-bake-morphs','blender-discard-morph-normals'])$(id).onchange=()=>{
+ for(const id of ['blender-triangles','blender-textures','blender-bake-morphs','blender-discard-morph-normals','blender-translate-daz'])$(id).onchange=()=>{
   if(imported){imported=false;sourceStatus();}
   sync();
  };
@@ -278,7 +287,8 @@ export function setupBlenderImport(loadGLB) {
   const settings={
    id:packages.value,file:files.value,targetTriangles:Number($('blender-triangles').value),
    maxTextureSize:Number($('blender-textures').value),bakeMorphs:$('blender-bake-morphs').checked,
-   discardMorphNormals:$('blender-discard-morph-normals').checked
+   discardMorphNormals:$('blender-discard-morph-normals').checked,
+   translateDazMaterials:$('blender-translate-daz').checked !== false
   };
   const started=Date.now();
   const response=await checked('/api/blender/convert',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...settings,reportOnly})});

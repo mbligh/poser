@@ -412,9 +412,8 @@ async function loadShapeRig(scene){
  restFrames(rig);canonicalPoseFrames ||= new Map([...rig.frames].map(([id,m])=>[id,m.clone()]));rig.neutralHeadFrame=rig.frames.get('head').clone();return rig;
 }
 
-function deformShape(rig,values){
- const {mesh,original,indices,pivots,deltas,count}=rig;
- rig.values=values.slice();
+function shapeTransform(rig,values,detailValues=rig.detailValues){
+ const {pivots,deltas,count}=rig;
  const [gender,build,muscle,stature,age,hero,ears,abs=0]=values.map(x=>x/100);
  const layers=[];
  function add(name,weight){if(weight)layers.push([deltas[name],weight/100000]);}
@@ -432,7 +431,7 @@ function deformShape(rig,values){
   add(sex+'ideal',fraction*hero);
  }
  add('ears',ears);
- const details=detailOffsets(rig.details,rig.detailValues,(count+pivots.length)*3);
+ const details=detailOffsets(rig.details,detailValues,(count+pivots.length)*3);
  if(abs){
   const [low,high]=abdominalProfiles(rig),[lean,strong]=abdominalWeights(build,muscle,abs);
   for(let i=0;i<low.length;i++)details[i]+=lean*low[i]+strong*high[i];
@@ -452,6 +451,12 @@ function deformShape(rig,values){
   point.z*=1+hero*.10*shoulders;
   return point;
  }
+ return deform;
+}
+function deformShape(rig,values){
+ const {mesh,original,indices,pivots,count}=rig;
+ rig.values=values.slice();
+ const deform=shapeTransform(rig,values);
  const point=new T.Vector3(),g=mesh.geometry,pos=g.attributes.position;
  for(let i=0;i<indices.length;i++){
   deform(point.fromArray(original,i*3),indices[i]);
@@ -505,6 +510,37 @@ function commonShapeField(box,field,value,change){
  for(const caption of [low,high]){const span=document.createElement('span');span.textContent=caption;ends.append(span);}
  wrapper.append(ends);box.append(wrapper);
 }
+// Reuse the native shape evaluator. Subtract the three already-transferred
+// controls to preserve their seam smoothing and existing project geometry.
+function importedBodyEditor(reference,alignment,controller,record){
+ const {base,indices,deltas,count,details}=reference;
+ const rig={base,indices,deltas,count,details,pivots:{length:reference.pivots.length},detailValues:{},values:[]};
+ for(const [id,value] of Object.entries(record.details||{})){
+  const field=details.fields.get(id);
+  if(field&&Number.isFinite(value)&&value)rig.detailValues[id]=T.MathUtils.clamp(Math.round(value),field.min,100);
+ }
+ const common=shapeFields.map(([key])=>commonShapeKeys.includes(key));
+ const field=new Float32Array(indices.length*3),p=new T.Vector3(),q=new T.Vector3();
+ const linears=alignment.linears;
+ function edit(values){
+  rig.values=values.slice();
+  const macros=Object.fromEntries(shapeFields.map(([key],i)=>[key,values[i]]));
+  const baseline=values.map((v,i)=>common[i]?v:bodyPresets.Human[i]);
+  if(!Object.keys(rig.detailValues).length&&values.every((v,i)=>v===baseline[i])){
+   controller.set(macros);return;
+  }
+  const full=shapeTransform(rig,values),original=shapeTransform(rig,baseline,{});
+  for(let i=0;i<indices.length;i++){
+   const id=indices[i];p.fromArray(base,3*id);q.copy(p);
+   full(p,id).sub(original(q,id)).applyMatrix3(linears[i]).toArray(field,i*3);
+  }
+  controller.set(macros,field);
+ }
+ edit(shapeFields.map(([key],i)=>Number.isFinite(record.values?.[key])?T.MathUtils.clamp(Math.round(record.values[key]),0,100):bodyPresets.Human[i]));
+ const snapshot=controller.snapshot;
+ controller.snapshot=()=>({...snapshot(),values:Object.fromEntries(shapeFields.map(([key],i)=>[key,rig.values[i]])),details:{...rig.detailValues}});
+ return {rig,edit};
+}
 async function registerBody(record){
  if(loading||busy||extraction||!rigAdapter||registeredShape)throw Error('Return to the imported figure before registering the body.');
  const selectedModel=model,adapter=rigAdapter,candidates=registrationCandidates(model,adapter);
@@ -523,14 +559,14 @@ async function registerBody(record){
   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
   if(model!==selectedModel||rigAdapter!==adapter)throw Error('Character changed during registration.');
   const whole=root.quaternion.clone(),rotations=joints.map(j=>[j.object,j.object.quaternion.clone()]),native=importedShapes.snapshot();
-  let records;
+  let records,alignment;
   try{
    // Always map to the original neutral import, not the current pose or
    // native morph overrides. Restore those exactly when computation ends.
    root.quaternion.identity();for(const j of joints)j.object.quaternion.copy(j.rest);
    importedShapes.reset();root.updateMatrixWorld(true);
    const bodyMeshes=new Set(body.map(c=>c.mesh));
-   const alignment=referenceAlignment(model,rig,{bodyMeshes,correctTorso:true});
+   alignment=referenceAlignment(model,rig,{bodyMeshes,correctTorso:true});
    const fitted=fitReference(rig,alignment,body,adapter);
    const nearest=referenceSurface(rig,fitted),fields=[];
    for(const key of ['build','muscle'])for(const value of [0,100]){
@@ -539,8 +575,8 @@ async function registerBody(record){
    }
    // Followers track bulk, without embossing abdominal grooves into clothing.
    const profiles=abdominalProfiles(rig).map(field=>alignedDeltas(rig,alignment,field));
-   records=transferShapeFields(body,adapter,nearest,[...fields,...profiles],alignment.scale);
-   for(const c of follow)records.push(...transferShapeFields([c],adapter,nearest,fields,alignment.scale));
+   records=transferShapeFields(body,adapter,nearest,[...fields,...profiles],alignment.scale,true);
+   for(const c of follow)records.push(...transferShapeFields([c],adapter,nearest,fields,alignment.scale,true));
    const matched=records.slice(0,body.length).reduce((n,r)=>n+r.matched,0);
    if(!matched)throw Error('No nearby anatomical surface correspondence; use a neutral standing figure and select its body.');
   }finally{
@@ -548,23 +584,19 @@ async function registerBody(record){
    importedShapes.restore(native);root.updateMatrixWorld(true);
   }
   registeredShape=createRegisteredShape(records,body.map(c=>c.id),follow.map(c=>c.id));
-  registeredShape.set(record.values);align();renderShape();
-  msg('Body registered · build and muscularity ready');
+  registeredShape.editor=importedBodyEditor(rig,alignment,registeredShape,record);align();renderShape();
+  msg('Body registered · shape controls ready');
  }finally{if(reference)disposable(reference);busy=false;}
 }
 function renderRegistration(box){
  if(!rigAdapter)return;
  if(registeredShape){
   const controller=registeredShape;
-  for(const field of shapeFields.filter(f=>commonShapeKeys.includes(f[0])))commonShapeField(box,field,controller.values[field[0]],value=>{
-   if(controller!==registeredShape||busy||loading||extraction)return;
-   controller.set({[field[0]]:value});align();
-  });
   const reset=document.createElement('button');reset.className='wide';reset.textContent='Reset body shape';
-  reset.onclick=()=>{if(busy||loading)return;controller.set({build:50,muscle:50,abs:0});align();renderShape();};
+  reset.onclick=()=>{if(busy||loading)return;controller.editor.rig.detailValues={};controller.editor.edit(bodyPresets.Human);align();renderShape();};
   box.append(reset);
   const status=document.createElement('p');status.className='muted';
-  const body=controller.entries.filter(r=>controller.snapshot().body.includes(r.id)),n=body.reduce((s,r)=>s+r.vertices,0),matched=body.reduce((s,r)=>s+r.matched,0);
+  const ids=controller.snapshot().body,body=controller.entries.filter(r=>ids.includes(r.id)),n=body.reduce((s,r)=>s+r.vertices,0),matched=body.reduce((s,r)=>s+r.matched,0);
   status.textContent=Math.round(100*matched/Math.max(1,n))+'% of selected body vertices matched within the anatomical search distance. Original materials and skinning retained.';box.append(status);
   const clear=document.createElement('button');clear.className='wide';clear.textContent='Clear body registration';
   clear.onclick=()=>{if(busy||loading)return;controller.dispose();registeredShape=null;align();renderShape();};box.append(clear);return;
@@ -621,7 +653,7 @@ function renderRegistration(box){
 function renderImportedShape(box,advanced){
  const controller=importedShapes,fields=controller.fields;
  renderRegistration(box);
- $('shape-note').textContent=registeredShape?'Build and musculature start at 50. Abdominal definition adds relief to bare skin and softens as Build increases. Joint positions are unchanged; clothing following is approximate.':rigAdapter?'Register the bare body to enable standard build and musculature controls. Native shape keys are optional.':'This rig does not yet have a recognized anatomical mapping.';
+ $('shape-note').textContent=registeredShape?'Human resets the imported shape. Joint positions stay fixed, so large proportion changes can affect posing.':rigAdapter?'Register the bare body to enable presets and detailed body controls. Native shape keys are optional.':'This rig does not yet have a recognized anatomical mapping.';
  if(!fields.length){if(!rigAdapter)$('shape-note').textContent+=' No editable native shape keys.';return;}
  const nativePanel=shapeSubsection(advanced,'Detailed native adjustments');
  const filter=document.createElement('input');filter.type='search';filter.placeholder='Find morph…';filter.setAttribute('aria-label','Find morph');
@@ -651,7 +683,7 @@ function renderImportedShape(box,advanced){
  nativePanel.ontoggle=()=>{if(nativePanel.open&&!groups.childElementCount)draw();};
 }
 function renderShape(){
- const rig=extraction?.rig||bodyRig;
+ const rig=extraction?.rig||bodyRig||registeredShape?.editor.rig;
  $('shape').hidden=!rig&&kind!=='glb';$('standing-height').hidden=!bodyRig;
  $('shape-heading').textContent=extraction?'Reference body shape':'Body shape';
  $('shape-note').textContent=extraction?'Fit the reference underneath the imported trousers. Red marks insufficient clothing clearance.':'Choose Human to reset the shape. Height changes the printed size relative to the Human scale in Print settings.';
@@ -694,6 +726,7 @@ function renderShape(){
  reset.className='wide';reset.textContent='Reset detailed adjustments';
  reset.onclick=()=>{rig.detailValues={};editShape(rig.values);renderShape();};
  advanced.append(reset);
+ if(registeredShape&&!extraction)renderImportedShape(box,advanced);
 }
 
 const validColor=x=>typeof x==='string'&&/^#[0-9a-f]{6}$/i.test(x);
@@ -1830,6 +1863,10 @@ $('trousers-file').onchange=async e=>{
 // Independent extraction workspace. The source remains the selected GLB;
 // the mannequin and cut lines are strictly viewport helpers, never exportable.
 function editShape(values){
+ if(!extraction&&registeredShape){
+  if(busy||loading)return;
+  registeredShape.editor.edit(values);align();return;
+ }
  if(!extraction){shapeBody(values);return;}
  deformShape(extraction.rig,values);refreshExtraction(false);
 }

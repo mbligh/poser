@@ -252,12 +252,16 @@ function localInverse(mesh,i,linears,matrix){
 }
 // Fit all selected skin primitives together. Their world-space displacement
 // must agree along material boundaries before conversion to each bind frame.
-export function transferShapeFields(candidates,adapter,nearest,referenceFields,scale){
+export function transferShapeFields(candidates,adapter,nearest,referenceFields,scale,retain=false){
  const count=candidates.reduce((n,c)=>n+c.vertices,0);
  const fields=referenceFields.map(()=>new Float32Array(count*3));
  const inverse=new T.Matrix3(),p=new T.Vector3(),v=new T.Vector3(),d=new T.Vector3();
  const max=.20*scale,full=.065*scale;
  const points=[],valid=new Uint8Array(count),indices=[];
+ // Retain a compact neutral binding for arbitrary combinations of detailed
+ // controls. One field per active edit, independent of the slider count.
+ const faces=retain?new Uint32Array(count*3):null,weights=retain?new Float32Array(count*3):null;
+ const inverses=retain?new Float32Array(count*9):null;
  let offset=0;
  const records=candidates.map(candidate=>{
   const {mesh,vertices}=candidate,index=mesh.geometry.index;
@@ -270,6 +274,10 @@ export function transferShapeFields(candidates,adapter,nearest,referenceFields,s
    const match=nearest(p,mask,max);if(!match||!localInverse(mesh,i,linears,inverse))continue;
    matched++;valid[offset+i]=1;
    const fade=1-T.MathUtils.smoothstep(match.distance,full,max);
+   if(retain)for(let k=0;k<3;k++){
+    faces[(offset+i)*3+k]=match.ids[k];
+    weights[(offset+i)*3+k]=fade*match.weights[k];
+   }
    for(let j=0;j<fields.length;j++){
     v.set(0,0,0);
     match.ids.forEach((id,k)=>v.addScaledVector(d.fromArray(referenceFields[j],id*3),match.weights[k]));
@@ -282,14 +290,44 @@ export function transferShapeFields(candidates,adapter,nearest,referenceFields,s
  });
  const graph=surfaceGraph(points,new T.Uint32BufferAttribute(indices,1),scale);
  fields.forEach((field,i)=>regularize(graph,field,valid,i>=4));
+ offset=0;
  for(const {mesh,vertices,fields:local} of records){
   const linears=linearSkin(mesh);
   for(let i=0;i<vertices;i++){
    if(!localInverse(mesh,i,linears,inverse))continue;
+   if(retain)inverse.toArray(inverses,(offset+i)*9);
    for(const field of local)v.fromArray(field,i*3).applyMatrix3(inverse).toArray(field,i*3);
   }
+  offset+=vertices;
+ }
+ if(retain){
+  const project=bindEdits(graph.ids,graph.nodes.length,faces,weights,inverses,valid);
+  let first=0;
+  for(const r of records){
+   r.extra=project.output.subarray(first*3,(first+r.vertices)*3);
+   first+=r.vertices;
+  }
+  records[0].project=project.apply;
  }
  return records;
+}
+function bindEdits(ids,size,faces,weights,inverses,valid){
+ const output=new Float32Array(ids.length*3),world=new Float32Array(size*3),counts=new Uint32Array(size);
+ const v=new T.Vector3(),matrix=new T.Matrix3();
+ for(let i=0;i<ids.length;i++)if(valid[i])counts[ids[i]]++;
+ function apply(field){
+  world.fill(0);
+  for(let i=0;i<ids.length;i++)if(valid[i]){
+   const dst=ids[i]*3;
+   for(let k=0;k<3;k++){
+    const src=faces[3*i+k]*3,w=weights[3*i+k]/counts[ids[i]];
+    for(let j=0;j<3;j++)world[dst+j]+=w*field[src+j];
+   }
+  }
+  // All copies of a seam point share the same displacement in world space.
+  for(let i=0;i<ids.length;i++)v.fromArray(world,3*ids[i]).applyMatrix3(matrix.fromArray(inverses,9*i)).toArray(output,3*i);
+ }
+ return {apply,output};
 }
 function floatAttribute(attr){
  const out=new Float32Array(attr.count*attr.itemSize);
@@ -321,15 +359,17 @@ export function createRegisteredShape(records,bodyIds,followIds=[]){
  // remains intact for reset, and any unmodified shared mesh can re-upload.
  for(const original of new Set(entries.map(r=>r.original)))original.dispose();
  const values={build:50,muscle:50,abs:0};
- function set(next={}){
+ function set(next={},additional=null){
   for(const key of commonShapeKeys)if(Number.isFinite(next[key]))values[key]=clamp(Math.round(next[key]),0,100);
   const a=(values.build-50)/50,b=(values.muscle-50)/50;
   const [lean,strong]=abdominalWeights(values.build/100,values.muscle/100,values.abs/100);
-  const active=a!==0||b!==0||values.abs!==0,p=new T.Vector3(),t=new T.Vector3();
+  if(additional)for(const r of entries)r.project?.(additional);
+  const active=!!additional||a!==0||b!==0||values.abs!==0,p=new T.Vector3(),t=new T.Vector3();
   for(const r of entries){
    const g=r.g,pos=g.attributes.position.array,norm=g.attributes.normal.array,tangent=g.attributes.tangent;
    const f=r.fields[a<0?0:1],h=r.fields[b<0?2:3],aw=Math.abs(a),bw=muscleStrength(a,b);
    for(let i=0;i<pos.length;i++)pos[i]=r.base[i]+aw*f[i]+bw*h[i];
+   if(additional&&r.extra)for(let i=0;i<pos.length;i++)pos[i]+=r.extra[i];
    if(values.abs&&r.fields.length>=6){
     const low=r.fields[4],high=r.fields[5];
     for(let i=0;i<pos.length;i++)pos[i]+=lean*low[i]+strong*high[i];

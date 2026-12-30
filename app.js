@@ -520,7 +520,7 @@ function importedBodyEditor(reference,alignment,controller,record){
   if(field&&Number.isFinite(value)&&value)rig.detailValues[id]=T.MathUtils.clamp(Math.round(value),field.min,100);
  }
  const common=shapeFields.map(([key])=>commonShapeKeys.includes(key));
- const field=new Float32Array(indices.length*3),p=new T.Vector3(),q=new T.Vector3();
+ const field=new Float32Array(indices.length*3),fine=field.slice(),p=new T.Vector3(),q=new T.Vector3();
  const linears=alignment.linears;
  function edit(values){
   rig.values=values.slice();
@@ -529,12 +529,22 @@ function importedBodyEditor(reference,alignment,controller,record){
   if(!Object.keys(rig.detailValues).length&&values.every((v,i)=>v===baseline[i])){
    controller.set(macros);return;
   }
+  // Separate broad and fine changes so crossing gender 50 cannot
+  // abruptly change the smoothing of an existing regional adjustment.
+  const broad=values.some((v,i)=>v!==baseline[i]);
   const full=shapeTransform(rig,values),original=shapeTransform(rig,baseline,{});
+  const coarse=broad&&Object.keys(rig.detailValues).length?shapeTransform(rig,values,{}):null;
+  const t=new T.Vector3();
   for(let i=0;i<indices.length;i++){
    const id=indices[i];p.fromArray(base,3*id);q.copy(p);
-   full(p,id).sub(original(q,id)).applyMatrix3(linears[i]).toArray(field,i*3);
+   if(coarse){
+    coarse(t.copy(p),id);
+    full(p,id).sub(t).applyMatrix3(linears[i]).toArray(fine,i*3);
+    p.copy(t);
+   }else full(p,id);
+   p.sub(original(q,id)).applyMatrix3(linears[i]).toArray(field,i*3);
   }
-  controller.set(macros,field);
+  controller.set(macros,field,broad,coarse?fine:null);
  }
  edit(shapeFields.map(([key],i)=>Number.isFinite(record.values?.[key])?T.MathUtils.clamp(Math.round(record.values[key]),0,100):bodyPresets.Human[i]));
  const snapshot=controller.snapshot;

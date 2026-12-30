@@ -131,6 +131,36 @@ function foldCount(field){
  }
  return flips;
 }
+const genderFields=frame=>['femaleyoung','maleyoung'].map(target=>{
+ const delta=new Int16Array(pack.buffer,pack.byteOffset+4+offset+keys.byteLength+targets.indexOf(target)*length*2,length);
+ for(let i=0;i<base.length;i++)rig.points[i]=base[i]+delta[i]/100000;
+ return alignedDeltas(rig,frame);
+});
+// Rebind the test sculpt with older Biped naming and repeat the fit.
+const namesBefore=bones.map(b=>b.name);
+for(const b of bones){
+ const part={hip:'Pelvis',spine1:'Spine1',spine3:'Spine2',neck1:'Neck',head:'Head'}[b.name];
+ if(part)b.name='Bip01_'+part;
+ else if(/^[lr]_/.test(b.name))b.name='Bip01_'+b.name.replace('shoulder','clavicle').replace('shin','calf');
+}
+const biped=detectRigAdapter(model);
+assert.equal(biped?.id,'biped-v1');
+rig.points.set(base);
+const older=referenceAlignment(model,rig,{bodyMeshes:new Set([body])});
+const bipedSurface=referenceSurface(rig,fitReference(rig,older,[candidates[0]],biped));
+for(const [profile,map,frame] of [[biped,bipedSurface,older],[adapter,surface,alignment]]){
+ const endpoints=genderFields(frame);
+ const [testGender]=transferShapeFields([candidates[0]],profile,map,endpoints,frame.scale,true);
+ for(const [k,field] of endpoints.entries()){
+  testGender.project(field,true);
+  assert.equal(foldCount(testGender.extra),0,'gender endpoint must not reverse faces');
+  assert(testGender.extra.some(v=>Math.abs(v)>.01),'gender morph must still change the surface');
+  const maxError=testGender.extra.reduce((m,v,i)=>Math.max(m,Math.abs(v-testGender.fields[k][i])),0);
+  assert(maxError<1e-6,'cached broad edits track registered field smoothing');
+ }
+ console.log(profile.id,'gender endpoints preserve face orientation');
+}
+bones.forEach((b,i)=>b.name=namesBefore[i]);
 for(const field of transfer[0].fields)assert.equal(foldCount(field),0,'no face reversals at individual slider endpoints');
 for(const build of transfer[0].fields.slice(0,2))for(const muscle of transfer[0].fields.slice(2)){
  const combined=build.map((v,i)=>v+muscle[i]*muscleStrength(build===transfer[0].fields[0]?-1:1,muscle===transfer[0].fields[2]?-1:1));

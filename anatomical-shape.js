@@ -197,7 +197,7 @@ export function fitReference(rig,alignment,body,adapter){
 // Regularize the transferred field, never the original imported vertices.
 // Limit changes across short edges where adjacent samples jump between
 // reference triangles on opposite sides of a crease.
-function regularize(graph,field,valid,detail){
+function regularize(graph,field,valid,detail,filter){
  const {nodes,ids}=graph,values=new Float64Array(nodes.length*3),counts=new Uint32Array(nodes.length);
  ids.forEach((id,i)=>{
   if(!valid[i])return;
@@ -205,19 +205,7 @@ function regularize(graph,field,valid,detail){
   for(let k=0;k<3;k++)values[3*id+k]+=field[3*i+k];
  });
  nodes.forEach((node,i)=>{if(counts[i])for(let k=0;k<3;k++)values[3*i+k]/=counts[i];});
- diffuse(graph,values,detail ? 2 : 5,detail ? .72 : .18);
- const d=new T.Vector3(),a=new T.Vector3();
- for(let pass=0;pass<6;pass++){
-  for(let i=0;i<nodes.length;i++)for(const j of nodes[i].edges){
-   if(j<=i)continue;
-   const limit=.35*nodes[i].p.distanceTo(nodes[j].p);
-   d.fromArray(values,3*j).sub(a.fromArray(values,3*i));
-   const length=d.length();if(length<=limit)continue;
-   d.multiplyScalar(.5*(1-limit/length));
-   a.add(d).toArray(values,3*i);
-   a.fromArray(values,3*j).sub(d).toArray(values,3*j);
-  }
- }
+ filter(values,detail ? 2 : 5,detail ? .72 : .18);
  ids.forEach((id,i)=>{if(counts[id])for(let k=0;k<3;k++)field[3*i+k]=values[3*id+k];});
 }
 export function referenceSurface(rig,alignment){
@@ -289,7 +277,8 @@ export function transferShapeFields(candidates,adapter,nearest,referenceFields,s
   return {...candidate,fields:local,matched,weighted};
  });
  const graph=surfaceGraph(points,new T.Uint32BufferAttribute(indices,1),scale);
- fields.forEach((field,i)=>regularize(graph,field,valid,i>=4));
+ const filter=displacementFilter(graph.nodes);
+ fields.forEach((field,i)=>regularize(graph,field,valid,i>=4,filter));
  offset=0;
  for(const {mesh,vertices,fields:local} of records){
   const linears=linearSkin(mesh);
@@ -301,7 +290,7 @@ export function transferShapeFields(candidates,adapter,nearest,referenceFields,s
   offset+=vertices;
  }
  if(retain){
-  const project=bindEdits(graph.ids,graph.nodes.length,faces,weights,inverses,valid);
+  const project=bindEdits(graph,faces,weights,inverses,valid,filter);
   let first=0;
   for(const r of records){
    r.extra=project.output.subarray(first*3,(first+r.vertices)*3);
@@ -311,11 +300,61 @@ export function transferShapeFields(candidates,adapter,nearest,referenceFields,s
  }
  return records;
 }
-function bindEdits(ids,size,faces,weights,inverses,valid){
+function displacementFilter(nodes){
+ // Retain compact welded adjacency for slider edits. Reuse buffers during
+ // dragging and constrain gradients in world space before inverse skinning.
+ const size=nodes.length,starts=new Uint32Array(size+1);
+ for(let i=0;i<size;i++)starts[i+1]=starts[i]+nodes[i].edges.size;
+ const neighbors=new Uint32Array(starts[size]),limits=new Float32Array(starts[size]);
+ for(let i=0;i<size;i++){
+  let e=starts[i];
+  for(const j of nodes[i].edges){
+   neighbors[e]=j;limits[e++]=.35*nodes[i].p.distanceTo(nodes[j].p);
+  }
+ }
+ const scratch=new Float32Array(size*3),initial=new Float32Array(size*3);
+
+ return function filter(world,passes,anchor){
+  if(passes){
+   initial.set(world);
+   let src=world,dst=scratch;
+   for(let pass=0;pass<passes;pass++){
+    for(let i=0;i<size;i++){
+     const n=starts[i+1]-starts[i],k=3*i;
+     let x=0,y=0,z=0;
+     for(let e=starts[i];e<starts[i+1];e++){
+      const j=3*neighbors[e];x+=src[j];y+=src[j+1];z+=src[j+2];
+     }
+     const w=n ? (1-anchor)*.7/n : 0,h=n ? (1-anchor)*.3 : 1-anchor;
+     dst[k]=anchor*initial[k]+h*src[k]+w*x;
+     dst[k+1]=anchor*initial[k+1]+h*src[k+1]+w*y;
+     dst[k+2]=anchor*initial[k+2]+h*src[k+2]+w*z;
+    }
+    const swap=src;src=dst;dst=swap;
+   }
+   world.set(src);
+  }
+  for(let pass=0;pass<6;pass++){
+   let changed=false;
+   for(let i=0;i<size;i++)for(let e=starts[i];e<starts[i+1];e++){
+    const j=neighbors[e];if(j<=i)continue;
+    const a=3*i,b=3*j,x=world[b]-world[a],y=world[b+1]-world[a+1],z=world[b+2]-world[a+2];
+    const len2=x*x+y*y+z*z,limit=limits[e];
+    if(len2<=limit*limit)continue;
+    const w=.5*(1-limit/Math.sqrt(len2));changed=true;
+    world[a]+=w*x;world[a+1]+=w*y;world[a+2]+=w*z;
+    world[b]-=w*x;world[b+1]-=w*y;world[b+2]-=w*z;
+   }
+   if(!changed)break;
+  }
+ };
+}
+function bindEdits({ids,nodes},faces,weights,inverses,valid,filter){
+ const size=nodes.length;
  const output=new Float32Array(ids.length*3),world=new Float32Array(size*3),counts=new Uint32Array(size);
  const v=new T.Vector3(),matrix=new T.Matrix3();
  for(let i=0;i<ids.length;i++)if(valid[i])counts[ids[i]]++;
- function apply(field){
+ function project(field,broad){
   world.fill(0);
   for(let i=0;i<ids.length;i++)if(valid[i]){
    const dst=ids[i]*3;
@@ -323,6 +362,16 @@ function bindEdits(ids,size,faces,weights,inverses,valid){
     const src=faces[3*i+k]*3,w=weights[3*i+k]/counts[ids[i]];
     for(let j=0;j<3;j++)world[dst+j]+=w*field[src+j];
    }
+  }
+  filter(world,broad?5:0,.18);
+ }
+ let saved;
+ function apply(field,broad,fine){
+  project(field,broad);
+  if(fine){
+   saved??=new Float32Array(world.length);
+   saved.set(world);project(fine,false);
+   for(let i=0;i<world.length;i++)world[i]+=saved[i];
   }
   // All copies of a seam point share the same displacement in world space.
   for(let i=0;i<ids.length;i++)v.fromArray(world,3*ids[i]).applyMatrix3(matrix.fromArray(inverses,9*i)).toArray(output,3*i);
@@ -359,11 +408,11 @@ export function createRegisteredShape(records,bodyIds,followIds=[]){
  // remains intact for reset, and any unmodified shared mesh can re-upload.
  for(const original of new Set(entries.map(r=>r.original)))original.dispose();
  const values={build:50,muscle:50,abs:0};
- function set(next={},additional=null){
+ function set(next={},additional=null,broad=false,fine=null){
   for(const key of commonShapeKeys)if(Number.isFinite(next[key]))values[key]=clamp(Math.round(next[key]),0,100);
   const a=(values.build-50)/50,b=(values.muscle-50)/50;
   const [lean,strong]=abdominalWeights(values.build/100,values.muscle/100,values.abs/100);
-  if(additional)for(const r of entries)r.project?.(additional);
+  if(additional)for(const r of entries)r.project?.(additional,broad,fine);
   const active=!!additional||a!==0||b!==0||values.abs!==0,p=new T.Vector3(),t=new T.Vector3();
   for(const r of entries){
    const g=r.g,pos=g.attributes.position.array,norm=g.attributes.normal.array,tangent=g.attributes.tangent;

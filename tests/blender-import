@@ -206,6 +206,17 @@ dual=group('DAZ Dual Lobe PBR','ShaderNodeBsdfGlossy',{'Fac':.65,'Ratio':.85,'IO
 ref=group('DAZ Refraction','ShaderNodeBsdfRefraction',{'Fac':.9,'IOR':1.89,'Refraction Roughness':.0833,'Refraction Color':(1,1,1,1)})
 coat=group('DAZ Top Coat','ShaderNodeBsdfGlossy',{'Fac':.4,'Roughness':.1775})
 alpha=group('DAZ Transparent','ShaderNodeBsdfTransparent',{'Fac':.7})
+weighted=bpy.data.node_groups.new('DAZ Weighted','ShaderNodeTree')
+weighted.interface.new_socket(name='Fac',in_out='INPUT',socket_type='NodeSocketFloat').default_value=.23
+weighted.interface.new_socket(name='Diffuse Cycles',in_out='INPUT',socket_type='NodeSocketShader')
+weighted.interface.new_socket(name='Glossy Cycles',in_out='INPUT',socket_type='NodeSocketShader')
+weighted.interface.new_socket(name='Shader',in_out='OUTPUT',socket_type='NodeSocketShader')
+wi=weighted.nodes.new('NodeGroupInput')
+wo=weighted.nodes.new('NodeGroupOutput')
+wm=weighted.nodes.new('ShaderNodeMixShader')
+for i in range(3):
+    weighted.links.new(wi.outputs[i],wm.inputs[i])
+weighted.links.new(wm.outputs[0],wo.inputs[0])
 def tex(t,name):
     im=bpy.data.images.new(name,width=2,height=2,alpha=True)
     im.colorspace_settings.name='Non-Color'
@@ -214,7 +225,7 @@ def tex(t,name):
     n=t.nodes.new('ShaderNodeTexImage')
     n.image=im
     return n.outputs['Color']
-for i,name in enumerate(['Skin','Eye','Brow','Tear','Metal','Mapped spec']):
+for i,name in enumerate(['Skin','Eye','Brow','Tear','Metal','Mapped spec','Eyebrows_Primary-1.001','Weighted Hair','Ordinary Eyebrows']):
     bpy.ops.mesh.primitive_cube_add(location=(i*3,0,0))
     mat=bpy.data.materials.new(name)
     mat.use_nodes=True
@@ -224,11 +235,15 @@ for i,name in enumerate(['Skin','Eye','Brow','Tear','Metal','Mapped spec']):
     p.inputs['Roughness'].default_value=0
     p.inputs['Specular IOR Level'].default_value=.5
     last=p.outputs[0]
-    groups={'Skin':[dual],'Eye':[dual,ref,coat],'Brow':[alpha],'Tear':[alpha],'Metal':[],'Mapped spec':[dual]}[name]
+    groups={'Skin':[dual],'Eye':[dual,ref,coat],'Brow':[alpha],'Tear':[alpha],'Metal':[],'Mapped spec':[dual],
+            'Eyebrows_Primary-1.001':[weighted,alpha],'Weighted Hair':[weighted,alpha],'Ordinary Eyebrows':[]}[name]
     for g in groups:
         n=t.nodes.new('ShaderNodeGroup')
         n.node_tree=g
-        t.links.new(last,n.inputs['BSDF'])
+        t.links.new(last,n.inputs['Diffuse Cycles' if g==weighted else 'BSDF'])
+        if g==weighted:
+            glossy=t.nodes.new('ShaderNodeBsdfGlossy')
+            t.links.new(glossy.outputs[0],n.inputs['Glossy Cycles'])
         last=n.outputs[0]
         if name=='Skin':
             r=tex(t,'Dry roughness')
@@ -267,7 +282,7 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
         glb,report=fixture/"out.glb",fixture/"out.json"
         meta=bi.convert(fixture,blend,glb,report,"blender")
         rows={r["name"]:r for r in meta["materialTranslations"]}
-        self.assertEqual(set(rows),{"Skin","Eye","Brow","Tear","Mapped spec"})
+        self.assertEqual(set(rows),{"Skin","Eye","Brow","Tear","Mapped spec","Eyebrows_Primary-1.001","Weighted Hair"})
         self.assertTrue(all(r["layers"] for r in rows.values()),rows)
         data=glb.read_bytes()
         size=struct.unpack_from("<I",data,12)[0]
@@ -279,6 +294,14 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
         self.assertAlmostEqual(ext("Skin","ior")["ior"],1.275,places=5)
         self.assertAlmostEqual(mats["Brow"]["pbrMetallicRoughness"]["baseColorFactor"][3],.7,places=5)
         self.assertEqual(mats["Brow"]["alphaMode"],"BLEND")
+        brow="Eyebrows_Primary-1.001"
+        self.assertEqual(ext(brow,"specular")["specularFactor"],0)
+        self.assertEqual(ext(brow,"clearcoat").get("clearcoatFactor",0),0)
+        self.assertAlmostEqual(mats[brow]["pbrMetallicRoughness"]["baseColorFactor"][3],.7,places=5)
+        self.assertIn("matte eyebrow strand fallback",rows[brow]["layers"])
+        self.assertEqual(ext("Weighted Hair","specular").get("specularFactor",1),1)
+        self.assertEqual(ext("Ordinary Eyebrows","specular").get("specularFactor",1),1)
+        self.assertEqual(ext("Brow","specular").get("specularFactor",1),1)
         self.assertEqual(mats["Tear"]["alphaMode"],"BLEND")
         self.assertAlmostEqual(mats["Metal"]["pbrMetallicRoughness"]["metallicFactor"],.8,places=5)
         self.assertAlmostEqual(mats["Metal"]["pbrMetallicRoughness"]["roughnessFactor"],.12,places=5)

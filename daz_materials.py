@@ -373,6 +373,20 @@ def translate(material, limit):
             notes.append(kind+" approximated by its base shader (no separate lobe).")
     if not translated:
         return None
+    # Diffeomorphic's translucent eyebrow strands use a separate weighted,
+    # anisotropic glossy/coat branch. The diffuse fallback still has ordinary
+    # Principled reflection, which causes tiny strand highlights to shimmer
+    # during camera movement. Do not reintroduce that reflection in the
+    # approximation. Restrict this to named brows with the relevant DAZ chain;
+    # ordinary brows, lashes, skin, hair and eye surfaces remain untouched.
+    kinds = {kind for kind, _ in layers}
+    if ("DAZ Transparent" in kinds and "DAZ Weighted" in kinds
+            and re.search(r"(?:^|[^a-z])(?:eye[ _-]?brows?|brows?)(?:[^a-z]|$)",
+                          material.name.casefold())):
+        settings["Specular IOR Level"] = 0.0
+        settings["Coat Weight"] = 0.0
+        translated.append("matte eyebrow strand fallback")
+        notes.append("Disabled fallback specular and coat on transparent weighted eyebrow strands to reduce shimmering; separate DAZ anisotropic hair reflection is not reproduced.")
     if graph.cubic:
         notes.append("Cubic source texture filtering approximated with glTF linear filtering.")
     # A new Principled node retains source defaults/texture links for

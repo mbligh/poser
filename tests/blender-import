@@ -225,7 +225,7 @@ def tex(t,name):
     n=t.nodes.new('ShaderNodeTexImage')
     n.image=im
     return n.outputs['Color']
-for i,name in enumerate(['Skin','Eye','Brow','Tear','Metal','Mapped spec','Eyebrows_Primary-1.001','Weighted Hair','Ordinary Eyebrows']):
+for i,name in enumerate(['Skin','Eye','Brow','Tear','Metal','Mapped spec','Eyebrows_Primary-1.001','Weighted Hair','Ordinary Eyebrows','EyeMoisture Left-1.002']):
     bpy.ops.mesh.primitive_cube_add(location=(i*3,0,0))
     mat=bpy.data.materials.new(name)
     mat.use_nodes=True
@@ -234,9 +234,24 @@ for i,name in enumerate(['Skin','Eye','Brow','Tear','Metal','Mapped spec','Eyebr
     p=t.nodes.get('Principled BSDF')
     p.inputs['Roughness'].default_value=0
     p.inputs['Specular IOR Level'].default_value=.5
+    if name=='EyeMoisture Left-1.002':
+        im=bpy.data.images.new('Eye surface colour',width=2,height=2,alpha=True)
+        im.colorspace_settings.name='sRGB'
+        im.pixels[:]=[.4,.6,.8,1]*4
+        im.pack()
+        image=t.nodes.new('ShaderNodeTexImage')
+        image.image=im
+        mul=t.nodes.new('ShaderNodeMix')
+        mul.data_type='RGBA'
+        mul.blend_type='MULTIPLY'
+        mul.inputs[0].default_value=1
+        mul.inputs[6].default_value=(.5,.25,.75,1)
+        t.links.new(image.outputs['Color'],mul.inputs[7])
+        t.links.new(mul.outputs[2],p.inputs['Base Color'])
     last=p.outputs[0]
     groups={'Skin':[dual],'Eye':[dual,ref,coat],'Brow':[alpha],'Tear':[alpha],'Metal':[],'Mapped spec':[dual],
-            'Eyebrows_Primary-1.001':[weighted,alpha],'Weighted Hair':[weighted,alpha],'Ordinary Eyebrows':[]}[name]
+            'Eyebrows_Primary-1.001':[weighted,alpha],'Weighted Hair':[weighted,alpha],'Ordinary Eyebrows':[],
+            'EyeMoisture Left-1.002':[dual,ref,coat]}[name]
     for g in groups:
         n=t.nodes.new('ShaderNodeGroup')
         n.node_tree=g
@@ -267,6 +282,11 @@ for i,name in enumerate(['Skin','Eye','Brow','Tear','Metal','Mapped spec','Eyebr
             mul.inputs[1].default_value=.55
             t.links.new(rn.outputs[0],mul.inputs[0])
             t.links.new(mul.outputs[0],n.inputs['Roughness 2'])
+        if name=='EyeMoisture Left-1.002' and g==ref:
+            mask=tex(t,'Eye refraction mask')
+            mask.node.image.pixels[:]=[c for v in [0,.25,.75,1] for c in (v,v,v,1)]
+            mask.node.image.pack()
+            t.links.new(mask,n.inputs['Fac'])
         if name=='Eye' and g in [ref,coat] or name in ['Tear','Mapped spec']:
             t.links.new(tex(t,name+' '+g.name),n.inputs['Fac'])
     t.links.new(last,t.nodes.get('Material Output').inputs['Surface'])
@@ -282,7 +302,7 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
         glb,report=fixture/"out.glb",fixture/"out.json"
         meta=bi.convert(fixture,blend,glb,report,"blender")
         rows={r["name"]:r for r in meta["materialTranslations"]}
-        self.assertEqual(set(rows),{"Skin","Eye","Brow","Tear","Mapped spec","Eyebrows_Primary-1.001","Weighted Hair"})
+        self.assertEqual(set(rows),{"Skin","Eye","Brow","Tear","Mapped spec","Eyebrows_Primary-1.001","Weighted Hair","EyeMoisture Left-1.002"})
         self.assertTrue(all(r["layers"] for r in rows.values()),rows)
         data=glb.read_bytes()
         size=struct.unpack_from("<I",data,12)[0]
@@ -322,6 +342,21 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
                   [v*(.85+.15*.55**2)**.5 for v in [.2,.4,.6,.8]])
         check_map(ext("Eye","transmission")["transmissionTexture"],0,[.2,.4,.6,.8])
         check_map(ext("Eye","clearcoat")["clearcoatTexture"],0,[.2,.4,.6,.8])
+        eye="EyeMoisture Left-1.002"
+        self.assertIn("eye refraction tint",rows[eye]["layers"])
+        self.assertNotIn("eye refraction tint",rows["Eye"]["layers"])
+        check_map(ext(eye,"transmission")["transmissionTexture"],0,[0,.25,.75,1])
+        self.assertAlmostEqual(ext(eye,"ior")["ior"],1.89,places=5)
+        self.assertAlmostEqual(ext(eye,"clearcoat")["clearcoatFactor"],.4,places=5)
+        base=mats[eye]["pbrMetallicRoughness"]
+        self.assertEqual(base.get("baseColorFactor",[1,1,1,1]),[1,1,1,1])
+        def linear(x):
+            return x/12.92 if x<=.04045 else ((x+.055)/1.055)**2.4
+        def srgb(x):
+            return 12.92*x if x<=.0031308 else 1.055*x**(1/2.4)-.055
+        for channel,(pixel,tint) in enumerate(zip([.4,.6,.8],[.5,.25,.75])):
+            expected=[srgb(linear(pixel)*tint*(1-f)+f) for f in [0,.25,.75,1]]
+            check_map(base["baseColorTexture"],channel,expected)
         check_map(mats["Tear"]["pbrMetallicRoughness"]["baseColorTexture"],3,[.2,.4,.6,.8])
         check_map(ext("Mapped spec","specular")["specularTexture"],3,[.2,.4,.6,.8])
         meta=bi.convert(fixture,blend,glb,report,"blender",settings={"translateDazMaterials":False})

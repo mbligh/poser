@@ -90,7 +90,7 @@ class ScalarGraph:
             raise Unsupported("socket has no scalar default")
         return scalar(socket.default_value)
 
-    def image(self, node, out):
+    def image(self, node, out, channel=None):
         image = node.image
         if not image or image.source not in {"FILE", "GENERATED"}:
             raise Unsupported("missing or unsupported image")
@@ -131,11 +131,56 @@ class ScalarGraph:
                 rgb = np.where(rgb <= .04045, rgb/12.92, ((rgb+.055)/1.055)**2.4)
             elif space not in {"sRGB", "Non-Color", "Linear Rec.709", "Linear", "Raw"}:
                 raise Unsupported("unsupported image colour space "+space)
-            data = rgb @ WEIGHTS
+            data = rgb @ WEIGHTS if channel is None else rgb[:,:,channel].copy()
         else:
             raise Unsupported("unsupported image output")
         longest = max(w,h)
         return resize(data, (max(1,round(h*self.limit/longest)),max(1,round(w*self.limit/longest)))) if longest > self.limit else data
+
+    def color_input(self, socket, channel, depth=0):
+        """Evaluate one linear RGB channel without confusing it with luminance.
+
+        Deliberately limited to the ordinary image/constant/tint mixes found on
+        DAZ eye surfaces. Unknown procedural colours retain their original map.
+        """
+        self.steps += 1
+        if depth > 12 or self.steps > MAX_STEPS:
+            raise Unsupported("eye colour graph complexity limit")
+        out = linked(socket)
+        if out is None:
+            v = socket.default_value
+            return float(v if isinstance(v, (int, float)) else v[channel])
+        n = out.node
+        if n.mute:
+            raise Unsupported("muted eye colour node")
+        def get(i):
+            return self.color_input(n.inputs[i], channel, depth+1)
+        if n.type == "TEX_IMAGE":
+            return self.image(n, out, channel)
+        if n.type == "RGB":
+            return float(out.default_value[channel])
+        if n.type == "VALUE":
+            return float(out.default_value)
+        if n.type == "REROUTE":
+            return get(0)
+        if n.type in {"MIX", "MIX_RGB"}:
+            if n.type == "MIX" and n.data_type != "RGBA":
+                raise Unsupported("non-colour eye mix")
+            a,b = (6,7) if n.type == "MIX" else (1,2)
+            f = clamp(self.input(n.inputs[0]))
+            if constant(f) and f == 0:
+                return get(a)
+            if n.blend_type == "MIX":
+                v = get(b) if constant(f) and f == 1 else combine(get(a),get(b),f)
+            elif n.blend_type == "MULTIPLY":
+                av,bv,f = align(get(a),get(b),f)
+                v = av*((1-f)+f*bv)
+            else:
+                raise Unsupported("unsupported eye colour mix "+n.blend_type)
+            if getattr(n,"clamp_result",False) or getattr(n,"use_clamp",False):
+                v = clamp(v)
+            return v
+        raise Unsupported("unsupported eye colour node "+n.type)
 
     def output(self, out, stack):
         key = (out.as_pointer(), tuple(n.as_pointer() for n in stack))
@@ -280,13 +325,17 @@ def chain(output):
 
 def generated_texture(material, tree, label, values, created, sampler):
     values = np.asarray(clamp(values),dtype=np.float32)
-    h,w = values.shape
+    h,w = values.shape[:2]
     name = "Poser "+material.name+" "+label
     im = bpy.data.images.new(name,width=w,height=h,alpha=True,float_buffer=False)
     created.append(im)
-    im.colorspace_settings.name = "Non-Color"
+    im.colorspace_settings.name = "sRGB" if label == "Base Color" else "Non-Color"
     rgba = np.ones((h,w,4),dtype=np.float32)
-    if label in {"Alpha", "Specular IOR Level"}:
+    if label == "Base Color":
+        # Byte image buffers store encoded sRGB; glTF decodes them on load.
+        rgba[:,:,:3] = np.where(values <= .0031308, 12.92*values,
+                                 1.055*np.power(values, 1/2.4)-.055)
+    elif label in {"Alpha", "Specular IOR Level"}:
         rgba[:,:,3] = values
     else:
         rgba[:,:,:3] = values[:,:,None]
@@ -298,6 +347,24 @@ def generated_texture(material, tree, label, values, created, sampler):
     n.image = im
     n.interpolation = sampler or "Linear"
     return n
+
+
+def eye_refraction_color(graph, socket, tint, transmission):
+    # glTF multiplies the transmitted background by its base color. DAZ uses
+    # independent diffuse and refraction colors. Blend between their source
+    # values in linear light, preserving the mask rather than hard-thresholding.
+    channels = []
+    for channel in range(3):
+        diffuse = graph.color_input(socket, channel)
+        v = clamp(combine(diffuse, float(tint[channel]), transmission))
+        if not np.all(np.isfinite(v)):
+            raise Unsupported("non-finite eye colour")
+        channels.append(v)
+    if all(constant(v) for v in channels):
+        return (*map(float, channels), 1.0)
+    channels = align(*channels)
+    shape = next(v.shape for v in channels if not constant(v))
+    return np.stack([np.broadcast_to(v, shape) for v in channels], axis=-1)
 
 
 def translate(material, limit):
@@ -357,14 +424,25 @@ def translate(material, limit):
             settings["IOR"] = float(ior)
             settings["Specular IOR Level"] = .5
             settings["Specular Tint"] = (1,1,1,1)
-            # glTF uses the same base colour for diffuse and transmitted light.
-            # Keep the existing base colour for mixed diffuse/refraction masks;
-            # a uniformly refracting layer can use the refraction colour.
+            # glTF shares diffuse and transmitted color. For eye surfaces,
+            # compensate the dark diffuse tint across the refraction mask.
             tint = node.inputs.get("Refraction Color")
-            if constant(settings["Transmission Weight"]) and settings["Transmission Weight"] >= .999 and tint and not tint.is_linked:
+            transmission = settings["Transmission Weight"]
+            if constant(transmission) and transmission >= .999 and tint and not tint.is_linked:
                 settings["Base Color"] = tuple(tint.default_value)
+            elif (tint and not tint.is_linked
+                  and re.search(r"(?:^|[^a-z])(?:eye[ _-]?(?:moisture|surface)|cornea)(?:[^a-z]|$)",
+                                material.name.casefold())
+                  and np.any(transmission > 0)):
+                try:
+                    settings["Base Color"] = eye_refraction_color(
+                        graph, p.inputs["Base Color"], tint.default_value, transmission)
+                    notes.append("Mixed eye diffuse and refraction colors in linear light using the original transmission mask; fully refracting areas use the source refraction tint.")
+                    translated.append("eye refraction tint")
+                except Unsupported as error:
+                    notes.append("Eye refraction tint left unchanged: "+str(error))
             translated.append("refraction")
-            notes.append("glTF transmission shares the diffuse base colour; separate refraction tint is not preserved for mixed masks.")
+            notes.append("glTF transmission shares the diffuse base colour; mixed-mask transitions remain approximate.")
         elif kind == "DAZ Top Coat":
             settings["Coat Weight"] = clamp(read("Fac"))
             settings["Coat Roughness"] = clamp(read("Roughness"))
@@ -428,7 +506,7 @@ def translate(material, limit):
                     v = clamp(v*2)
                     dest.default_value = .5
                 else:
-                    dest.default_value = 1
+                    dest.default_value = (1,1,1,1) if key == "Base Color" else 1
                 tex = generated_texture(material,tree,key,v,created,graph.uv_domain)
                 channel = "Alpha" if key in {"Alpha","Specular IOR Level"} else "Color"
                 tree.links.new(tex.outputs[channel],dest)

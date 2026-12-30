@@ -6,7 +6,7 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {GLTFExporter} from 'three/addons/exporters/GLTFExporter.js';
 import {detectRigAdapter} from '../rig-adapter.js';
 import {referenceAlignment} from '../garment-extract.js';
-import {buildSurfaceMap,registrationCandidates,referenceSurface,fitReference,alignedDeltas,transferShapeFields,createRegisteredShape} from '../anatomical-shape.js';
+import {slenderBlend,muscleStrength,buildSurfaceMap,registrationCandidates,referenceSurface,fitReference,alignedDeltas,transferShapeFields,createRegisteredShape} from '../anatomical-shape.js';
 import {posedPoints,snapshotGLB,disposeGLBSnapshot} from '../glb-export.js';
 
 globalThis.FileReader=class{async readAsArrayBuffer(blob){this.result=await blob.arrayBuffer();this.onloadend?.();}};
@@ -87,7 +87,12 @@ for(const suffix of ['minweight','maxweight','minmuscle','maxmuscle']){
  for(let i=0;i<base.length;i++)rig.points[i]=base[i]+(male[i]+female[i])/200000;
  fields.push(alignedDeltas(rig,alignment));
 }
-const transfer=candidates.map(c=>transferShapeFields(c,adapter,surface,fields,alignment.scale));
+const soft=fields[2];
+fields[2]=soft.map((x,i)=>x*slenderBlend.soft+fields[0][i]*slenderBlend.thin);
+assert.equal(muscleStrength(-1,-1),0);
+assert.equal(muscleStrength(0,-1),1);
+assert.equal(muscleStrength(-1,1),1);
+const transfer=candidates.map(c=>transferShapeFields([c],adapter,surface,fields,alignment.scale)[0]);
 assert(transfer[0].matched>body.geometry.attributes.position.count*.85,'body registration coverage');
 console.log('Mapped body vertices',transfer[0].matched,'of',transfer[0].vertices);
 for(const [j,field] of transfer[0].fields.entries()){
@@ -97,6 +102,20 @@ for(const [j,field] of transfer[0].fields.entries()){
  for(let i=0;i<field.length;i++){dot+=field[i]*fields[j][i];n1+=field[i]**2;n2+=fields[j][i]**2;}
  console.log('Native endpoint similarity',j,dot/Math.sqrt(n1*n2));
  assert(dot/Math.sqrt(n1*n2)>.7);
+}
+// Check signed motion on both the reference and transferred test sculpt.
+for(const field of [fields[2],transfer[0].fields[2]]){
+ const {normal,skinIndex,skinWeight}=ref.geometry.attributes;
+ for(const part of ['pelvis','spine','upperleg','upperarm']){
+  const n=new T.Vector3(),d=new T.Vector3();let sum=0,count=0;
+  for(let i=0;i<normal.count;i++){
+   let k=0;for(let j=1;j<4;j++)if(skinWeight.getComponent(i,j)>skinWeight.getComponent(i,k))k=j;
+   if(!name(ref.skeleton.bones[skinIndex.getComponent(i,k)]).startsWith(part))continue;
+   sum+=n.fromBufferAttribute(normal,i).dot(d.fromArray(field,i*3));count++;
+  }
+  console.log(part,'Slender mean motion (mm)',1000*sum/count);
+  assert(sum/count<0,part+' should contract at Slender');
+ }
 }
 // Compare face orientations in the neutral pose at each endpoint.
 function foldCount(field){
@@ -114,9 +133,53 @@ function foldCount(field){
 }
 for(const field of transfer[0].fields)assert.equal(foldCount(field),0,'no face reversals at individual slider endpoints');
 for(const build of transfer[0].fields.slice(0,2))for(const muscle of transfer[0].fields.slice(2)){
- const combined=build.map((v,i)=>v+muscle[i]);
+ const combined=build.map((v,i)=>v+muscle[i]*muscleStrength(build===transfer[0].fields[0]?-1:1,muscle===transfer[0].fields[2]?-1:1));
  assert.equal(foldCount(combined),0,'no face reversals at combined slider endpoints');
 }
+// Split the sculpt at the hip as a GLB exporter splitting by material would.
+// Preserve each side's independent vertex buffer and original skin weights.
+const parts=[[],[]],source=body.geometry;
+for(let i=0;i<source.index.count;i+=3){
+ const face=[0,1,2].map(k=>source.index.getX(i+k));
+ parts[Number(face.reduce((s,id)=>s+source.attributes.position.getY(id),0)/3>at('upperleg01.L').y)].push(...face);
+}
+const split=parts.map((face,id)=>{
+ const ids=[...new Set(face)],lookup=new Map(ids.map((v,i)=>[v,i])),g=new T.BufferGeometry();
+ for(const [key,attr] of Object.entries(source.attributes)){
+  const data=new attr.array.constructor(ids.length*attr.itemSize);
+  ids.forEach((v,i)=>data.set(attr.array.subarray(v*attr.itemSize,(v+1)*attr.itemSize),i*attr.itemSize));
+  g.setAttribute(key,new T.BufferAttribute(data,attr.itemSize,attr.normalized));
+ }
+ g.setIndex(face.map(v=>lookup.get(v)));
+ const mesh=new T.SkinnedMesh(g,body.material);mesh.bind(body.skeleton,body.bindMatrix);mesh.updateMatrixWorld(true);
+ return {mesh,vertices:ids.length,id,lookup};
+});
+const seam=[...split[0].lookup].filter(([id])=>split[1].lookup.has(id)).map(([id,i])=>[i,split[1].lookup.get(id)]);
+assert(seam.length>20);
+function maxGap(records){
+ let gap=0;
+ for(const [i,j] of seam){
+  const a=new T.Vector3().fromArray(records[0].fields[3],3*i),b=new T.Vector3().fromArray(records[1].fields[3],3*j);
+  gap=Math.max(gap,a.distanceTo(b));
+ }
+ return gap;
+}
+const separate=split.map(c=>transferShapeFields([c],adapter,surface,fields,alignment.scale)[0]);
+console.log('Independent max muscle seam gap',maxGap(separate));
+assert(maxGap(separate)>.0001);
+const together=transferShapeFields(split,adapter,surface,fields,alignment.scale);
+console.log('Joint max muscle seam gap',maxGap(together));
+assert.equal(maxGap(together),0);
+const joined=createRegisteredShape(together,[0,1]);
+for(const muscle of [0,50,100])for(const build of [0,50,100]){
+ joined.set({muscle,build});
+ const a=new T.Vector3(),b=new T.Vector3();
+ for(const [i,j] of seam){
+  split[0].mesh.getVertexPosition(i,a);split[1].mesh.getVertexPosition(j,b);
+  assert(a.distanceTo(b)<1e-6,'body material seam remains closed');
+ }
+}
+joined.dispose();
 const g=body.geometry,material=body.material,original=g.attributes.position.array.slice(),originalSkin=g.attributes.skinWeight,bind=body.skeleton.boneInverses.map(m=>m.toArray());
 const clothing=shirt.geometry.attributes.position.array.slice(),shirtOriginal=shirt.geometry;
 const control=createRegisteredShape([transfer[0]],[candidates[0].id]);

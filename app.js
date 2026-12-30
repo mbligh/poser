@@ -3,7 +3,7 @@ import { setupBlenderImport } from './blender-import.js';
 import { createModelInspector } from './model-inspector.js';
 import { createImportedMaterialEditor } from './material-editor.js';
 import { createImportedShapes, morphSections } from './imported-shapes.js';
-import { commonShapeKeys, registrationCandidates, referenceSurface, fitReference, alignedDeltas, transferShapeFields, createRegisteredShape } from './anatomical-shape.js';
+import { slenderBlend, muscleStrength, commonShapeKeys, registrationCandidates, referenceSurface, fitReference, alignedDeltas, transferShapeFields, createRegisteredShape } from './anatomical-shape.js';
 import { readGzipJSON, bindPoseBVH, poseRootRotation, poseRootRecord, referenceHandPose, retargetHandDelta, referenceBranchDelta } from './poses.js';
 import {topologies,loadTopology,createTopology} from './topology.js';
 import { clippedTrousers, fitTrousers, referenceAlignment, referenceClearance, cutSegments, fitReferenceTrousers, referenceJoints, sanitizeReferencePose, sanitizeReferenceOffsets, referenceOffsetLimit, sanitizeLegProfile } from './garment-extract.js';
@@ -423,7 +423,11 @@ function deformShape(rig,values){
   add(sex+'young',Math.max(0,2*fraction-1)*(1-age));
   add(sex+'old',fraction*age);
   add(sex+(build<.5?'min':'max')+'weight',fraction*Math.abs(2*build-1));
-  add(sex+(muscle<.5?'min':'max')+'muscle',fraction*Math.abs(2*muscle-1));
+  const strength=fraction*muscleStrength(2*build-1,2*muscle-1);
+  if(muscle<.5){
+   add(sex+'minweight',strength*slenderBlend.thin);
+   add(sex+'minmuscle',strength*slenderBlend.soft);
+  }else add(sex+'maxmuscle',strength);
   add(sex+'ideal',fraction*hero);
  }
  add('ears',ears);
@@ -528,7 +532,8 @@ async function registerBody(record){
     const values=bodyPresets.Human.slice();values[shapeFields.findIndex(f=>f[0]===key)]=value;deformShape(rig,values);
     fields.push(alignedDeltas(rig,alignment));
    }
-   records=[...body,...follow].map(c=>transferShapeFields(c,adapter,nearest,fields,alignment.scale));
+   const transfer=group=>transferShapeFields(group,adapter,nearest,fields,alignment.scale);
+   records=[...transfer(body),...follow.flatMap(c=>transfer([c]))];
    const matched=records.slice(0,body.length).reduce((n,r)=>n+r.matched,0);
    if(!matched)throw Error('No nearby anatomical surface correspondence; use a neutral standing figure and select its body.');
   }finally{

@@ -3,6 +3,13 @@
 import * as T from 'three';
 
 export const commonShapeKeys=['build','muscle'];
+// HM08's fixed-weight low-muscle target increases soft tissue volume.
+// Bias Slender toward Thin and taper its contribution as Build reaches
+// Thin, keeping the total thin-target coefficient at or below one.
+export const slenderBlend={thin:.7,soft:.15};
+export function muscleStrength(build,muscle){
+ return Math.abs(muscle)*(muscle<0?1+Math.min(0,build):1);
+}
 const clamp=T.MathUtils.clamp;
 function region(id=''){
  const side=id.endsWith('.L')?0:id.endsWith('.R')?1:-1;
@@ -76,10 +83,19 @@ export function buildSurfaceMap(positions,index,masks){
 // Work on welded neutral positions so UV splits share a displacement.
 // Adjacency follows triangle edges, never spatial proximity across limbs.
 function surfaceGraph(points,index,scale){
- const keys=new Map(),nodes=[],ids=points.map(p=>{
-  const key=[p.x,p.y,p.z].map(x=>Math.round(x*1e6/scale)).join(',');
-  if(!keys.has(key)){keys.set(key,nodes.length);nodes.push({p,edges:new Set()});}
-  return keys.get(key);
+ // Check adjacent cells too: distinct bind transforms can round a shared
+ // point to opposite sides of a cell boundary. Tolerance is 0.01 mm at 1:1.
+ const eps=scale*1e-5,keys=new Map(),nodes=[],ids=points.map(p=>{
+  const x=Math.floor(p.x/eps),y=Math.floor(p.y/eps),z=Math.floor(p.z/eps);
+  if(![x,y,z].every(Number.isSafeInteger))throw Error('Invalid surface coordinates for body registration.');
+  for(let a=x-1;a<=x+1;a++)for(let b=y-1;b<=y+1;b++)for(let c=z-1;c<=z+1;c++){
+   const bucket=keys.get(a+','+b+','+c);
+   if(bucket)for(const id of bucket)if(nodes[id].p.distanceToSquared(p)<=eps*eps)return id;
+  }
+  const key=x+','+y+','+z;
+  if(!keys.has(key))keys.set(key,[]);
+  keys.get(key).push(nodes.length);nodes.push({p,edges:new Set()});
+  return nodes.length-1;
  });
  const count=index?.count??points.length;
  for(let i=0;i+2<count;i+=3){
@@ -164,7 +180,7 @@ function regularize(graph,field,valid){
    a.fromArray(values,3*j).sub(d).toArray(values,3*j);
   }
  }
- ids.forEach((id,i)=>{if(valid[i])for(let k=0;k<3;k++)field[3*i+k]=values[3*id+k];});
+ ids.forEach((id,i)=>{if(counts[id])for(let k=0;k<3;k++)field[3*i+k]=values[3*id+k];});
 }
 export function referenceSurface(rig,alignment){
  const bones=rig.mesh.skeleton.bones.map(b=>region(b.userData.name||b.name));
@@ -195,34 +211,46 @@ function localInverse(mesh,i,linears,matrix){
  }
  return Math.abs(matrix.determinant())>1e-10?matrix.invert():null;
 }
-export function transferShapeFields(candidate,adapter,nearest,referenceFields,scale){
- const {mesh}=candidate,n=candidate.vertices,regions=mesh.skeleton.bones.map(b=>boneRegion(b,adapter));
- const fields=referenceFields.map(()=>new Float32Array(n*3));
- const linears=linearSkin(mesh),inverse=new T.Matrix3(),p=new T.Vector3(),v=new T.Vector3(),d=new T.Vector3();
+// Fit all selected skin primitives together. Their world-space displacement
+// must agree along material boundaries before conversion to each bind frame.
+export function transferShapeFields(candidates,adapter,nearest,referenceFields,scale){
+ const count=candidates.reduce((n,c)=>n+c.vertices,0);
+ const fields=referenceFields.map(()=>new Float32Array(count*3));
+ const inverse=new T.Matrix3(),p=new T.Vector3(),v=new T.Vector3(),d=new T.Vector3();
  const max=.20*scale,full=.065*scale;
- const points=[],valid=new Uint8Array(n);
- let matched=0,weighted=0;
- for(let i=0;i<n;i++){
-  points.push(mesh.getVertexPosition(i,p).applyMatrix4(mesh.matrixWorld).clone());
-  const mask=weightsMask(mesh,i,regions);if(!mask)continue;weighted++;
-  const match=nearest(p,mask,max);if(!match||!localInverse(mesh,i,linears,inverse))continue;
-  matched++;valid[i]=1;
-  // Far protrusions (hair, skirts, unusual features) get progressively
-  // less displacement, not an arbitrary unrelated surface correspondence.
-  const fade=1-T.MathUtils.smoothstep(match.distance,full,max);
-  for(let j=0;j<fields.length;j++){
-   v.set(0,0,0);
-   match.ids.forEach((id,k)=>v.addScaledVector(d.fromArray(referenceFields[j],id*3),match.weights[k]));
-   v.multiplyScalar(fade).toArray(fields[j],i*3);
+ const points=[],valid=new Uint8Array(count),indices=[];
+ let offset=0;
+ const records=candidates.map(candidate=>{
+  const {mesh,vertices}=candidate,index=mesh.geometry.index;
+  const regions=mesh.skeleton.bones.map(b=>boneRegion(b,adapter)),linears=linearSkin(mesh);
+  for(let i=0;i<(index?.count??vertices);i++)indices.push(offset+(index?index.getX(i):i));
+  let matched=0,weighted=0;
+  for(let i=0;i<vertices;i++){
+   points.push(mesh.getVertexPosition(i,p).applyMatrix4(mesh.matrixWorld).clone());
+   const mask=weightsMask(mesh,i,regions);if(!mask)continue;weighted++;
+   const match=nearest(p,mask,max);if(!match||!localInverse(mesh,i,linears,inverse))continue;
+   matched++;valid[offset+i]=1;
+   const fade=1-T.MathUtils.smoothstep(match.distance,full,max);
+   for(let j=0;j<fields.length;j++){
+    v.set(0,0,0);
+    match.ids.forEach((id,k)=>v.addScaledVector(d.fromArray(referenceFields[j],id*3),match.weights[k]));
+    v.multiplyScalar(fade).toArray(fields[j],(offset+i)*3);
+   }
+  }
+  const local=fields.map(field=>field.subarray(offset*3,(offset+vertices)*3));
+  offset+=vertices;
+  return {...candidate,fields:local,matched,weighted};
+ });
+ const graph=surfaceGraph(points,new T.Uint32BufferAttribute(indices,1),scale);
+ for(const field of fields)regularize(graph,field,valid);
+ for(const {mesh,vertices,fields:local} of records){
+  const linears=linearSkin(mesh);
+  for(let i=0;i<vertices;i++){
+   if(!localInverse(mesh,i,linears,inverse))continue;
+   for(const field of local)v.fromArray(field,i*3).applyMatrix3(inverse).toArray(field,i*3);
   }
  }
- const graph=surfaceGraph(points,mesh.geometry.index,scale);
- for(const field of fields)regularize(graph,field,valid);
- for(let i=0;i<n;i++)if(valid[i]){
-  localInverse(mesh,i,linears,inverse);
-  for(const field of fields)v.fromArray(field,i*3).applyMatrix3(inverse).toArray(field,i*3);
- }
- return {...candidate,fields,matched,weighted};
+ return records;
 }
 function floatAttribute(attr){
  const out=new Float32Array(attr.count*attr.itemSize);
@@ -260,7 +288,7 @@ export function createRegisteredShape(records,bodyIds,followIds=[]){
   const active=a!==0||b!==0,p=new T.Vector3(),t=new T.Vector3();
   for(const r of entries){
    const g=r.g,pos=g.attributes.position.array,norm=g.attributes.normal.array,tangent=g.attributes.tangent;
-   const f=r.fields[a<0?0:1],h=r.fields[b<0?2:3],aw=Math.abs(a),bw=Math.abs(b);
+   const f=r.fields[a<0?0:1],h=r.fields[b<0?2:3],aw=Math.abs(a),bw=muscleStrength(a,b);
    for(let i=0;i<pos.length;i++)pos[i]=r.base[i]+aw*f[i]+bw*h[i];
    g.attributes.position.needsUpdate=true;
    if(active){

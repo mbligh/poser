@@ -163,7 +163,7 @@ export function setupBlenderImport(loadGLB) {
   setTimeout(()=>URL.revokeObjectURL(url),1000);
  };
  const controls=['blender-directory-button','blender-file-button','blender-packages','blender-models','blender-triangles','blender-textures','blender-bake-morphs','blender-discard-morph-normals','blender-analyze','blender-convert'];
- let entries=[], available=false, dazAvailable=false, busy=false;
+ let entries=[], available=false, dazAvailable=false, busy=false, imported=false;
  const isDaz=()=>/\.duf$/i.test(files.value);
  function sourceStatus(){
   if(!available)status.textContent='Blender is not installed on the server. Install it with sudo apt install blender.';
@@ -174,7 +174,9 @@ export function setupBlenderImport(loadGLB) {
   for(const id of controls)$(id).disabled=busy;
   packages.disabled=busy||!entries.length;
   files.disabled=busy||!files.options.length;
-  $('blender-convert').disabled=$('blender-analyze').disabled=busy||!available||!packages.value||!files.value;
+  $('blender-analyze').disabled=busy||!available||!packages.value||!files.value;
+  $('blender-convert').disabled=$('blender-analyze').disabled||imported;
+  $('blender-convert').textContent=imported?'Imported':'Convert and import';
   $('blender-close').disabled=busy;
   $('blender-bake-morphs').disabled=busy;
  }
@@ -204,14 +206,17 @@ export function setupBlenderImport(loadGLB) {
   finally{busy=false;decision.hidden=true;sync();}
  }
  $('import-blender').onclick=()=>{
-  dialog.showModal();
+  imported=false;dialog.showModal();
   run(()=>refresh(packages.value));
  };
  $('blender-close').onclick=()=>dialog.close();
  dialog.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
- packages.onchange=()=>{selectPackage();sourceStatus();};
- files.onchange=()=>{sync();sourceStatus();};
- $('blender-triangles').onchange=sync;
+ packages.onchange=()=>{imported=false;selectPackage();sourceStatus();};
+ files.onchange=()=>{imported=false;sync();sourceStatus();};
+ for(const id of ['blender-triangles','blender-textures','blender-bake-morphs','blender-discard-morph-normals'])$(id).onchange=()=>{
+  if(imported){imported=false;sourceStatus();}
+  sync();
+ };
  $('blender-directory-button').onclick=()=>$('blender-directory').click();
  $('blender-file-button').onclick=()=>$('blender-file').click();
  for(const id of ['blender-directory','blender-file'])$(id).onchange=e=>{
@@ -223,7 +228,7 @@ export function setupBlenderImport(loadGLB) {
    const prefix=new ArrayBuffer(4);new DataView(prefix).setUint32(0,manifest.byteLength);
    const body=new Blob([prefix,manifest,...chosen],{type:'application/octet-stream'});
    const info=await (await checked('/api/blender/upload',{method:'POST',body})).json();
-   await refresh(info.id);
+   imported=false;await refresh(info.id);
    if(available&&!isDaz())status.textContent=info.files.length>1?'Source saved. Select the model file to convert.':'Source saved. Click Convert and import.';
   });
  };
@@ -287,10 +292,11 @@ export function setupBlenderImport(loadGLB) {
   // Paint the stage change before synchronous work in the GLTF loader.
   await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
   await loadGLB(data);
+  imported=true;
   status.textContent='Imported '+(isDaz()?'DAZ':'Blender')+' figure. '+summary;
   // Keep the conversion result and any warnings visible until closed.
 
  });}
- $('blender-convert').onclick=()=>convert(false);
+ $('blender-convert').onclick=()=>{if(!imported) return convert(false);};
  $('blender-analyze').onclick=()=>convert(true);
 }

@@ -1214,7 +1214,7 @@ function finishDrag(e){
  if(d.moved){align();renderSliders();msg('Pose updated');}
 }
 canvas.addEventListener('pointerdown',e=>{
- if(loading||!model||extraction||detailPreview||previewPending||drag||![0,1,2].includes(e.button)||e.altKey)return;
+ if(!$('markers').checked||loading||!model||extraction||detailPreview||previewPending||drag||![0,1,2].includes(e.button)||e.altKey)return;
  const grab=pickGrab(e);if(!grab)return;
  e.preventDefault();e.stopImmediatePropagation();orbit.enabled=false;
  if(kind==='glb'&&!jointInView(grab.joint))$('pose-bone-filter').value=importedInfluencingBones.has(grab.joint.object)?'influencing':'all';
@@ -2607,7 +2607,7 @@ document.querySelectorAll('[data-model]').forEach(b=>b.onclick=()=>changeModel(b
 document.querySelectorAll('[data-hand-curl]').forEach(b=>b.onclick=()=>changeHandCurl(Number(b.dataset.handCurl)));
 $('hand-curl').oninput=e=>changeHandCurl(Number(e.target.value));
 $('shoulder-assist').onchange=()=>{finishDrag();shoulderAssist?.applyAll($('shoulder-assist').checked);align();renderSliders();};
-$('frame').onclick=frame;$('preview-detail').onclick=()=>previewDetail();$('quality').onchange=()=>{clearDetailPreview();msg('Detail quality updated');};$('markers').onchange=updateHandles;$('reset-joint').onclick=()=>{if(selected){resetJoint(selected);align();renderSliders();}};
+$('frame').onclick=frame;$('preview-detail').onclick=()=>previewDetail();$('quality').onchange=()=>{clearDetailPreview();msg('Detail quality updated');};$('markers').onchange=()=>{if(!$('markers').checked)finishDrag();updateHandles();};$('reset-joint').onclick=()=>{if(selected){resetJoint(selected);align();renderSliders();}};
 for(const id of ['height','diameter','thickness','base'])$(id).onchange=align;
 $('replace-head').onclick=()=>$('head-file').click();
 $('import-glb').onclick=()=>$('glb-file').click();$('import-stl').onclick=()=>{if(joints.some(j=>j.id===$('anchor').value))$('stl-file').click();else msg('Choose a joint first');};

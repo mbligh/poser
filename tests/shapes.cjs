@@ -9,7 +9,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   // Read raw HM08 positions before posing, export or print processing.
   await page.route('**/app.js*',async route=>{
    const response=await route.fetch();
-   await route.fulfill({response,body:await response.text()+'\nwindow.switchTopology=chooseTopology;window.clayPositions=()=>bodyRig.mesh.geometry.attributes.position.array;'});
+   await route.fulfill({response,body:await response.text()+'\nwindow.Vec=T.Vector3;window.clayRig=()=>bodyRig;window.switchTopology=chooseTopology;window.clayPositions=()=>bodyRig.mesh.geometry.attributes.position.array;'});
   });
   await page.goto(process.env.POSER_URL||'http://127.0.0.1:9789');
   const preset=page.locator('#shape-preset');
@@ -82,9 +82,50 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
    return stats;
   });
   for(const {low,high,arm,leg} of layer)assert(low<-.001&&high>.001&&arm>.004&&leg>.001,JSON.stringify(layer));
+  // Measure the sharpest local fold between adjacent faces in the two
+  // problem regions. Identify edges by HM08 ID across texture seams.
+  const folds=await page.evaluate(()=>{
+   const {base,points,restIndex,indices}=window.clayRig();
+   const set=(id,value)=>{
+    const input=document.querySelector('#shape-'+id);
+    input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}));
+   };
+   function peak(arm){
+    const edges=new Map(),index=restIndex.array;
+    let max=0;
+    for(let i=0;i<index.length;i+=3){
+     const ids=[indices[index[i]],indices[index[i+1]],indices[index[i+2]]];
+     const [a,b,c]=ids.map(id=>new window.Vec().fromArray(points,3*id));
+     const n=b.sub(a).cross(c.sub(a)).normalize();
+     for(let k=0;k<3;k++){
+      const u=ids[k],v=ids[(k+1)%3],key=Math.min(u,v)*base.length+Math.max(u,v);
+      const [x,y,z]=[0,1,2].map(j=>(base[3*u+j]+base[3*v+j])/2);
+      if(!(arm?x>.217&&x<.30&&y>.36&&y<.52&&z<.035:x>.03&&x<.135&&y>.365&&y<.46&&z>.12))continue;
+      if(edges.has(key))max=Math.max(max,n.angleTo(edges.get(key)));
+      edges.set(key,n);
+     }
+    }
+    return max*180/Math.PI;
+   }
+   const result=[];
+   set('muscle',100);set('muscle-layer',100);
+   for(const gender of [100,0]){
+    set('gender',gender);
+    const before=points.slice(),peakBefore=peak(gender===100);
+    set('elasticity',100);
+    result.push([peakBefore,peak(gender===100)]);
+    set('elasticity',0);
+    if(!points.every((v,i)=>v===before[i]))throw Error('Elasticity reset drift');
+   }
+   return result;
+  });
+  console.log('Peak fold angles before/after elasticity',folds);
+  for(const [before,after] of folds)assert(after<before*.9);
   await page.locator('#shape-muscle-layer').fill('65');
+  await page.locator('#shape-elasticity').fill('80');
   await preset.selectOption('Human');
   assert.equal(await page.locator('#shape-muscle-layer').inputValue(),'0');
+  assert.equal(await page.locator('#shape-elasticity').inputValue(),'0');
   await page.uncheck('#repair');await page.uncheck('#base');
   async function download(selector){
    const result=page.waitForEvent('download');
@@ -122,7 +163,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   assert(delta(posed,human)>1);
   await preset.selectOption('Dwarf');
   assert.equal(await page.locator('#sliders input').nth(2).inputValue(),'-75');
-  for(const id of ['gender','build','muscle','age','hero','ears','stature','abs','muscle-layer']){
+  for(const id of ['gender','build','muscle','age','hero','ears','stature','abs','muscle-layer','elasticity']){
    const before=await geometry();
    await page.locator('#shape-'+id).fill('57');
    assert(delta(before,await geometry())>.001,id);
@@ -145,6 +186,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   assert.equal(saved.pose['lowerarm01.L'][2],-75);
   assert.equal(saved.shape.ears,57);
   assert.equal(saved.muscleLayer,57);
+  assert.equal(saved.elasticity,57);
   assert.equal(saved.detailShape['head/head-scale-horiz'],75);
   assert.equal(saved.detailShape['armslegs/upperlegs-height'],50);
   async function open(project){
@@ -154,7 +196,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await open(saved);
   assert.equal(await preset.inputValue(),'Custom');
   assert(delta(expected,await geometry())<.001);
-  delete saved.muscleLayer;delete saved.shape;delete saved.detailShape;
+  delete saved.elasticity;delete saved.muscleLayer;delete saved.shape;delete saved.detailShape;
   await open(saved);
   assert.equal(await preset.inputValue(),'Human');
   assert(delta(posed,await geometry())<.001);

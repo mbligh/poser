@@ -1,3 +1,4 @@
+import {shoulderOffsets} from './skin-elasticity.js';
 // Coordinate the stock HM08 shoulder girdle without replacing the rig.
 // The user's three joint rotations remain the source of truth. Automatic
 // offsets are derived, not accumulated or serialized as manual rotations.
@@ -86,7 +87,7 @@ function addEdge(profile,a,b,width,sign){
 // Return a smoothly tapered vertical lift field in the local shoulder band.
 // The bridge joins the medial trapezius to the lateral deltoid, filling only
 // concavities. It will not add a fixed hump to an already rounded shoulder.
-function shoulderProfile(mesh,frame,pivot,sign,amount){
+function shoulderProfile(mesh,frame,pivot,sign,amount,elasticity){
  const width=Math.abs(pivot.x),g=mesh.geometry,pos=g.attributes.position;
  if(width<.04||!g.index)return null;
  const projected=new Map(),p=new T.Vector3();
@@ -112,7 +113,10 @@ function shoulderProfile(mesh,frame,pivot,sign,amount){
  });
  // Smooth the sampled correction, not the sculpt itself.
  const lift=raw.map((_,i)=>[1,2,3,2,1].reduce((sum,w,k)=>sum+w*raw[T.MathUtils.clamp(i+k-2,0,raw.length-1)],0)/9);
- if(Math.max(...lift)<.0005)return null;
+ if(Math.max(...lift)<.0005){
+  if(!elasticity)return null;
+  lift.fill(0);
+ }
  return {pivot,width,sign,amount,profile,lift,projected};
 }
 
@@ -159,7 +163,7 @@ export function createShoulderSurface(rig,smoothBodyNormals=g=>g.computeVertexNo
    // meaningful. Avoid altering ordinary low poses or cross-body reaches.
    const amount=smooth(direction.y,Math.sin(radians(-35)),0)*Math.max(smooth(sign*direction.x,.15,.55),smooth(direction.y,.8,.98));
    if(!amount)continue;
-   const field=shoulderProfile(body,bodyFrame,new T.Vector3().setFromMatrixPosition(rest),sign,amount);
+   const field=shoulderProfile(body,bodyFrame,new T.Vector3().setFromMatrixPosition(rest),sign,amount,rig.elasticity);
    if(field)fields.push(field);
   }
   if(!fields.length)return;
@@ -191,8 +195,17 @@ export function createShoulderSurface(rig,smoothBodyNormals=g=>g.computeVertexNo
      lifts[i]+=weightAt(pos,i,field,point);
     }
    }
+   const relax=shoulderOffsets(mesh,fields,frame,lifts,rig.elasticity,p);
+   const toMesh=new T.Matrix3().setFromMatrix4(frame.clone().invert());
    for(let i=0;i<pos.count;i++){
-    const lift=lifts[i%samples];if(lift<1e-6)continue;
+    const lift=lifts[i%samples];
+    if(relax){
+     relax(i%samples,delta).applyMatrix3(toMesh).addScaledVector(vertical,lift);
+     if(delta.lengthSq()<1e-12)continue;
+    }else{
+     if(lift<1e-6)continue;
+     delta.copy(vertical).multiplyScalar(lift);
+    }
     const a=blend.elements;a.fill(0);
     for(let k=0;k<4;k++){
      const w=sw.getComponent(i,k);if(!w)continue;
@@ -202,8 +215,8 @@ export function createShoulderSurface(rig,smoothBodyNormals=g=>g.computeVertexNo
     // Very extreme linear-blend twists can be nearly singular. Limit the
     // inverse correction rather than creating a spike or nonfinite vertex.
     if(Math.abs(blend.determinant())<.05)continue;
-    delta.copy(vertical).multiplyScalar(lift).applyMatrix3(blend.invert());
-    const limit=lift*3;
+    const limit=(relax?delta.length():lift)*3;
+    delta.applyMatrix3(blend.invert());
     if(delta.lengthSq()>limit*limit)delta.setLength(limit);
     if(delta.toArray().every(Number.isFinite))offsets.set(i,delta.clone());
    }

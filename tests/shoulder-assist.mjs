@@ -180,6 +180,35 @@ for(const masculine of [0,1]){
   if(rest[3*i]>=0||rest[3*i+1]<.35||rest[3*i+1]>.72||rest[3*i]<-.30)equalP(after[i],before[i]);
  }
  surface.update([mesh],true);vertices().forEach((p,i)=>equalP(p,after[i]));
+ localRig.elasticity=100;
+ surface.update([mesh],true);
+ const elastic=vertices(),elasticDent=dent(elastic,rest,pivot,medial,lateral);
+ const neighbors=Array.from({length:elastic.length},()=>new Set());
+ geo.index.array.forEach((a,k)=>{
+  const b=geo.index.array[k%3===2?k-2:k+1];
+  neighbors[a].add(b);neighbors[b].add(a);
+ });
+ function roughness(points){
+  const motion=points.map((p,i)=>p.clone().sub(new T.Vector3().fromArray(rest,3*i)));
+  let sum=0;
+  for(const [i,row] of neighbors.entries()){
+   if(rest[3*i]>-.10||rest[3*i]<-.24||Math.abs(rest[3*i+1]-pivot.y)>.075||!row.size)continue;
+   const mean=new T.Vector3();
+   for(const j of row)mean.add(motion[j]);
+   sum+=motion[i].distanceToSquared(mean.divideScalar(row.size));
+  }
+  return Math.sqrt(sum);
+ }
+ console.log('Wave elastic dent mm',elasticDent*1000,'roughness ratio',roughness(elastic)/roughness(after));
+ assert(roughness(elastic)<roughness(after));
+ assert(elasticDent<oldDent*.6);
+ elastic.forEach((p,i)=>{
+  assert(p.distanceTo(after[i])<.00501);
+  if(rest[3*i]>=0||rest[3*i+1]<.35)equalP(p,after[i]);
+ });
+ surface.update([mesh],true);vertices().forEach((p,i)=>equalP(p,elastic[i]));
+ localRig.elasticity=0;
+ surface.update([mesh],true);vertices().forEach((p,i)=>equalP(p,after[i]));
  // The same correction follows a transformed root, not global vertical.
  root.position.set(.3,-.15,.42);root.rotation.set(.2,-.4,.3);root.scale.setScalar(1.3);root.updateMatrixWorld(true);
  surface.update([mesh],true);vertices().forEach((p,i)=>equalP(p,after[i]));

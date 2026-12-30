@@ -1,3 +1,4 @@
+import {softenShape} from './skin-elasticity.js';
 import { buildMeshTree, renderMeshTree } from './mesh-tree.js';
 import { setupBlenderImport } from './blender-import.js';
 import { createModelInspector } from './model-inspector.js';
@@ -444,8 +445,14 @@ function addMuscleLayer(details,rig,gender,build,muscle){
 function shapeTransform(rig,values,detailValues=rig.detailValues){
  const {pivots,deltas,count}=rig;
  const [gender,build,muscle,stature,age,hero,ears,abs=0]=values.map(x=>x/100);
- const layers=[];
- function add(name,weight){if(weight)layers.push([deltas[name],weight/100000]);}
+ const layers=[],elasticLayers=[];
+ function add(name,weight){
+  if(!weight)return;
+  const layer=[deltas[name],weight/100000];
+  layers.push(layer);
+  // Preserve the reference anatomy while relaxing changes relative to it.
+  if(/weight$|muscle$|ideal$/.test(name))elasticLayers.push(layer);
+ }
  // At the middle of the gender slider preserve the original neutral mesh.
  for(const sex of ['male','female']){
   const fraction=sex==='male'?gender:1-gender;
@@ -468,6 +475,7 @@ function shapeTransform(rig,values,detailValues=rig.detailValues){
   const [low,high]=abdominalProfiles(rig),[lean,strong]=abdominalWeights(build,muscle,abs);
   for(let i=0;i<low.length;i++)details[i]+=lean*low[i]+strong*high[i];
  }
+ if(rig.elasticity)softenShape(rig,elasticLayers,details);
  const height=2*stature-1;
  function deform(point,index){
   const i=index*3;
@@ -734,24 +742,29 @@ function renderShape(){
  const box=$('shape-controls'),advanced=$('detail-controls'),menu=$('shape-preset');
  const experimental=$('muscle-controls');
  experimental.replaceChildren();
- experimental.hidden=!rig||rig!==bodyRig||!musclePack;
+ experimental.hidden=!rig||rig!==bodyRig;
  menu.closest('label').hidden=!rig;box.replaceChildren();advanced.replaceChildren();
  if(!rig){if(kind==='glb')renderImportedShape(box,advanced);return;}
  function syncPreset(){
-  menu.value=rig.muscleLayer||Object.keys(rig.detailValues).length?'Custom':Object.keys(bodyPresets).find(name=>bodyPresets[name].every((v,i)=>v===rig.values[i]))||'Custom';
+  menu.value=rig.elasticity||rig.muscleLayer||Object.keys(rig.detailValues).length?'Custom':Object.keys(bodyPresets).find(name=>bodyPresets[name].every((v,i)=>v===rig.values[i]))||'Custom';
  }
  menu.replaceChildren(...[...Object.keys(bodyPresets),'Custom'].map(name=>new Option(name,name)));
  menu.lastChild.disabled=true;
  syncPreset();
- menu.onchange=()=>{rig.muscleLayer=0;rig.detailValues={};editShape(bodyPresets[menu.value]);renderShape();};
+ menu.onchange=()=>{rig.elasticity=0;rig.muscleLayer=0;rig.detailValues={};editShape(bodyPresets[menu.value]);renderShape();};
  shapeFields.forEach((field,i)=>commonShapeField(box,field,rig.values[i],value=>{
   const values=rig.values.slice();values[i]=value;editShape(values);syncPreset();
  }));
- if(!experimental.hidden){
+ if(!experimental.hidden&&musclePack){
   commonShapeField(experimental,['muscle-layer','Muscle layer (experimental)','Off','Sculpted'],rig.muscleLayer||0,value=>{
    rig.muscleLayer=value;editShape(rig.values);syncPreset();
   });
-  experimental.title='On Female muscle 13442 and Male muscle 13290 this only corrects the shoulder transition.';
+  experimental.firstChild.title='On Female muscle 13442 and Male muscle 13290 this only corrects the shoulder transition.';
+ }
+ if(!experimental.hidden){
+  commonShapeField(experimental,['elasticity','Skin elasticity (experimental)','Off','Smooth'],rig.elasticity||0,value=>{
+   rig.elasticity=value;editShape(rig.values);syncPreset();
+  });
  }
  function addField(container,f){
   const field=document.createElement('div');
@@ -2438,7 +2451,7 @@ function referenceRecord(){
   ...Object.fromEntries(['waist','hem','minimum','relief','opacity'].map(id=>[id,num('reference-'+id)]))};
 }
 function projectRecord(){
- if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,rigAdapter:kind==='glb'?(rigAdapter?.id||'native-v1'):undefined,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,muscleLayer:bodyRig?.muscleLayer||undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,topology:bodyRig?bodyRig.topologyId||'':undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,glbMaterialOverrides:kind==='glb'?glbMaterialEditor.snapshot():undefined,glbMorphs:kind==='glb'?importedShapes.snapshot():undefined,anatomicalShape:kind==='glb'?registeredShape?.snapshot():undefined,extractionReference:referenceRecord(),mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),poseExtras:canUseStockPoses()?extraPose():undefined,figureRotation:wholeControl.values.slice(),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
+ if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,rigAdapter:kind==='glb'?(rigAdapter?.id||'native-v1'):undefined,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,elasticity:bodyRig?.elasticity||undefined,muscleLayer:bodyRig?.muscleLayer||undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,topology:bodyRig?bodyRig.topologyId||'':undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,glbMaterialOverrides:kind==='glb'?glbMaterialEditor.snapshot():undefined,glbMorphs:kind==='glb'?importedShapes.snapshot():undefined,anatomicalShape:kind==='glb'?registeredShape?.snapshot():undefined,extractionReference:referenceRecord(),mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),poseExtras:canUseStockPoses()?extraPose():undefined,figureRotation:wholeControl.values.slice(),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
 }
 let currentProjectName='',currentProjectFolder='';
 function saveProject(){
@@ -2525,6 +2538,7 @@ async function applyProject(p){if(p.version!==1||!Object.hasOwn(names,p.kind))th
     if(v)bodyRig.detailValues[id]=v;
    }
   }
+  bodyRig.elasticity=Number.isFinite(p.elasticity)?T.MathUtils.clamp(Math.round(p.elasticity),0,100):0;
   bodyRig.muscleLayer=musclePack&&Number.isFinite(p.muscleLayer)?T.MathUtils.clamp(Math.round(p.muscleLayer),0,100):0;
   shapeBody(shapeFields.map(([key],i)=>Number.isFinite(p.shape?.[key])?T.MathUtils.clamp(Math.round(p.shape[key]),0,100):bodyPresets.Human[i]));
   renderShape();

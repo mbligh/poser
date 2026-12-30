@@ -39,7 +39,7 @@ RECORDS = {"equipment": {}, "projects": {}}
 PUBLIC_FILES = frozenset({
     "/index.html", "/style.css", "/favicon.ico", "/app.js",
     "/blender-import.js", "/model-inspector.js", "/mesh-tree.js", "/material-editor.js", "/imported-shapes.js", "/anatomical-shape.js", "/poses.js", "/topology.js", "/appearance.js", "/clothing.js", "/detail-shapes.js", "/equipment.js",
-    "/surface-detail.js", "/shoulder-assist.js", "/glb-export.js", "/rig-adapter.js", "/garment-extract.js", "/garment-mask.js",
+    "/surface-detail.js", "/shoulder-assist.js", "/skin-elasticity.js", "/glb-export.js", "/rig-adapter.js", "/garment-extract.js", "/garment-mask.js",
 })
 
 

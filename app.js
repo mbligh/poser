@@ -1,6 +1,7 @@
 import { setupBlenderImport } from './blender-import.js';
 import { createModelInspector } from './model-inspector.js';
 import { createImportedMaterialEditor } from './material-editor.js';
+import { createImportedShapes, morphSections } from './imported-shapes.js';
 import { readGzipJSON, bindPoseBVH, poseRootRotation, poseRootRecord, referenceHandPose, retargetHandDelta, referenceBranchDelta } from './poses.js';
 import {topologies,loadTopology,createTopology} from './topology.js';
 import { clippedTrousers, fitTrousers, referenceAlignment, referenceClearance, cutSegments, fitReferenceTrousers, referenceJoints, sanitizeReferencePose, sanitizeReferenceOffsets, referenceOffsetLimit, sanitizeLegProfile } from './garment-extract.js';
@@ -369,7 +370,7 @@ const bodyPresets = {
  Halfling: [45,62,32, 0, 5, 0, 38],
  Orc:      [82,70,98,69,15,96, 70]
 };
-let bodyRig=null,shapePack,detailPack,extraction=null;
+let bodyRig=null,shapePack,detailPack,extraction=null,importedShapes=createImportedShapes(null);
 async function loadShapeRig(scene){
  if(!shapePack){
   const response=await fetch('vendor/bundled/shapes-v2.bin');
@@ -480,15 +481,49 @@ function shapeBody(values){
  shoulderAssist?.applyAll($('shoulder-assist').checked);
  align();
 }
+function shapeSubsection(container,label){
+ const details=document.createElement('details'),summary=document.createElement('summary');
+ summary.textContent=label;details.append(summary);container.append(details);return details;
+}
+function renderImportedShape(box,advanced){
+ const controller=importedShapes,fields=controller.fields;
+ $('shape-note').textContent=fields.length?'Imported shape keys: matching names and defaults are linked across meshes. Joint positions and clothing without matching keys do not adjust automatically. Pose correctives are manual, not driven.':'No editable shape keys in this model. Reconvert without Bake shape keys, or import a source containing morph targets.';
+ if(!fields.length)return;
+ const filter=document.createElement('input');filter.type='search';filter.placeholder='Find morph…';filter.setAttribute('aria-label','Find morph');
+ const reset=document.createElement('button');reset.className='wide';reset.textContent='Reset to imported shape';
+ const count=document.createElement('p');count.className='muted';
+ box.append(filter,reset,count);
+ function draw(){
+  advanced.replaceChildren();
+  const query=filter.value.trim().toLowerCase(),matches=fields.filter(f=>[f.name,f.label,f.section,...f.meshNames].some(s=>s.toLowerCase().includes(query)));
+  count.textContent=matches.length+' of '+fields.length+' morph controls';
+  for(const section of morphSections){
+   const group=matches.filter(f=>f.section===section);if(!group.length)continue;
+   const container=shapeSubsection(advanced,section+' ('+group.length+')');container.open=Boolean(query)||section==='General';
+   for(const f of group){
+    const field=document.createElement('div');
+    const {el}=slider(field,f.label,f.value,f.min,f.max,.01,value=>{
+     if(controller!==importedShapes||loading||extraction)return;
+     controller.set(f.id,value);align();
+    });
+    el.dataset.morph=f.id;el.title=(f.name||f.label)+' · Imported: '+f.baseline+' · '+f.meshNames.join(', ');
+    container.append(field);
+   }
+  }
+ }
+ filter.oninput=draw;
+ reset.onclick=()=>{if(controller!==importedShapes||loading||extraction)return;controller.reset();align();draw();};
+ draw();
+}
 function renderShape(){
  const rig=extraction?.rig||bodyRig;
- $('shape').hidden=!rig;$('standing-height').hidden=!bodyRig;
+ $('shape').hidden=!rig&&kind!=='glb';$('standing-height').hidden=!bodyRig;
  $('shape-heading').textContent=extraction?'Reference body shape':'Body shape';
  $('shape-note').textContent=extraction?'Fit the reference underneath the imported trousers. Red marks insufficient clothing clearance.':'Choose Human to reset the shape. Height changes the printed size relative to the Human scale in Print settings.';
  $('height-label').textContent=bodyRig?'Human scale (mm)':'Figure height (mm)';
- if(!rig)return;
  const box=$('shape-controls'),advanced=$('detail-controls'),menu=$('shape-preset');
- box.replaceChildren();advanced.replaceChildren();
+ menu.closest('label').hidden=!rig;box.replaceChildren();advanced.replaceChildren();
+ if(!rig){if(kind==='glb')renderImportedShape(box,advanced);return;}
  function syncPreset(){
   menu.value=Object.keys(rig.detailValues).length?'Custom':Object.keys(bodyPresets).find(name=>bodyPresets[name].every((v,i)=>v===rig.values[i]))||'Custom';
  }
@@ -523,15 +558,11 @@ function renderShape(){
   for(const label of f.ends){const span=document.createElement('span');span.textContent=label;ends.append(span);}
   field.append(ends);container.append(field);
  }
- function subsection(container,label){
-  const details=document.createElement('details'),summary=document.createElement('summary');
-  summary.textContent=label;details.append(summary);container.append(details);return details;
- }
  for(const section of rig.details.sections){
-  const details=subsection(advanced,section.name);
+  const details=shapeSubsection(advanced,section.name);
   for(const f of section.primary)addField(details,f);
   if(section.separate.length){
-   const corrections=subsection(details,'Left / right corrections');
+   const corrections=shapeSubsection(details,'Left / right corrections');
    for(const f of section.separate)addField(corrections,f);
   }
  }
@@ -661,7 +692,7 @@ async function changeModel(type,data=null,adapterMode='auto'){
   const bounds=new T.Box3().setFromObject(model,true),sz=bounds.getSize(new T.Vector3()),center=bounds.getCenter(new T.Vector3());
   if(!Number.isFinite(sz.y)||sz.y<=0)throw Error('Invalid character dimensions.');
   const scale=1.7/sz.y;model.scale.multiplyScalar(scale);model.position.sub(center.multiplyScalar(scale));
-  bodyRig=rig;modelInspector.setModel(kind==='glb'?model:null);setupJoints(adapter);$('reference-extraction').hidden=!adapter;renderShape();renderTopology();await renderAppearance();align();frame();
+  bodyRig=rig;importedShapes=createImportedShapes(kind==='glb'?model:null);modelInspector.setModel(kind==='glb'?model:null);setupJoints(adapter);$('reference-extraction').hidden=!adapter;renderShape();renderTopology();await renderAppearance();align();frame();
   $('figure-name').textContent=names[kind];document.querySelectorAll('[data-model]').forEach(b=>b.classList.toggle('active',b.dataset.model===kind));
   renderPoseLibrary();
   renderAccessories();msg((kind==='glb'?viewJoints().length+' of '+joints.length:joints.length)+' pose controls'+(rigAdapter?' · '+rigAdapter.label+' anatomical mapping':'')+(kind==='glb'&&![...glbMaterials.keys()].some(o=>o.isSkinnedMesh)?' · No skinned meshes; open Model Inspector':''));
@@ -2193,7 +2224,7 @@ function referenceRecord(){
   ...Object.fromEntries(['waist','hem','minimum','relief','opacity'].map(id=>[id,num('reference-'+id)]))};
 }
 function projectRecord(){
- if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,rigAdapter:kind==='glb'?(rigAdapter?.id||'native-v1'):undefined,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,topology:bodyRig?bodyRig.topologyId||'':undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,glbMaterialOverrides:kind==='glb'?glbMaterialEditor.snapshot():undefined,extractionReference:referenceRecord(),mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),poseExtras:canUseStockPoses()?extraPose():undefined,figureRotation:wholeControl.values.slice(),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
+ if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,rigAdapter:kind==='glb'?(rigAdapter?.id||'native-v1'):undefined,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,topology:bodyRig?bodyRig.topologyId||'':undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,glbMaterialOverrides:kind==='glb'?glbMaterialEditor.snapshot():undefined,glbMorphs:kind==='glb'?importedShapes.snapshot():undefined,extractionReference:referenceRecord(),mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),poseExtras:canUseStockPoses()?extraPose():undefined,figureRotation:wholeControl.values.slice(),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
 }
 let currentProjectName='',currentProjectFolder='';
 function saveProject(){
@@ -2267,6 +2298,7 @@ async function applyProject(p){if(p.version!==1||!Object.hasOwn(names,p.kind))th
   // Old projects retain their original undisplaced STL by default.
   glbAppearance.relief=Number.isFinite(p.glbAppearance?.relief)?T.MathUtils.clamp(p.glbAppearance.relief,0,.5):0;
   glbMaterialEditor.restore(p.glbMaterialOverrides);
+  importedShapes.restore(p.glbMorphs);renderShape();
   renderGLBAppearance();
  }
  if(shoulderAssist)$('shoulder-assist').checked=p.shoulderAssist!==false;
@@ -2328,7 +2360,7 @@ function bakePose(level,preview=false){
     g=importedRelief(o,points,reliefLevel,reliefStrength,glb.original,preview&&!glbAppearance.clay,glbHeightCache,glbAppearance.relief/.1);
     material=preview?(glbAppearance.clay?glb.detailNeutral:glb.detailOriginal):clay;
    }else if(glb&&preview){
-    g=o.geometry.clone();g.setAttribute('position',new T.BufferAttribute(points,3));g.computeVertexNormals();g.deleteAttribute('tangent');
+    g=posedGeometry(o,points);g.computeVertexNormals();g.deleteAttribute('tangent');
    }else if(!level&&preview&&isBodySurface(o)&&Array.isArray(material))g=posedGeometry(o,points);
    else if(level&&isBodySurface(o))g=smoothBody(o,points,level,preview&&Array.isArray(o.material)&&!blendHead(),shoulderSurface?.reference(o));
    else if(level&&a&&!a.source.preserveDetail&&o.userData.detailSurface)g=detailedGarment(o,points,level,a.source.cut,a.folds,pose,o.getWorldScale(new T.Vector3()).x);

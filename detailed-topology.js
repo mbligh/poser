@@ -1,6 +1,7 @@
 // The offline plan lists unique HM08 edges, plus sampled midpoint muscle
 // residuals. Refine UV corners independently while sharing geometric IDs.
 import {MathUtils} from 'three';
+import {pectoralSample,pectoralStrength} from './pectoral-shape.js';
 import {abdominalSample,abdominalWeights,abdominalProfiles} from './anatomical-shape.js';
 
 export function detailedTopology(rig,rows){
@@ -27,7 +28,8 @@ export function detailedTopology(rig,rows){
   const [low,high]=abdominalSample(x,y,z),[pl,ph]=abdominalProfiles(rig);
   const midpoint=[low*x*2.5,0,low,high*x*2.5,0,high];
   const residual=midpoint.map((v,k)=>v-((k<3?pl:ph)[3*a+k%3]+(k<3?pl:ph)[3*b+k%3])/2);
-  refined.push({id,y,bulk:Array.from(rows.subarray(i+2,i+5),x=>x/1e5),limb:Array.from(rows.subarray(i+5,i+8),x=>x/1e5),abs:residual});
+  const pec=pectoralSample(x,y,z)-(pectoralSample(...base.subarray(3*a,3*a+3))+pectoralSample(...base.subarray(3*b,3*b+3)))/2;
+  refined.push({id,y,pec,bulk:Array.from(rows.subarray(i+2,i+5),x=>x/1e5),limb:Array.from(rows.subarray(i+5,i+8),x=>x/1e5),abs:residual});
  }
  function midpoint(a,b){
   const id=edges.get(key(indices[a],indices[b]));
@@ -60,10 +62,11 @@ export function refineMuscles(coords,rig,refined){
  const [gender,build,muscle,stature,age,hero,ears,abs=0]=(rig.values||[50,50,50,50,0,0,0,0]).map(v=>v/100);
  const [lean,strong]=abdominalWeights(build,muscle,abs);
  const layer=(rig.muscleLayer||0)/100*.8*(1-.7*MathUtils.smoothstep(build,.5,1))*(.85+.15*gender)*(1-(rig.elasticity||0)/100);
- for(const {id,y,bulk,limb,abs:profile} of refined){
+ for(const {id,y,pec,bulk,limb,abs:profile} of refined){
   const shoulder=MathUtils.smoothstep(y,0,.42)*(1-MathUtils.smoothstep(y,.51,.68));
   for(let k=0;k<3;k++){
-   const delta=(2*muscle-1)*bulk[k]+layer*limb[k]+lean*profile[k]+strong*profile[k+3];
+   const delta=(2*muscle-1)*bulk[k]+layer*limb[k]+lean*profile[k]+strong*profile[k+3]
+    +(k===2?pectoralStrength(muscle)*pec:0);
    coords[3*id+k]+=delta*(1+hero*shoulder*(k===0?.19:k===2?.10:0));
   }
  }

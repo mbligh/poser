@@ -13,6 +13,7 @@ import { detectRigAdapter, adaptedRotation, applyRigTwists } from './rig-adapter
 import { createShoulderAssist, createShoulderSurface } from './shoulder-assist.js';
 import { loadSkins, addSkinUV, smoothSkinNormals, skinMaterial, eyeMaterial, releaseSkin } from './appearance.js';
 import { catalog, itemsFor, restFrames, buildItem, oppositeBone, mirrorFrame, reflectGeometry, mirrorAttachment, mirrorGrip } from './equipment.js?v=20261226-mirror';
+import {addPectoralBulk} from './pectoral-shape.js';
 import {loadDetails,shapeDetailOffsets,breastDistanceId,moveBreastMass,stabilizeBreastGrowth} from './detail-shapes.js';
 import { garment } from './clothing.js?v=20261226-assets';
 import { smoothBody, detailedGarment, foldSettings, hasFolds, supportsRelief, importedRelief } from './surface-detail.js';
@@ -126,11 +127,12 @@ async function chooseTopology(id){
  try{
   const data=id?await loadTopology(id):null;
   if(rig!==bodyRig||request!==topologyRequest)return;
+  const previous=rig.topologyId;
   const next=data?createTopology(rig,id,data):null;
   if(rig.topologyMesh){rig.topologyMesh.removeFromParent();rig.topologyMesh.geometry.dispose();}
   rig.topologyMesh=next;rig.topologyId=id;
   if(next)rig.mesh.add(next);
-  if(rig.muscleLayer||rig.values[2]>50)shapeBody(rig.values);
+  if(rig.muscleLayer||rig.values[2]>50||((id===defaultTopology||previous===defaultTopology)&&rig.values[2]!==50))shapeBody(rig.values);
   $('topology-select').value=id;applyAppearance();align();
   msg('Topology: '+topologies[id]);
  }catch(e){
@@ -505,6 +507,9 @@ function shapeTransform(rig,values,detailValues=rig.detailValues){
  const breastDistance=detailValues[breastDistanceId]||0,breastSize=detailValues['breast/breast-size']||0;
  stabilizeBreastGrowth(rig,layers,details,breastDistance,gender,!!rig.mesh,breastSize);
  moveBreastMass(rig,layers,details,breastDistance,gender,!!rig.mesh,breastSize);
+ // Add the underlying chest wall after breast-specific transport so breast
+ // distance does not rotate the pectoral muscle itself around the rib cage.
+ if(rig===bodyRig&&rig.topologyId===defaultTopology)addPectoralBulk(rig,details,muscle);
  const height=2*stature-1;
  function deform(point,index){
   const i=index*3;

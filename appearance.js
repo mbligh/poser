@@ -79,7 +79,28 @@ export async function skinMaterial(spec){
   return new T.MeshStandardMaterial({...textures,color:0xffffff,roughness:.8,normalScale:new T.Vector2(.65,.65),bumpScale:.002});
  }catch(e){for(const t of Object.values(textures))t.dispose();throw e;}
 }
-export function eyeMaterial(color){
+export const eyePresets=Object.freeze([
+ ['blue','Blue'],['bluegreen','Blue green'],['brown','Brown'],
+ ['brownlight','Light brown'],['deepblue','Deep blue'],['green','Green'],
+ ['grey','Grey'],['ice','Ice'],['lightblue','Light blue']
+]);
+export const defaultEye='brown';
+export const validEye=value=>eyePresets.some(([id])=>id===value)||typeof value==='string'&&/^#[0-9a-f]{6}$/i.test(value);
+export const eyeThumbnail=id=>'./vendor/bundled/eyes/'+id+'-thumb.webp';
+function glossyEye(map){
+ // MakeHuman's stock eye litsphere uses strong white highlights. Three.js
+ // approximates the wet corneal surface with a dielectric clearcoat instead.
+ return new T.MeshPhysicalMaterial({map,color:0xffffff,metalness:0,roughness:.26,
+  ior:1.376,specularIntensity:1,clearcoat:1,clearcoatRoughness:.12});
+}
+export async function eyeMaterial(value=defaultEye){
+ if(eyePresets.some(([id])=>id===value)){
+  const map=await new T.TextureLoader().loadAsync('./vendor/bundled/eyes/'+value+'.webp');
+  map.colorSpace=T.SRGBColorSpace;map.anisotropy=4;
+  return glossyEye(map);
+ }
+ // Preserve custom procedural colours in old saved projects.
+ const color=validEye(value)?value:'#796047';
  const canvas=document.createElement('canvas');canvas.width=canvas.height=128;
  const ctx=canvas.getContext('2d');ctx.fillStyle='#e9e4df';ctx.fillRect(0,0,128,128);
  const gradient=ctx.createRadialGradient(64,64,8,64,64,29);
@@ -87,7 +108,7 @@ export function eyeMaterial(color){
  ctx.fillStyle=gradient;ctx.beginPath();ctx.arc(64,64,29,0,Math.PI*2);ctx.fill();
  ctx.fillStyle='#121212';ctx.beginPath();ctx.arc(64,64,11,0,Math.PI*2);ctx.fill();
  const map=new T.CanvasTexture(canvas);map.colorSpace=T.SRGBColorSpace;
- return new T.MeshStandardMaterial({map,roughness:.36});
+ return glossyEye(map);
 }
 export function releaseSkin(material){
  if(!Array.isArray(material))return;

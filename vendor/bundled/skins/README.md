@@ -7,7 +7,7 @@ All 56 entries of the official MakeHuman Community CC0 skin packs are bundled:
 
 The catalog retains each original asset ID, author, source URL, license and a resized thumbnail. The skin binaries concatenate browser-compatible WebP diffuse, normal and bump textures specified in the original .mhmat file. The catalog stores each byte range. Textures are capped at 1024 pixels per dimension to limit Git size and browser memory; use a larger --size when rebuilding if desired. Other material channels (specular maps, displacement, alpha, shader settings) are not imported. Colours and texture relief are preview-only.
 
-The HM08 face-corner UV mapping is compressed from the original CC0 MakeHuman base.obj (copyright holders: Data Collection AB, Joel Palmius, Jonas Hauquier). The eye helper meshes use separate procedural iris colours. No base body geometry or pose is changed by choosing a skin. The original packs are unmodified and available upstream.
+The HM08 face-corner UV mapping is compressed from the original CC0 MakeHuman base.obj (copyright holders: Data Collection AB, Joel Palmius, Jonas Hauquier). The eye helper meshes use separate [MakeHuman eye materials](../eyes/README.md) mapped onto planar UVs; legacy saved custom colours use procedural irises. No base body geometry or pose is changed by choosing a skin. The original packs are unmodified and available upstream.
 
 ## Rebuild
 

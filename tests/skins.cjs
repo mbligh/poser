@@ -18,7 +18,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   page.on('pageerror',e=>errors.push(e.message));
   await page.route(/\/app\.js(?:\?.*)?$/,async route=>{
    const r=await route.fetch();await route.fulfill({response:r,body:await r.text()+`
-    window.skinState=()=>{const mesh=bodyRig?.mesh,g=mesh?.geometry,preview=detailPreview?.children[0]?.geometry;return {supported:bodyRig?.skinSupported,appearance:bodyRig?.appearance,uv:g?.attributes.uv?.count,vertices:g?.attributes.position.count,finite:g?.attributes.position.array.every(Number.isFinite),textured:Array.isArray(mesh?.material),normal:!!mesh?.material?.[0]?.normalMap,bump:!!mesh?.material?.[0]?.bumpMap,preview:preview?{uv:preview.attributes.uv?.count,vertices:preview.attributes.position.count,finite:preview.attributes.uv?.array.every(Number.isFinite),groups:preview.groups}:null,hair:accessories.find(a=>catalog[a.source?.asset]?.hair)?.mesh.material.color.getHexString()};};
+    window.skinState=()=>{const mesh=bodyRig?.mesh,g=mesh?.geometry,preview=detailPreview?.children[0]?.geometry;return {supported:bodyRig?.skinSupported,appearance:bodyRig?.appearance,uv:g?.attributes.uv?.count,vertices:g?.attributes.position.count,finite:g?.attributes.position.array.every(Number.isFinite),textured:Array.isArray(mesh?.material),eyePhysical:mesh?.material?.[1]?.isMeshPhysicalMaterial,eyeClearcoat:mesh?.material?.[1]?.clearcoat,normal:!!mesh?.material?.[0]?.normalMap,bump:!!mesh?.material?.[0]?.bumpMap,preview:preview?{uv:preview.attributes.uv?.count,vertices:preview.attributes.position.count,finite:preview.attributes.uv?.array.every(Number.isFinite),groups:preview.groups}:null,hair:accessories.find(a=>catalog[a.source?.asset]?.hair)?.mesh.material.color.getHexString()};};
    `});
   });
   await page.goto(process.env.POSER_URL||'http://127.0.0.1:9789');
@@ -35,7 +35,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   const textured=await download('#export');assert.deepEqual(textured,plain,'skin-only change leaves STL unchanged');
   await page.check('#clay-view');assert(!(await state()).textured);await page.uncheck('#clay-view');assert((await state()).textured);
   await page.selectOption('#shape-preset','Dwarf');await choosePose(page,'run01');
-  await page.locator('#eye-color').fill('#4779a8');await page.locator('#hair-color').fill('#bd905e');
+  assert.equal(await page.locator('#eye-picker button').count(),9);await page.click('#eye-picker [data-eye="bluegreen"]');await page.waitForFunction(()=>window.skinState().appearance.eye==='bluegreen');assert((await state()).eyePhysical);assert.equal((await state()).eyeClearcoat,1);await page.locator('#hair-color').fill('#bd905e');
   await page.click('[data-slot="Head"]');await page.selectOption('#catalog-items','hair-quiff');await page.click('#equip-catalog');
   await page.waitForFunction(()=>window.skinState().hair==='bd905e');
   for(const quality of ['1','2']){
@@ -43,7 +43,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
    const p=(await state()).preview;assert(p.finite&&p.uv===p.vertices);assert.equal(p.groups.reduce((n,g)=>n+g.count,0),p.vertices);
    await page.click('#preview-detail');
   }
-  const saved=JSON.parse(await download('#save'));assert.equal(saved.appearance.skin,'sohh_female_zombie_skin');assert.equal(saved.appearance.eye,'#4779a8');assert.equal(saved.appearance.hair,'#bd905e');
+  const saved=JSON.parse(await download('#save'));assert.equal(saved.appearance.skin,'sohh_female_zombie_skin');assert.equal(saved.appearance.eye,'bluegreen');assert.equal(saved.appearance.hair,'#bd905e');
   await page.locator('#project-file').setInputFiles({name:'skin.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(saved))});
   await page.waitForFunction(()=>document.querySelector('#status').textContent==='Project loaded');
   const restored=await state();assert(restored.textured&&restored.bump&&restored.hair==='bd905e');assert.deepEqual(restored.appearance,saved.appearance);

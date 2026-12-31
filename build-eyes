@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Build browser-ready CC0 MakeHuman stock eye images from verified original atlases."""
+import argparse
+import hashlib
+import io
+from pathlib import Path
+import urllib.request
+from PIL import Image
+
+OUT = Path(__file__).resolve().parent / "vendor/bundled/eyes"
+# These hashes are the original MakeHuman system textures, also published in
+# the pinned CC0 asset copy below. Brown is byte-identical to upstream MakeHuman.
+BASE = "https://media.githubusercontent.com/media/slyedoc/bevy_make_human/6d6652051db9795f4bb0f7b3ef5f27cbe217316c/assets/make_human/eyes/materials/"
+HASHES = {
+    "blue": "572ddc93ab3e177100619ec7c00b2574540cfb382805afc2e450788117f6140c",
+    "bluegreen": "653b3154e67f67e118c22acd19c472aa7543e0c229209f687c3f7f669f191fd9",
+    "brown": "4659691c7295ad6206c78b003e5fd0e5f91dcd53032fa914a229bb48cabe424b",
+    "brownlight": "3f43a4de70e446186dac1760cfa01dfe36d530ed7564208455395b0ebcdf788a",
+    "deepblue": "55ec9e3d06c8193e74fbbcea32ea474c100feaccef96556d9181e796fe2a7ea6",
+    "green": "b9864ac4f4fa484b24e18f6aba030d70dbc8820cbbacfbe63a974c76772c2009",
+    "grey": "ecb05613126036a3d017880fabbd570501c5f14032c186462d8f6e2d719f6c4f",
+    "ice": "a5903596fe033371ba7130b5c8b2c09ce2f5d282d77557c21060ab8a778bf03d",
+    "lightblue": "687c8f6d95a8550bcd4a34158f415d6bb376c0bb32e67d127bbb51e5fa469eef",
+}
+
+def build(name, data):
+    if hashlib.sha256(data).hexdigest() != HASHES[name]:
+        raise ValueError(f"Unexpected source bytes for {name}")
+    with Image.open(io.BytesIO(data)) as atlas:
+        if atlas.size != (1024, 1024):
+            raise ValueError(f"Unexpected atlas dimensions for {name}")
+        # HM08 helper eyes have planar UVs covering the front of each eyeball,
+        # not MakeHuman's high-poly eye atlas UVs. Crop the front-facing iris
+        # centered at (724,304), preserving its roughly 12/26-mm diameter.
+        eye = atlas.convert("RGB").crop((468, 48, 980, 560))
+        eye.save(OUT / (name + ".webp"), "WEBP", lossless=True, method=4)
+        thumb = eye.crop((116, 116, 396, 396))
+        thumb.thumbnail((96, 96), Image.Resampling.LANCZOS)
+        thumb.save(OUT / (name + "-thumb.webp"), "WEBP", quality=90)
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, help="Local MakeHuman data/eyes/materials directory; otherwise fetch pinned source textures")
+    parser.add_argument("--only", choices=HASHES, help="Rebuild a single eye")
+    args = parser.parse_args()
+    OUT.mkdir(parents=True, exist_ok=True)
+    for name in ([args.only] if args.only else HASHES):
+        file = name + "_eye.png"
+        if args.source:
+            data = (args.source / file).read_bytes()
+        else:
+            with urllib.request.urlopen(BASE + file, timeout=60) as response:
+                data = response.read(2_000_000)
+        build(name, data)
+        print("Built", name, flush=True)
+
+if __name__ == "__main__":
+    main()

@@ -11,7 +11,7 @@ import { clippedTrousers, fitTrousers, referenceAlignment, referenceClearance, c
 import { applyGarmentMask, restoreGarmentMask } from './garment-mask.js';
 import { detectRigAdapter, adaptedRotation, applyRigTwists } from './rig-adapter.js';
 import { createShoulderAssist, createShoulderSurface } from './shoulder-assist.js';
-import { loadSkins, addSkinUV, smoothSkinNormals, skinMaterial, eyeMaterial, releaseSkin } from './appearance.js';
+import { loadSkins, addSkinUV, smoothSkinNormals, skinMaterial, eyeMaterial, eyePresets, defaultEye, validEye, eyeThumbnail, releaseSkin } from './appearance.js';
 import { catalog, itemsFor, restFrames, buildItem, oppositeBone, mirrorFrame, reflectGeometry, mirrorAttachment, mirrorGrip } from './equipment.js?v=20261226-mirror';
 import {addPectoralBulk} from './pectoral-shape.js';
 import {loadDetails,shapeDetailOffsets,breastDistanceId,moveBreastMass,stabilizeBreastGrowth} from './detail-shapes.js';
@@ -414,7 +414,7 @@ async function loadShapeRig(scene){
  detailPack ||= await loadDetails(count,bones.length);
  const base=Float32Array.from(keys,x=>x/100000),skinIndex=[];
  indices.forEach((id,i)=>skinIndex[id]=i);
- const rig={mesh,skinSupported,appearance:{skin:'',clay:false,eye:'#796047',hair:'#594536'},details:detailPack,detailValues:{},base,points:base.slice(),skinIndex,nearest,tights,original,indices,restIndex:mesh.geometry.index,restGroups:mesh.geometry.groups.map(g=>({...g})),pivots,deltas,count,baseHeight,heightRatio:1,values:[...bodyPresets.Human]};
+ const rig={mesh,skinSupported,appearance:{skin:'',clay:false,eye:defaultEye,hair:'#594536'},details:detailPack,detailValues:{},base,points:base.slice(),skinIndex,nearest,tights,original,indices,restIndex:mesh.geometry.index,restGroups:mesh.geometry.groups.map(g=>({...g})),pivots,deltas,count,baseHeight,heightRatio:1,values:[...bodyPresets.Human]};
  restFrames(rig);canonicalPoseFrames ||= new Map([...rig.frames].map(([id,m])=>[id,m.clone()]));rig.neutralHeadFrame=rig.frames.get('head').clone();return rig;
 }
 
@@ -892,7 +892,7 @@ async function renderAppearance(){
   for(const spec of skinCatalog.filter(s=>s.pack===name))group.append(new Option(spec.name,spec.id));
   menu.append(group);
  }
- menu.value=a.skin;$('clay-view').checked=a.clay;$('eye-color').value=a.eye;$('hair-color').value=a.hair;
+ menu.value=a.skin;$('clay-view').checked=a.clay;renderEyePicker();$('hair-color').value=a.hair;
  skinThumbnail(a.skin);
 }
 function skinThumbnail(id){
@@ -900,25 +900,44 @@ function skinThumbnail(id){
  $('skin-preview').hidden=!spec;$('skin-select').title=spec?.name||'Clay (untextured)';
  if(spec){$('skin-thumb').src=spec.thumbnail;$('skin-thumb').alt=spec.name;$('skin-credit').textContent=spec.author+' · '+spec.license;}
 }
-async function chooseSkin(id){
+function renderEyePicker(){
+ const rig=bodyRig,box=$('eye-picker');
+ box.replaceChildren();
+ if(!rig)return;
+ const presets=eyePresets.slice();
+ if(validColor(rig.appearance.eye))presets.push([rig.appearance.eye,'Saved custom colour']);
+ for(const [id,label] of presets){
+  const button=document.createElement('button');button.type='button';button.dataset.eye=id;
+  button.setAttribute('aria-pressed',String(rig.appearance.eye===id));
+  button.title=label;
+  if(validColor(id)){
+   const swatch=document.createElement('span');swatch.className='legacy-eye';swatch.style.backgroundColor=id;button.append(swatch);
+  }else{
+   const image=document.createElement('img');image.src=eyeThumbnail(id);image.alt='';image.loading='lazy';button.append(image);
+  }
+  const name=document.createElement('span');name.textContent=label;button.append(name);
+  button.onclick=()=>chooseSkin($('skin-select').value,id);box.append(button);
+ }
+}
+async function chooseSkin(id,eye=bodyRig?.appearance.eye){
  const rig=bodyRig,request=++skinRequest,spec=skinCatalog.find(s=>s.id===id);
  if(!rig?.skinSupported)return;
  let materials;
  try{
-  if(spec){msg('Loading '+spec.name+'…');materials=[await skinMaterial(spec),eyeMaterial(rig.appearance.eye)];}
+  if(!validEye(eye))eye=defaultEye;
+  if(spec){
+   msg('Loading '+spec.name+'…');materials=[await skinMaterial(spec)];
+   try{materials.push(await eyeMaterial(eye));}
+   catch(e){throw Error('Eye texture unavailable: '+eye+'. Run ./build-eyes to install stock eye textures.');}
+  }
   if(rig!==bodyRig||request!==skinRequest){releaseSkin(materials);return;}
   clearDetailPreview();releaseSkin(rig.skinMaterials);rig.skinMaterials=materials;
-  rig.appearance.skin=spec?.id||'';applyAppearance();$('skin-select').value=rig.appearance.skin;skinThumbnail(rig.appearance.skin);
+  rig.appearance.skin=spec?.id||'';rig.appearance.eye=eye;renderEyePicker();applyAppearance();$('skin-select').value=rig.appearance.skin;skinThumbnail(rig.appearance.skin);
   msg(spec?'Skin: '+spec.name:'Clay view');
  }catch(e){releaseSkin(materials);if(rig===bodyRig&&request===skinRequest){$('skin-select').value=rig.appearance.skin;msg(e.message);}console.error(e);}
 }
 $('skin-select').onchange=()=>chooseSkin($('skin-select').value);
 $('clay-view').onchange=()=>{if(bodyRig){bodyRig.appearance.clay=$('clay-view').checked;applyAppearance();}};
-$('eye-color').onchange=()=>{
- if(!bodyRig)return;const color=$('eye-color').value;bodyRig.appearance.eye=color;
- if(bodyRig.skinMaterials){const m=bodyRig.skinMaterials[1];m.map.dispose();m.dispose();bodyRig.skinMaterials[1]=eyeMaterial(color);}
- applyAppearance();
-};
 $('hair-color').onchange=()=>{
  if(!bodyRig)return;const color=$('hair-color').value;bodyRig.appearance.hair=color;
  for(const a of accessories.filter(a=>catalog[a.source?.asset]?.hair))setEquipmentColor(a,parseInt(color.slice(1),16));
@@ -2570,7 +2589,8 @@ async function applyProject(p){if(p.version!==1||!Object.hasOwn(names,p.kind))th
  if(bodyRig&&p.appearance&&bodyRig.skinSupported){
   const a=bodyRig.appearance;
   a.clay=p.appearance.clay===true;
-  for(const k of ['eye','hair'])if(validColor(p.appearance[k]))a[k]=p.appearance[k];
+  if(validEye(p.appearance.eye))a.eye=p.appearance.eye;
+  if(validColor(p.appearance.hair))a.hair=p.appearance.hair;
   await renderAppearance();
   if(typeof p.appearance.skin==='string'&&skinCatalog.some(s=>s.id===p.appearance.skin))await chooseSkin(p.appearance.skin);
  }

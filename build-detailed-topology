@@ -66,10 +66,10 @@ bulk = np.zeros_like(base)
 bulk[rows[:,0]] = rows[:,1:]/1e5
 residual = fields['bulk']-bulk[edges].mean(1)
 # Keep the artist-derived abdomen and shoulder correction unchanged. Re-evaluate
-# only the procedural limb part of optional Muscle layer at the new midpoints.
+# only the procedural limb and posterior back relief at the new midpoints.
 original = runpy.run_path(str(root/'build-muscle-layer'),init_globals={'SAMPLE_POINTS':base})
-limb = (fields['arm_depth']+fields['leg_depth'])[:,None]*fields['direction']
-old_limb = (original['arm_depth']+original['leg_depth'])[:,None]*original['direction']
+limb = (fields['arm_depth']+fields['leg_depth'])[:,None]*fields['direction'] + fields['posterior_relief']
+old_limb = (original['arm_depth']+original['leg_depth'])[:,None]*original['direction'] + original['posterior_relief']
 limb -= old_limb[edges].mean(1)
 rows = np.column_stack([edges,np.rint(residual*1e5),np.rint(limb*1e5)]).astype('<i2')
 (assets/'hm08-detail-v1.bin').write_bytes(gzip.compress(rows.tobytes(),mtime=0))

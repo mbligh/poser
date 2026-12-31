@@ -148,6 +148,34 @@ tibialis = .0028*calf_belly(.36, .26, .66, .47)
 leg_depth = (thigh_mask*(quads+hamstrings)
              + calf_mask*(gastrocnemius+soleus+tibialis))
 
+# Posterior axillary fold: three overlapping muscle bellies on the back
+# of the shoulder. In the mirrored rest XY plane, the teres major runs
+# diagonally from the lower scapula to the proximal humerus; the smaller
+# teres minor lies above it. The latissimus has a broader, longer taper
+# down the lateral back. Restrict the field to the posterior surface so
+# the true underarm hollow and the anterior pectoral fold are preserved.
+def back_belly(start, end, width, length):
+    delta = np.array(end)-start
+    axis = delta/np.linalg.norm(delta)
+    rel = np.column_stack((x,y))-(np.array(start)+end)/2
+    longitudinal = rel@axis
+    transverse = rel@np.array([-axis[1],axis[0]])
+    return np.exp(-(longitudinal/length)**2-(transverse/width)**2)
+
+
+posterior_gate = (fade(z, .014, -.032)*fade(x, .045, .084)
+                  *fade(x, .254, .212)*fade(y, .24, .32)*fade(y, .56, .52))
+teres_major = .009*back_belly((.111,.411),(.199,.466),.036,.066)
+teres_minor = .0035*back_belly((.111,.472),(.193,.513),.024,.055)
+latissimus = .006*back_belly((.081,.289),(.169,.435),.060,.106)
+# Rearward lift with a modest lateral component on the folded outer back.
+# Expose the same analytic vector to the midpoint refinement generator.
+back_direction = np.column_stack((np.sign(sx)*fade(x,.09,.19)*.32,
+                                  np.zeros_like(y), -np.ones_like(y)))
+back_direction /= np.linalg.norm(back_direction,axis=1)[:,None]
+posterior_relief = posterior_gate[:,None]*(teres_major+teres_minor+latissimus)[:,None]*back_direction
+keep |= posterior_gate > 0
+
 if "SAMPLE_POINTS" not in globals():
     sample = (abdomen + bridge) > 0
     p, d = points[sample], direction[sample]
@@ -167,7 +195,8 @@ if "SAMPLE_POINTS" not in globals():
         relief = measured*abdomen
         relief -= abdomen*min(0, relief[abdomen > .8].mean())
         relief += (arm_depth+leg_depth)*(.85 if sex == 'female' else 1.)
-        fields.extend([relief[keep, None]*direction[keep], correction[keep, None]*direction[keep]])
+        relief_vector = relief[:, None]*direction + posterior_relief*(.85 if sex == 'female' else 1.)
+        fields.extend([relief_vector[keep], correction[keep, None]*direction[keep]])
         for name, region in [('abdomen', abdomen), ('arm', upper), ('leg', legs)]:
             values = relief[region > .5]*1000
             print(sex, name, 'mm', np.round(np.percentile(values, [0, 10, 90, 100]), 2))
@@ -225,7 +254,9 @@ support = (joint_band(knee, knee_axis, .098, .036, .105, fade(x, .05, .09))
            + joint_band(ankle, ankle-knee, .087, .042, .072, fade(y, -.795, -.749))
            + joint_band(wrist, forearm_axis, .065, .045, .055, fade(x, .34, .40))
            + joint_band(elbow, forearm_axis+axis*.16, .078, .024, .070, fade(x, .24, .28)))
-bulk = .90*(limbs + torso_depth[:, None]*torso_radial + support)
+# A smaller bulk contribution supports the posterior fold even with the
+# optional sculpted relief off, including already-sculpted proxy meshes.
+bulk = .90*(limbs + torso_depth[:, None]*torso_radial + support + .25*posterior_relief)
 if "SAMPLE_POINTS" not in globals():
     rows = np.column_stack([ids, np.rint(bulk*1e5)]).astype('<i2')
     rows = rows[rows[:, 1:].any(1)]

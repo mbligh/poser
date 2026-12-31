@@ -742,7 +742,13 @@ function renderShape(){
  $('shape-note').textContent=extraction?'Fit the reference underneath the imported trousers. Red marks insufficient clothing clearance.':'Choose Human to reset the shape. Height changes the printed size relative to the Human scale in Print settings.';
  $('height-label').textContent=bodyRig?'Human scale (mm)':'Figure height (mm)';
  const box=$('shape-controls'),advanced=$('detail-controls'),menu=$('shape-preset');
- const experimental=$('muscle-controls');
+ // Older pages may lack the optional panel. Finish startup and base alignment.
+ let experimental=$('muscle-controls');
+ if(!experimental){
+  experimental=document.createElement('div');
+  experimental.id='muscle-controls';
+  box.after(experimental);
+ }
  experimental.replaceChildren();
  experimental.hidden=!rig||rig!==bodyRig;
  menu.closest('label').hidden=!rig;box.replaceChildren();advanced.replaceChildren();

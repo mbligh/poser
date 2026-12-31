@@ -1,0 +1,36 @@
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const assert=require('node:assert/strict');
+
+(async()=>{
+ const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||undefined,args:['--no-sandbox','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+ try{
+  for(const missingPanel of [false,true]){
+   const page=await browser.newPage();
+   const errors=[];
+   page.on('pageerror',error=>errors.push(error.message));
+   page.on('console',entry=>{if(entry.type()==='error')errors.push(entry.text());});
+   const url=process.env.POSER_URL||'http://127.0.0.1:9789/';
+   if(missingPanel)await page.route(new URL(url).href,async route=>{
+    const response=await route.fetch();
+    await route.fulfill({response,body:(await response.text()).replace('<div id="muscle-controls"></div>','')});
+   });
+   await page.route('**/app.js*',async route=>{
+    const response=await route.fetch();
+    await route.fulfill({response,body:await response.text()+'\nwindow.baseThickness=()=>base.scale.y;'});
+   });
+   await page.goto(url);
+   await page.waitForFunction(()=>/pose controls|Cannot read properties/.test(document.querySelector('#status').textContent));
+   assert.match(await page.textContent('#status'),/pose controls/);
+   assert.equal(await page.locator('#blender-eye-tint').count(),1);
+   assert.equal(await page.locator('#muscle-controls').count(),1);
+   assert.equal(await page.locator('#shape-muscle-layer').count(),1);
+   assert.equal(await page.locator('#shape-elasticity').count(),1);
+   const [actual,expected]=await page.evaluate(()=>[window.baseThickness(),
+    1.7*document.querySelector('#thickness').value/document.querySelector('#height').value]);
+   assert(Math.abs(actual-expected)<1e-8);
+   assert.deepEqual(errors,[]);
+   console.log(missingPanel?'Recovered panel':'Normal startup','base thickness',actual);
+   await page.close();
+  }
+ }finally{await browser.close();}
+})().catch(error=>{console.error(error);process.exitCode=1;});

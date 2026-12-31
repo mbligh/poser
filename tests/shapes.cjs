@@ -44,7 +44,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   assert.deepEqual(actual,original);
   // Measure the actual closed HM08 mesh, not a proxy of the slider value.
   const volumeResults=await page.evaluate(()=>{
-   const {base,points,indices,restIndex}=window.clayRig(),index=restIndex.array;
+   const {base,points,indices,restIndex,pivots}=window.clayRig(),index=restIndex.array;
    const set=(id,value)=>{
     const input=document.querySelector('#shape-'+id);
     input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}));
@@ -60,18 +60,46 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
     }
     return Math.abs(v);
    }
+   const joint=id=>pivots.find(p=>(p.bone.userData.name||p.bone.name)===id).morphed.clone();
+   const sections=()=>{
+    const knee=joint('lowerleg01.L'),hip=joint('upperleg01.L'),ankle=joint('foot.L'),
+     wrist=joint('wrist.L'),elbow=joint('lowerarm01.L');
+    return [[knee,ankle.clone().sub(hip),.12],[ankle,ankle.clone().sub(knee),.09],[wrist,wrist.clone().sub(elbow),.08]]
+     .map(([center,axis,limit])=>{
+      axis.normalize();
+      const ps=[new window.Vec(),new window.Vec(),new window.Vec()];
+      let perimeter=0;
+      for(let i=0;i<index.length;i+=3){
+       for(let k=0;k<3;k++)ps[k].fromArray(points,3*indices[index[i+k]]);
+       const distance=ps.map(p=>p.clone().sub(center).dot(axis)),hits=[];
+       for(let k=0;k<3;k++){
+        const n=(k+1)%3,a=distance[k],b=distance[n];
+        if((a<0)!==(b<0))hits.push(ps[k].clone().lerp(ps[n],a/(a-b)));
+       }
+       if(hits.length===2&&hits.every(p=>p.distanceTo(center)<limit))perimeter+=hits[0].distanceTo(hits[1]);
+      }
+      return perimeter;
+     });
+   };
    const output=[];
    for(const gender of [0,50,100])for(const build of [0,50,100]){
     set('gender',gender);set('build',build);set('muscle',50);
-    const neutral=volume(),reference=points.slice();
+    const neutral=volume(),reference=points.slice(),bones=pivots.map(p=>p.morphed.clone());
+    const jointNeutral=build===50?sections():null;
     const percentages=[];
     for(const muscle of [0,100]){
      set('muscle',muscle);percentages.push(100*(volume()/neutral-1));
      for(const id of indices){
       const i=3*id,x=Math.abs(base[i]),y=base[i+1];
-      // No change at the knee, ankle, wrist or the head.
-      if(Math.abs(y+.369)<.005||y<-.72||x>.40||y>.62)
+      // No change at the fingertips, sole or head.
+      if(y<-.80||x>.49||y>.62)
        for(let k=0;k<3;k++)if(points[i+k]!==reference[i+k])throw Error('Muscularity moved protected anatomy');
+     }
+     if(pivots.some((p,i)=>p.morphed.distanceTo(bones[i])>1e-9))throw Error('Muscularity moved joint pivots');
+     if(jointNeutral){
+      const changes=sections().map((v,i)=>100*(v/jointNeutral[i]-1));
+      if(changes.some(v=>!Number.isFinite(v)||Math.sign(muscle-50)*v<1||Math.abs(v)>7))
+       throw Error('Unexpected joint circumference '+JSON.stringify({gender,muscle,changes}));
      }
     }
     set('muscle',50);

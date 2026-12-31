@@ -189,8 +189,42 @@ back = fade(z, .045, -.025)
 flanks = fade(x, .065, .115)
 pec = fade(y, .39, .46)*fade(z, .07, .12)
 torso_depth = torso_mask*(.006*back+.004*flanks+.004*pec)
-limbs = (arm_depth+leg_depth)[:, None]*direction
-bulk = .93*(limbs + torso_depth[:, None]*torso_radial)
+# Bulk has longer transitions than the optional sculpted relief. Sum the
+# vectors in their own bone frames so there is no direction switch at a joint.
+# Use smooth cutoffs spanning the ends of the bellies.
+thigh_bulk = fade(thigh_t, .16, .40)*fade(thigh_t, 1.0, .70)*fade(x, .022, .063)
+calf_bulk = fade(calf_t, 0, .24)*fade(calf_t, 1.0, .57)
+arm_bulk = fade(along, .01, .055)*fade(along, .228, .145)*fade(np.linalg.norm(arm, axis=1), .095, .07)*fade(x, .15, .20)
+def mirrored(v):
+    result = v.copy()
+    result[:, 0] *= np.sign(sx)
+    return result
+
+limbs = (mirrored(thigh_dir)*(thigh_bulk*(quads+hamstrings))[:, None]
+         + mirrored(calf_dir)*(calf_bulk*(gastrocnemius+soleus+tibialis))[:, None]
+         + mirrored(radial)*(arm_bulk*(triceps+biceps+deltoid))[:, None])
+
+# A small, broad soft-tissue allowance at each joint. Scale the radial
+# distance from the pivot's axis, leaving the bone/pivot itself untouched.
+# Use a compact, continuously tapered band, never the hand or sole.
+def joint_band(center, axis, width, fraction, max_radius, gate):
+    axis = axis / np.linalg.norm(axis)
+    offset = np.column_stack((x, y, z)) - center
+    longitudinal = offset @ axis
+    radial = offset - longitudinal[:, None]*axis
+    radius = np.linalg.norm(radial, axis=1)
+    weight = fade(abs(longitudinal), width, 0)*fade(radius, max_radius, max_radius*.75)*gate
+    return mirrored(radial)*(fraction*weight)[:, None]
+
+elbow = np.array([.312936, .349319, .013201])
+wrist = np.array([.431185, .245181, .175655])
+forearm_axis = wrist-elbow
+knee_axis = (knee-hip)/np.linalg.norm(knee-hip)+(ankle-knee)/np.linalg.norm(ankle-knee)
+support = (joint_band(knee, knee_axis, .098, .036, .105, fade(x, .05, .09))
+           + joint_band(ankle, ankle-knee, .087, .042, .072, fade(y, -.795, -.749))
+           + joint_band(wrist, forearm_axis, .065, .045, .055, fade(x, .34, .40))
+           + joint_band(elbow, forearm_axis+axis*.16, .078, .024, .070, fade(x, .24, .28)))
+bulk = .90*(limbs + torso_depth[:, None]*torso_radial + support)
 rows = np.column_stack([ids, np.rint(bulk*1e5)]).astype('<i2')
 rows = rows[rows[:, 1:].any(1)]
 (root / 'muscle-bulk-v1.bin').write_bytes(gzip.compress(rows.tobytes(), mtime=0))

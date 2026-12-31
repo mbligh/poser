@@ -100,6 +100,47 @@ export function relaxPosteriorShoulder(rig,layers,details,strength){
  }
 }
 
+// The neutral HM08 shoulder cap has a few angular changes in silhouette
+// that are most visible at the middle of the gender slider. Fair only the
+// crest/outer deltoid and axillary corner on the current morphed geometry.
+// The anatomical muscle fields above retain the broad underlying support.
+export function relaxShoulderContours(rig,layers,details,strength){
+ if(!strength||!rig.restIndex||!rig.indices)return;
+ const {count,base,restIndex,indices}=rig,passes=5;
+ if(!rig.shoulderContourPatch){
+  const graph=rig.posteriorPatch?.graph||rig.elasticGraph?.graph||neighbors(restIndex.array,indices,count);
+  const weights=new Map();
+  for(let i=0;i<count;i++){
+   if(!graph[i].length)continue;
+   const k=3*i,x=Math.abs(base[k]),y=base[k+1],z=base[k+2];
+   const crestY=.575-.59*Math.max(0,x-.155);
+   const crest=fade(x,.110,.148)*(1-fade(x,.237,.275))
+    *fade(y,crestY-.05,crestY-.022)*(1-fade(y,crestY+.013,crestY+.033))
+    *(1-fade(Math.abs(z),.040,.072));
+   const axilla=fade(x,.123,.150)*(1-fade(x,.177,.210))
+    *fade(y,.382,.409)*(1-fade(y,.451,.480))*(1-fade(z,.019,.048));
+   if(crest>0||axilla>0)weights.set(i,[crest,axilla]);
+  }
+  const active=new Set(weights.keys());
+  for(let pass=0;pass<passes;pass++)for(const i of [...active])for(const j of graph[i])active.add(j);
+  rig.shoulderContourPatch={graph,weights,active:[...active]};
+ }
+ const {graph,weights,active}=rig.shoulderContourPatch;
+ const input=new Float64Array(3*count);
+ for(const i of active)for(let k=0;k<3;k++){
+  const j=3*i+k;
+  let p=base[j]+details[j];
+  for(const [delta,w] of layers)p+=delta[j]*w;
+  input[j]=p;
+ }
+ const relaxed=diffuse(graph,input,active,passes,.35);
+ for(const [i,[crest,axilla]] of weights)for(let k=0;k<3;k++){
+  const j=3*i+k;
+  const weight=Math.max(crest*[.50,1,.25][k],axilla*[1,.85,.30][k]);
+  details[j]+=strength*MathUtils.clamp((relaxed[j]-input[j])*weight,-.006,.006);
+ }
+}
+
 // Work in the chest frame so moving the whole figure has no effect. Sample
 // the posed displacement before applying the existing contour lift.
 const cache=new WeakMap();

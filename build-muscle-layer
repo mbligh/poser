@@ -239,6 +239,34 @@ fold_relief = (posterior_gate*fold_depth)[:,None]*back_direction
 posterior_relief = fold_relief + scapular_relief
 keep |= (posterior_gate + scapular_gate) > 0
 
+# Upper trapezius: the neck-to-shoulder slope needs upward as well as
+# posterior support. Use a broad band from the lower neck to the medial
+# shoulder crest, fading before the acromion and the anterior neck.
+trap_gate = (fade(x,.028,.056)*fade(x,.177,.141)*fade(y,.505,.550)
+             *fade(y,.665,.632)*fade(z,.052,.015))
+trap_depth = .016*trap_gate*back_belly((.054,.615),(.140,.564),.042,.087)
+trap_direction = np.column_stack((np.sign(sx)*.18*np.ones_like(y),
+                                  .93*np.ones_like(y),-.32*np.ones_like(y)))
+trap_direction /= np.linalg.norm(trap_direction,axis=1)[:,None]
+upper_trapezius_relief = trap_depth[:,None]*trap_direction
+
+# Middle trapezius and underlying rhomboids fill the elongated trough
+# medial to the scapula. Leave the spinal furrow and shoulder-blade
+# boundaries readable, with no lift on the front of the torso.
+medial_gate = (fade(x,.023,.050)*fade(x,.113,.082)*fade(y,.357,.416)
+               *fade(y,.553,.510)*fade(z,.005,-.026))
+medial_depth = .009*medial_gate*back_belly((.055,.396),(.069,.516),.033,.083)
+medial_back_relief = np.column_stack((np.zeros_like(y),np.zeros_like(y),-medial_depth))
+# Round the very top of the posterior axillary fold into the latissimus/
+# teres transition. This small downward allowance prevents contour fairing
+# from opening the already deep armpit further; it does not fill the hollow.
+axillary_gate = (fade(x,.137,.156)*fade(x,.198,.180)*fade(y,.423,.447)
+                 *fade(y,.485,.465)*fade(z,.045,.006))
+axillary_depth = .007*axillary_gate*back_belly((.153,.443),(.181,.462),.027,.038)
+axillary_transition = np.column_stack((np.zeros_like(y),-.92*axillary_depth,-.39*axillary_depth))
+neck_back_relief = upper_trapezius_relief + medial_back_relief + axillary_transition
+keep |= (trap_gate+medial_gate+axillary_gate)>0
+
 if "SAMPLE_POINTS" not in globals():
     sample = (abdomen + bridge) > 0
     p, d = points[sample], direction[sample]
@@ -258,7 +286,7 @@ if "SAMPLE_POINTS" not in globals():
         relief = measured*abdomen
         relief -= abdomen*min(0, relief[abdomen > .8].mean())
         relief += (arm_depth+leg_depth)*(.85 if sex == 'female' else 1.)
-        relief_vector = relief[:, None]*direction + (posterior_relief+proximal_quad_relief+lower_leg_relief)*(.85 if sex == 'female' else 1.)
+        relief_vector = relief[:, None]*direction + (posterior_relief+proximal_quad_relief+lower_leg_relief+neck_back_relief)*(.85 if sex == 'female' else 1.)
         fields.extend([relief_vector[keep], correction[keep, None]*direction[keep]])
         for name, region in [('abdomen', abdomen), ('arm', upper), ('leg', legs)]:
             values = relief[region > .5]*1000

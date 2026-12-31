@@ -62,7 +62,7 @@ layer[rows[:,0]] = rows[:,1:]/1e5
 rear = skin & (f['upper']==0) & (f['abdomen']==0) & (f['legs']==0) & ((f['posterior_gate']+f['scapular_gate'])>0)
 assert rear.sum()>50
 for offset,scale in [(0,.85),(6,1)]:
-    np.testing.assert_allclose(layer[rear,offset:offset+3],r[rear]*scale,atol=5.01e-6)
+    np.testing.assert_allclose(layer[rear,offset:offset+3],(r+f['neck_back_relief'])[rear]*scale,atol=5.01e-6)
     assert not np.any(layer[rear,offset+3:offset+6])
 
 edges = unpack('hm08-detail-v1.bin',8)
@@ -70,7 +70,7 @@ a,b = edges[:,:2].T
 mid = evaluate((base[a]+base[b])/2)
 # Detailed skin adds the analytic midpoint residual, not the whole field twice.
 def relief(data):
-    return (data['arm_depth']+data['leg_depth'])[:,None]*data['direction']+data['posterior_relief']+data['proximal_quad_relief']+data['lower_leg_relief']
+    return (data['arm_depth']+data['leg_depth'])[:,None]*data['direction']+data['posterior_relief']+data['proximal_quad_relief']+data['lower_leg_relief']+data['neck_back_relief']
 np.testing.assert_allclose(bulk[a]/2+bulk[b]/2+edges[:,2:5]/1e5,mid['bulk'],atol=5.01e-6)
 np.testing.assert_allclose((relief(f)[a]+relief(f)[b])/2+edges[:,5:8]/1e5,relief(mid),atol=5.01e-6)
 assert np.sum(np.linalg.norm(mid['posterior_relief'],axis=1)>.001)>200
@@ -321,3 +321,19 @@ for sign in [-1,1]:
           np.round(1000*np.max(np.abs(change[:,[0,2]]),axis=0),2))
     assert np.max(np.abs(change[:,0]))<.0015
     assert np.max(np.abs(change[:,2]))<.002
+
+# Shared upper trapezius, medial back and posterior axillary support:
+# anatomically directed displacements, with no signed bulk or new rig.
+neck = f['neck_back_relief']
+np.testing.assert_allclose(evaluate(mirror)['neck_back_relief'],neck*[-1,1,1],atol=1e-12)
+assert not np.any(neck[(np.abs(base[:,0])<=.023)|(np.abs(base[:,0])>=.198)|
+                       (base[:,1]<=.357)|(base[:,1]>=.665)|(base[:,2]>=.052)])
+assert np.linalg.norm(neck,axis=1).max()<.0161
+for sign in [-1,1]:
+    trap = skin & (sign*base[:,0]>.08)&(sign*base[:,0]<.13)&(base[:,1]>.55)&(base[:,1]<.61)
+    medial = skin & (sign*base[:,0]>.05)&(sign*base[:,0]<.08)&(base[:,1]>.42)&(base[:,1]<.50)
+    axilla = skin & (sign*base[:,0]>.15)&(sign*base[:,0]<.18)&(base[:,1]>.44)&(base[:,1]<.47)
+    assert f['upper_trapezius_relief'][trap,1].max()>.010
+    assert f['medial_back_relief'][medial,2].min()<-.006
+    assert f['axillary_transition'][axilla,1].min()<-.004
+assert np.count_nonzero(np.linalg.norm(mid['neck_back_relief'],axis=1)>.002)>200

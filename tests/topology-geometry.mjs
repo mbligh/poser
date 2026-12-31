@@ -9,7 +9,7 @@ import {detailedTopology} from '../detailed-topology.js';
 import {abdominalProfiles,abdominalSample,abdominalWeights} from '../anatomical-shape.js';
 import {snapshotGLB,posedPoints,disposeGLBSnapshot} from '../glb-export.js';
 import {smoothBody} from '../surface-detail.js';
-import {relaxPosteriorShoulder} from '../skin-elasticity.js';
+import {relaxPosteriorShoulder,relaxShoulderContours} from '../skin-elasticity.js';
 
 const read=p=>readFileSync(new URL('../vendor/bundled/'+p,import.meta.url));
 globalThis.fetch=async url=>new Response(read(url.split('bundled/')[1]));
@@ -150,6 +150,64 @@ for(const gender of [0,100]){
   for(let k=0;k<3;k++){
    const expected=detail.refs[ref].reduce((sum,j,n)=>sum+detail.weights[ref][n]*(details[3*j+k]-prev[3*j+k]),0);
    assert(Math.abs(after[3*i+k]-before[3*i+k]-expected)<2e-6);
+  }
+ }
+}
+// Actual detailed rear-view silhouette at all three gender settings.
+// Sample the uppermost Y of the triangles at fixed X planes, rather than
+// assuming a particular source vertex remains on the silhouette.
+function crestProfile(points,sign){
+ const idx=dg.index.array,profile=[];
+ for(let station=0;station<15;station++){
+  const x=sign*(.095+.01*station);
+  let height=-Infinity;
+  for(let i=0;i<idx.length;i+=3)for(let k=0;k<3;k++){
+   const a=3*idx[i+k],b=3*idx[i+(k+1)%3],d=points[a]-x,e=points[b]-x;
+   if((d<0)===(e<0))continue;
+   const y=points[a+1]+(points[b+1]-points[a+1])*d/(d-e);
+   if(y>.35&&y<.70)height=Math.max(height,y);
+  }
+  assert(Number.isFinite(height));profile.push(height);
+ }
+ return profile;
+}
+function roughness(p){
+ return p.slice(1,-1).reduce((s,y,i)=>s+Math.abs(p[i]-2*y+p[i+2]),0);
+}
+for(const gender of [0,50,100]){
+ const t=gender===50?new Int16Array(length):new Int16Array(pack.buffer,pack.byteOffset+4+offset+count*12+targets.indexOf(gender?'maleyoung':'femaleyoung')*length*2,length);
+ const details=new Float64Array(length);
+ for(let i=0;i<bulk.length;i+=4)for(let k=0;k<3;k++)details[3*bulk[i]+k]+=bulk[i+1+k]/1e5;
+ for(let i=0;i<layer.length;i+=13)for(let k=0;k<3;k++)details[3*layer[i]+k]+=.8*((1-gender/100)*layer[i+1+k]+gender/100*layer[i+7+k])/1e5;
+ rig.values=[gender,50,100,50,0,0,0,0];rig.muscleLayer=100;
+ relaxPosteriorShoulder(rig,[[t,1e-5]],details,1);
+ const prev=details.slice();
+ const fit=d=>{rig.points=base.map((v,i)=>v+t[i]/1e5+d[i]);dense.userData.fitTopology();return dg.attributes.position.array.slice();};
+ const before=fit(prev);
+ relaxShoulderContours(rig,[[t,1e-5]],details,0);assert.deepEqual(details,prev);
+ relaxShoulderContours(rig,[[t,1e-5]],details,1);
+ const after=fit(details);
+ let changed=0;
+ for(let i=0;i<details.length;i++){
+  const d=details[i]-prev[i];if(!d)continue;
+  const j=3*Math.floor(i/3);
+  assert(i<count*3&&Math.abs(d)<=.006000001);
+  assert(Math.abs(base[j])>.11&&Math.abs(base[j])<.275&&base[j+1]>.382&&base[j+1]<.61);
+  changed++;
+ }
+ assert(changed>100);
+ for(const sign of [-1,1]){
+  const a=crestProfile(before,sign),b=crestProfile(after,sign);
+  console.log('Shoulder crest',gender,sign,'curvature sum mm', (roughness(a)*1000).toFixed(2),'→',(roughness(b)*1000).toFixed(2));
+  assert(b.slice(1).every((y,i)=>y-b[i]<.00075),'Shoulder crest should descend smoothly');
+  assert(roughness(b)<roughness(a),[gender,sign,roughness(a),roughness(b)]);
+ }
+ assert.deepEqual(fit(prev),before);
+ for(let i=0;i<dg.attributes.position.count;i++){
+  const ref=dg.userData.skinRefs[i];if(ref>=detail.refs.length)continue;
+  for(let k=0;k<3;k++){
+   const d=detail.refs[ref].reduce((sum,j,n)=>sum+detail.weights[ref][n]*(details[3*j+k]-prev[3*j+k]),0);
+   assert(Math.abs(after[3*i+k]-before[3*i+k]-d)<2e-6);
   }
  }
 }

@@ -173,8 +173,22 @@ latissimus = .006*back_belly((.081,.289),(.169,.435),.060,.106)
 back_direction = np.column_stack((np.sign(sx)*fade(x,.09,.19)*.32,
                                   np.zeros_like(y), -np.ones_like(y)))
 back_direction /= np.linalg.norm(back_direction,axis=1)[:,None]
-posterior_relief = posterior_gate[:,None]*(teres_major+teres_minor+latissimus)[:,None]*back_direction
-keep |= posterior_gate > 0
+# The scapular surface above the teres bellies also needs support. Blend
+# the infraspinatus into the posterior deltoid and middle trapezius over
+# the diagonal transition from the outer scapula to the neck base.
+# Unlike the axillary envelopes, let this support continue above y=.56,
+# but fade it out before the neck or shoulder crest. Use a broad profile
+# instead of drawing a separate narrow raised muscle along the groove.
+scapular_gate = (fade(z,.012,-.012)*fade(x,.04,.075)*fade(x,.245,.205)
+                 *fade(y,.395,.460)*fade(y,.61,.555))
+scapular_profile = scapular_gate*back_belly((.178,.483),(.064,.568),.035,.090)
+scapular_relief = (.010*scapular_profile)[:,None]*back_direction
+# Slightly reduce the crown of the teres major where the bridge overlaps
+# it; otherwise stacking two full-strength profiles creates another ridge.
+fold_depth = teres_major*(1-.25*scapular_profile)+teres_minor+latissimus
+fold_relief = (posterior_gate*fold_depth)[:,None]*back_direction
+posterior_relief = fold_relief + scapular_relief
+keep |= (posterior_gate + scapular_gate) > 0
 
 if "SAMPLE_POINTS" not in globals():
     sample = (abdomen + bridge) > 0

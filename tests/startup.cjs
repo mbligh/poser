@@ -21,7 +21,7 @@ const assert=require('node:assert/strict');
    await page.goto(url);
    await page.waitForFunction(()=>/pose controls|Cannot read properties/.test(document.querySelector('#status').textContent));
    assert.match(await page.textContent('#status'),/pose controls/);
-   assert.equal(await page.locator('#blender-eye-tint').count(),1);
+   assert.equal(await page.locator('#blender-eye-tint').count(),0);
    assert.equal(await page.locator('#muscle-controls').count(),1);
    assert.equal(await page.locator('#shape-muscle-layer').count(),1);
    assert.equal(await page.locator('#shape-elasticity').count(),1);

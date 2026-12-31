@@ -124,7 +124,7 @@ translation_enabled = settings.get("translateDazMaterials", True)
 if translation_enabled and bpy.app.version >= (4, 0, 0):
     try:
         from daz_materials import translate_materials
-        material_translations = translate_materials(bpy.context.scene.objects, texture_limit, settings.get("eyeTintRetention", 50))
+        material_translations = translate_materials(bpy.context.scene.objects, texture_limit)
     except ImportError as error:
         warnings.append(f"DAZ material translation unavailable: {error}")
 

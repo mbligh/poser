@@ -52,7 +52,7 @@ globalThis.fetch=async(url,options)=>{
   assert.equal(settings.bakeMorphs,true);
   assert.equal(settings.discardMorphNormals,true);
   assert.equal(settings.translateDazMaterials,true);
-  assert.equal(settings.eyeTintRetention,75);
+  assert.equal(Object.hasOwn(settings,"eyeTintRetention"),false);
   const skin={meshCount:31,armatureCount:1,boundMeshes:20,enabledMeshes:20,weightedMeshes:20,weightedVertices:1000,details:[],armatures:[{name:"Rig",bones:554,deformBones:200,weightedBones:150}]};
   return Response.json({...meta,skinBefore:skin,skinAfter:skin,skinExport:{skins:1,skinnedNodes:20,skinnedMeshes:20,joints:554,weightedPrimitives:20,attributeVertices:2000}});
  }
@@ -103,7 +103,6 @@ assert.match($('blender-status').textContent,/Imported/);
 assert.match($('blender-report').textContent,/1,600,000/);
 $('blender-bake-morphs').checked=true;
 $('blender-discard-morph-normals').checked=true;
-$('blender-eye-tint').value='75';
 $('blender-triangles').value='0';$('blender-triangles').onchange();
 assert.equal($('blender-bake-morphs').checked,true);
 assert.equal($('blender-bake-morphs').disabled,false);

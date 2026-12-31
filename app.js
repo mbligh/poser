@@ -471,11 +471,13 @@ function shapeTransform(rig,values,detailValues=rig.detailValues){
  add('ears',ears);
  const details=detailOffsets(rig.details,detailValues,(count+pivots.length)*3);
  if(rig.muscleLayer)addMuscleLayer(details,rig,gender,build,muscle);
+ // The rounded abdominal envelopes already span neighbouring vertices.
+ // Diffusing them again erases the separation between muscle rows.
+ if(rig.elasticity)softenShape(rig,elasticLayers,details);
  if(abs){
   const [low,high]=abdominalProfiles(rig),[lean,strong]=abdominalWeights(build,muscle,abs);
   for(let i=0;i<low.length;i++)details[i]+=lean*low[i]+strong*high[i];
  }
- if(rig.elasticity)softenShape(rig,elasticLayers,details);
  const height=2*stature-1;
  function deform(point,index){
   const i=index*3;

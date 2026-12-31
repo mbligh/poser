@@ -3,9 +3,9 @@
 import * as T from 'three';
 
 export const commonShapeKeys=['build','muscle','abs'];
-// Approximate paired rectus envelopes in neutral HM08 metres. Cache the
-// two endpoint depths on the canonical skin, independent of the posed mesh.
-// The central tendon and three curved intersections stay below the bellies.
+// Sample overlapping ellipsoidal muscle envelopes on the neutral HM08 skin.
+// The three intersections are the previous curved landmarks in model metres.
+// Their gaps locate the rounded bellies, without cutting trenches into skin.
 export function abdominalProfiles(rig){
  if(rig.abdominal)return rig.abdominal;
  const lean=new Float32Array(rig.base.length),strong=lean.slice();
@@ -15,24 +15,27 @@ export function abdominalProfiles(rig){
   if(y<=.075||y>=.365||u>=.133||z<=.085)continue;
   const mask=smooth(z,.085,.122)*smooth(y,.075,.145)*(1-smooth(y,.317,.365));
   const width=.059+.012*smooth(y,.14,.29);
-  const edge=1-smooth(u,width-.019,width+.012);
-  const mid=bell(u/.011);
-  const t=u/width,side=Math.sign(x);
+  // Freeze the curvature at the flank, where the rectus tapers away.
+  const t=Math.min(1,u/width),side=Math.sign(x);
   const lower=.181+.008*t*t+.002*side*t;
   const middle=.239-.006*t+.004*side*t;
   const upper=.292-.011*t*t-.003*side*t;
-  const bands=bell((y-lower)/.010)+bell((y-middle)/.011)+bell((y-upper)/.012);
   const navel=bell(u/.016)*bell((y-.184)/.023);
-  const belly=(1-mid)*edge*Math.max(0,1-bands)*(1-.22*t*t);
-  const groove=edge*(.8*mid+.65*bands*(1-mid))+.45*bell((u-width)/.013);
-  const oblique=bell((u-width-.024)/.024)*(1-smooth(u,.104,.133));
   const fade=mask*(1-navel)*(.2+.8*smooth(y,.145,.205));
-  // The lean profile has a flatter surface. Larger bellies push forward
-  // and slightly outwards, with a softer flank beyond the lateral border.
-  for(const [field,depth] of [[lean,.0035*belly-.0028*groove+.001*oblique],
-                            [strong,.010*belly-.0038*groove+.003*oblique]]){
-   field[i+2]=fade*depth;field[i]=field[i+2]*x*2.5;
-  }
+  // Gaussian depth falloff on each axis gives the surface a continuous
+  // slope at each crown. Both columns contribute across the centre line.
+  const radius=.39*width,centre=.455*width;
+  const columns=bell((x-centre)/radius)+bell((x+centre)/radius);
+  const row=(a,b)=>bell((y-(a+b)/2)/(.405*(b-a)));
+  const rows=.48*row(.111,lower)+row(lower,middle)+row(middle,upper)+.9*row(upper,.344);
+  const bulk=bell(u/(width*.86));
+  const oblique=bell((u-width-.024)/.024)*(1-smooth(u,.104,.133));
+  const relief=columns*rows;
+  // Keep some broad support between rows, especially at low muscularity.
+  const low=fade*(.0026*relief+.0013*bulk+.0009*oblique);
+  const high=fade*(.0076*relief+.0018*bulk+.0024*oblique);
+  lean[i+2]=low;lean[i]=low*x*2.5;
+  strong[i+2]=high;strong[i]=high*x*2.5;
  }
  return rig.abdominal=[lean,strong];
 }

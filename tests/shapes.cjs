@@ -117,6 +117,20 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
     set('elasticity',0);
     if(!points.every((v,i)=>v===before[i]))throw Error('Elasticity reset drift');
    }
+   // The same rounded relief should survive full skin elasticity, even
+   // over an existing muscle layer. Compare against each setting's own base.
+   function relief(elasticity){
+    set('elasticity',elasticity);
+    const before=points.slice();
+    set('abs',100);
+    const offsets=points.map((v,i)=>v-before[i]);
+    set('abs',0);
+    if(!points.every((v,i)=>v===before[i]))throw Error('Definition reset drift');
+    return offsets;
+   }
+   const raw=relief(0),soft=relief(100);
+   if(!raw.some(v=>v>.005)||!raw.every((v,i)=>Math.abs(v-soft[i])<1e-6))
+    throw Error('Skin elasticity changed abdominal definition');
    return result;
   });
   console.log('Peak fold angles before/after elasticity',folds);

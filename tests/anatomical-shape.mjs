@@ -210,6 +210,25 @@ for(const muscle of [0,50,100])for(const build of [0,50,100]){
  }
 }
 joined.dispose();
+// Check actual neutral HM08 faces at maximum definition. The previous
+// narrow bands produced a 78 degree fold across this patch (43 at rest).
+const developed=abdominalProfiles(rig)[1];
+const normals=new Map(),triangles=rig.restIndex.array;
+let peakFold=0;
+for(let i=0;i<triangles.length;i+=3){
+ const ids=[indices[triangles[i]],indices[triangles[i+1]],indices[triangles[i+2]]];
+ const [a,b,c]=ids.map(id=>new T.Vector3().fromArray(base,3*id).add(new T.Vector3().fromArray(developed,3*id)));
+ const normal=b.sub(a).cross(c.sub(a)).normalize();
+ for(let k=0;k<3;k++){
+  const u=ids[k],v=ids[(k+1)%3],key=Math.min(u,v)*count+Math.max(u,v);
+  const [x,y,z]=[0,1,2].map(j=>(base[3*u+j]+base[3*v+j])/2);
+  if(Math.abs(x)>.075||y<.20||y>.33||z<.12)continue;
+  assert(developed[3*u+2]>=0&&developed[3*v+2]>=0,'No carved abdominal grooves');
+  if(normals.has(key))peakFold=Math.max(peakFold,T.MathUtils.radToDeg(normal.angleTo(normals.get(key))));
+  normals.set(key,normal);
+ }
+}
+assert(peakFold>0&&peakFold<55,'Abdominal fold angle '+peakFold);
 const profiles=abdominalProfiles(rig).map(f=>alignedDeltas(rig,alignment,f));
 const [abBody]=transferShapeFields([candidates[0]],adapter,surface,[...fields,...profiles],alignment.scale);
 for(const f of abBody.fields.slice(4)){

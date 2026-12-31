@@ -23,7 +23,7 @@ for(let i=0;i<pos.count;i++){
 const indices=await addSkinUV(mesh,ids),skinIndex=[];
 indices.forEach((id,i)=>skinIndex[id]=i);
 const base=Float32Array.from(keys,x=>x/100000),rig={mesh,count,base,points:base.slice(),skinIndex,nearest,indices,restIndex:mesh.geometry.index,restGroups:mesh.geometry.groups.map(g=>({...g}))};
-import {stabilizeBreastGrowth,moveBreastMass,breastDistanceId,detailOffsets,detailControls} from '../detail-shapes.js';
+import {stabilizeBreastGrowth,moveBreastMass,breastDistanceId,detailOffsets,shapeDetailOffsets,detailControls} from '../detail-shapes.js';
 const raw=JSON.parse(gunzipSync(read('detail-shapes-v1.bin'))),fields=new Map(detailControls(raw.groups).flatMap(s=>[...s.primary,...s.separate]).map(f=>[f.id,f])),details={fields,data:raw.data};
 rig.details=details;
 const length=(count+bones.length)*3;
@@ -69,7 +69,7 @@ for(const [gender,build,size,muscle=50] of [[0,50,0],[0,50,-100],[0,50,50],[0,50
   dense.userData.fitTopology();return dg.attributes.position.array.slice();
  };
  function offsets(distance,exclude=breastDistanceId){
-  const d=detailOffsets(details,{...values,[breastDistanceId]:distance},length,exclude);
+  const d=shapeDetailOffsets(details,{...values,[breastDistanceId]:distance},length,exclude);
   for(let i=0;i<bulk.length;i+=4)for(let k=0;k<3;k++)d[3*bulk[i]+k]+=(muscle/50-1)*bulk[i+k+1]/1e5;
   const g=gender/100,weight=rig.muscleLayer/100*.8*(1-.7*T.MathUtils.smoothstep(build/100,.5,1))/1e5;
   for(let i=0;i<relief.length;i+=13)for(let k=0;k<3;k++)d[3*relief[i]+k]+=weight*((1-g)*relief[i+1+k]+g*relief[i+7+k]);

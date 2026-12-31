@@ -72,6 +72,13 @@ export async function loadDetails(count,bones){
  const data=Object.fromEntries(Object.entries(pack.data).map(([key,offsets])=>[key,Int32Array.from(offsets)]));
  return {sections,fields,data};
 }
+export const breastVolumeVerticalId='breast/breast-volume-vert-down-up';
+// Keep the conventional centred UI while using only the stock Up target.
+// An absent setting (including reset) is the midpoint of the new range.
+export function shapeDetailOffsets(details,values,length,exclude){
+ const vertical=values[breastVolumeVerticalId]||0;
+ return detailOffsets(details,{...values,[breastVolumeVerticalId]:(vertical+100)/2},length,exclude);
+}
 const breastGrowthTurn=33*Math.PI/180;
 export function detailOffsets(details,values,length,exclude){
  const result=new Float32Array(length);

@@ -17,5 +17,15 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),zlib=require('n
    assert(delta.some(v=>v!==0)&&delta.every(Number.isFinite),f.id);
   }
  }
+ const id=mod.breastVolumeVerticalId,field=details.fields.get(id);
+ assert.equal(field.min,-100);
+ for(const value of [-100,-50,0,50,100]){
+  const actual=mod.shapeDetailOffsets(details,{[id]:value},length);
+  const expected=mod.detailOffsets(details,{[id]:(value+100)/2},length);
+  assert.deepEqual(actual,expected,'Recalibrated breast volume target');
+ }
+ assert.deepEqual(mod.shapeDetailOffsets(details,{},length),mod.detailOffsets(details,{[id]:50},length),'Default and reset use old +50');
+ const mixed={'breast/breast-size':70,[id]:-30};
+ assert.deepEqual(mod.shapeDetailOffsets(details,mixed,length),mod.detailOffsets(details,{...mixed,[id]:35},length));
  console.log(fields.length+' independent controls, '+Object.keys(pack.data).length+' mapped targets and '+sections.length+' categories verified');
 })().catch(e=>{console.error(e);process.exitCode=1});

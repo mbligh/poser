@@ -13,7 +13,7 @@ import { detectRigAdapter, adaptedRotation, applyRigTwists } from './rig-adapter
 import { createShoulderAssist, createShoulderSurface } from './shoulder-assist.js';
 import { loadSkins, addSkinUV, smoothSkinNormals, skinMaterial, eyeMaterial, releaseSkin } from './appearance.js';
 import { catalog, itemsFor, restFrames, buildItem, oppositeBone, mirrorFrame, reflectGeometry, mirrorAttachment, mirrorGrip } from './equipment.js?v=20261226-mirror';
-import {loadDetails,detailOffsets,breastDistanceId,moveBreastMass,stabilizeBreastGrowth} from './detail-shapes.js';
+import {loadDetails,shapeDetailOffsets,breastDistanceId,moveBreastMass,stabilizeBreastGrowth} from './detail-shapes.js';
 import { garment } from './clothing.js?v=20261226-assets';
 import { smoothBody, detailedGarment, foldSettings, hasFolds, supportsRelief, importedRelief } from './surface-detail.js';
 import * as T from 'three';
@@ -480,7 +480,7 @@ function shapeTransform(rig,values,detailValues=rig.detailValues){
   add(sex+'ideal',fraction*hero);
  }
  add('ears',ears);
- const details=detailOffsets(rig.details,detailValues,(count+pivots.length)*3,breastDistanceId);
+ const details=shapeDetailOffsets(rig.details,detailValues,(count+pivots.length)*3,breastDistanceId);
  if(rig.muscleLayer)addMuscleLayer(details,rig,gender,build,muscle);
  // The rounded abdominal envelopes already span neighbouring vertices.
  // Diffusing them again erases the separation between muscle rows.

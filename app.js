@@ -1,4 +1,4 @@
-import {softenShape,relaxPosteriorShoulder,relaxShoulderContours} from './skin-elasticity.js';
+import {softenShape,relaxPosteriorShoulder,relaxShoulderContours,relaxMedialScapula} from './skin-elasticity.js';
 import { buildMeshTree, renderMeshTree } from './mesh-tree.js';
 import { setupBlenderImport } from './blender-import.js';
 import { createModelInspector } from './model-inspector.js';
@@ -497,6 +497,7 @@ function shapeTransform(rig,values,detailValues=rig.detailValues){
   const sculptStrength=Math.max((rig.muscleLayer||0)/100,Math.max(0,2*muscle-1));
   relaxPosteriorShoulder(rig,layers,details,sculptStrength);
   relaxShoulderContours(rig,layers,details,sculptStrength);
+  relaxMedialScapula(rig,layers,details,sculptStrength);
  }
  const height=2*stature-1;
  function deform(point,index){

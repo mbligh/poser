@@ -141,6 +141,72 @@ export function relaxShoulderContours(rig,layers,details,strength){
  }
 }
 
+// Fill the residual longitudinal hollow medial to the shoulder blade.
+// Measure the actual morphed posterior surface at the same height on
+// either side of each vertex. Only close local concavities relative to
+// that transverse chord; do not flatten the blade or central spinal groove.
+export function relaxMedialScapula(rig,layers,details,strength){
+ if(!strength||!rig.restIndex||!rig.indices)return;
+ const {count,base,restIndex,indices}=rig;
+ if(!rig.medialScapulaPatch){
+  const graph=rig.posteriorPatch?.graph||rig.elasticGraph?.graph||neighbors(restIndex.array,indices,count);
+  const weights=new Map(),faces=[],active=new Set();
+  for(let i=0;i<count;i++){
+   if(!graph[i].length)continue;
+   const k=3*i,x=Math.abs(base[k]),y=base[k+1],z=base[k+2];
+   const mask=fade(x,.025,.043)*(1-fade(x,.091,.116))
+    *fade(y,.366,.414)*(1-fade(y,.523,.555))*(1-fade(z,-.026,-.008));
+   if(mask>0){weights.set(i,mask);active.add(i);}
+  }
+  // Only rear torso triangles; sample the canonical skin itself across UV
+  // seams. Include a halo wide enough for the transverse chord.
+  for(let i=0;i<restIndex.count;i+=3){
+   const ids=[0,1,2].map(k=>indices[restIndex.getX(i+k)]);
+   if(ids.some(id=>id==null))continue;
+   if(ids.every(id=>Math.abs(base[3*id])<.168&&base[3*id+1]>.30&&base[3*id+1]<.61&&base[3*id+2]<.012)){
+    faces.push(ids);for(const id of ids)active.add(id);
+   }
+  }
+  rig.medialScapulaPatch={weights,faces,active:[...active]};
+ }
+ const {weights,faces,active}=rig.medialScapulaPatch;
+ const p=new Float64Array(3*count);
+ for(const i of active)for(let k=0;k<3;k++){
+  const j=3*i+k;
+  let v=base[j]+details[j];for(const [delta,w] of layers)v+=delta[j]*w;
+  p[j]=v;
+ }
+ // Prepare projected triangles once per morph. The posterior-most hit
+ // is the skin even if a projected triangle happens to overlap another.
+ const triangles=faces.flatMap(([i,j,k])=>{
+  const a=3*i,b=3*j,c=3*k,x=p[a],y=p[a+1],z=p[a+2];
+  const ux=p[b]-x,uy=p[b+1]-y,uz=p[b+2]-z,vx=p[c]-x,vy=p[c+1]-y,vz=p[c+2]-z,det=ux*vy-uy*vx;
+  if(Math.abs(det)<1e-10)return [];
+  return [{x,y,z,ux,uy,uz,vx,vy,vz,det,
+   xmin:Math.min(x,p[b],p[c]),xmax:Math.max(x,p[b],p[c]),
+   ymin:Math.min(y,p[b+1],p[c+1]),ymax:Math.max(y,p[b+1],p[c+1])}];
+ });
+ function rearDepth(x,y){
+  let z=Infinity;
+  for(const t of triangles){
+   if(x<t.xmin||x>t.xmax||y<t.ymin||y>t.ymax)continue;
+   const dx=x-t.x,dy=y-t.y,u=(dx*t.vy-dy*t.vx)/t.det,v=(t.ux*dy-t.uy*dx)/t.det;
+   if(u>=-1e-7&&v>=-1e-7&&u+v<=1.0000001)z=Math.min(z,t.z+u*t.uz+v*t.vz);
+  }
+  return z;
+ }
+ // Read only from the unmodified surface so the operation is deterministic
+ // and cannot progressively inflate adjacent vertices.
+ for(const [i,mask] of weights){
+  const j=3*i,x=p[j],y=p[j+1],z=p[j+2];
+  const halfWidth=Math.min(.022,Math.abs(x)*.70);
+  const a=rearDepth(x-halfWidth,y),b=rearDepth(x+halfWidth,y);
+  if(!Number.isFinite(a+b))continue;
+  const hollow=z-(a+b)*.5;
+  details[j+2]-=strength*mask*MathUtils.clamp((hollow-.0005)*.95,0,.007);
+ }
+}
+
 // Work in the chest frame so moving the whole figure has no effect. Sample
 // the posed displacement before applying the existing contour lift.
 const cache=new WeakMap();

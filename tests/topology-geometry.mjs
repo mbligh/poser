@@ -9,7 +9,7 @@ import {detailedTopology} from '../detailed-topology.js';
 import {abdominalProfiles,abdominalSample,abdominalWeights} from '../anatomical-shape.js';
 import {snapshotGLB,posedPoints,disposeGLBSnapshot} from '../glb-export.js';
 import {smoothBody} from '../surface-detail.js';
-import {relaxPosteriorShoulder,relaxShoulderContours} from '../skin-elasticity.js';
+import {relaxPosteriorShoulder,relaxShoulderContours,relaxMedialScapula} from '../skin-elasticity.js';
 
 const read=p=>readFileSync(new URL('../vendor/bundled/'+p,import.meta.url));
 globalThis.fetch=async url=>new Response(read(url.split('bundled/')[1]));
@@ -203,6 +203,75 @@ for(const gender of [0,50,100]){
   assert(roughness(b)<roughness(a),[gender,sign,roughness(a),roughness(b)]);
  }
  assert.deepEqual(fit(prev),before);
+ for(let i=0;i<dg.attributes.position.count;i++){
+  const ref=dg.userData.skinRefs[i];if(ref>=detail.refs.length)continue;
+  for(let k=0;k<3;k++){
+   const d=detail.refs[ref].reduce((sum,j,n)=>sum+detail.weights[ref][n]*(details[3*j+k]-prev[3*j+k]),0);
+   assert(Math.abs(after[3*i+k]-before[3*i+k]-d)<2e-6);
+  }
+ }
+}
+// Measure residual hollow depth on the actual detailed skin, relative
+// to a 40 mm transverse chord, at both sides and all three gender settings.
+function medialGap(points,sign,gender){
+ const idx=dg.index.array,tri=[];
+ const dy=(gender-50)*.00115;
+ for(let i=0;i<idx.length;i+=3){
+  const a=3*idx[i],b=3*idx[i+1],c=3*idx[i+2];
+  const x=points[a],y=points[a+1],z=points[a+2];
+  const xmin=Math.min(x,points[b],points[c]),xmax=Math.max(x,points[b],points[c]);
+  const ymin=Math.min(y,points[b+1],points[c+1]),ymax=Math.max(y,points[b+1],points[c+1]);
+  if(xmin>.13||xmax<-.13||ymin>.54+dy||ymax<.42+dy||Math.min(z,points[b+2],points[c+2])>0)continue;
+  const u=[points[b]-x,points[b+1]-y,points[b+2]-z],v=[points[c]-x,points[c+1]-y,points[c+2]-z],det=u[0]*v[1]-u[1]*v[0];
+  if(Math.abs(det)>1e-10)tri.push({x,y,z,u,v,det,xmin,xmax,ymin,ymax});
+ }
+ function rear(x,y){
+  let depth=Infinity;
+  for(const t of tri){
+   if(x<t.xmin||x>t.xmax||y<t.ymin||y>t.ymax)continue;
+   const dx=x-t.x,dy=y-t.y,a=(dx*t.v[1]-dy*t.v[0])/t.det,b=(t.u[0]*dy-t.u[1]*dx)/t.det;
+   if(a>=-1e-7&&b>=-1e-7&&a+b<=1.0000001)depth=Math.min(depth,t.z+a*t.u[2]+b*t.v[2]);
+  }
+  assert(Number.isFinite(depth));return depth;
+ }
+ let gap=0;
+ for(let y=.435+dy;y<=.525+dy+1e-8;y+=.005){
+  const p=Array.from({length:17},(_,i)=>rear(sign*(.03+.005*i),y));
+  for(let i=4;i<13;i++)gap=Math.max(gap,p[i]-(p[i-4]+p[i+4])*.5);
+ }
+ return gap;
+}
+for(const gender of [0,50,100]){
+ const t=gender===50?new Int16Array(length):new Int16Array(pack.buffer,pack.byteOffset+4+offset+count*12+targets.indexOf(gender?'maleyoung':'femaleyoung')*length*2,length);
+ const details=new Float64Array(length);
+ for(let i=0;i<bulk.length;i+=4)for(let k=0;k<3;k++)details[3*bulk[i]+k]+=bulk[i+1+k]/1e5;
+ for(let i=0;i<layer.length;i+=13)for(let k=0;k<3;k++)details[3*layer[i]+k]+=.8*((1-gender/100)*layer[i+1+k]+gender/100*layer[i+7+k])/1e5;
+ rig.values=[gender,50,100,50,0,0,0,0];rig.muscleLayer=100;
+ relaxPosteriorShoulder(rig,[[t,1e-5]],details,1);
+ relaxShoulderContours(rig,[[t,1e-5]],details,1);
+ const prev=details.slice(),fit=d=>{rig.points=base.map((v,i)=>v+t[i]/1e5+d[i]);dense.userData.fitTopology();return dg.attributes.position.array.slice();};
+ const before=fit(prev);
+ relaxMedialScapula(rig,[[t,1e-5]],details,0);assert.deepEqual(details,prev);
+ relaxMedialScapula(rig,[[t,1e-5]],details,1);
+ const after=fit(details);
+ let max=0;
+ for(let i=0;i<details.length;i++){
+  const d=details[i]-prev[i];if(!d)continue;
+  const k=i-2;
+  assert(i<count*3&&i%3===2&&d<0&&d>=-.007000001);
+  assert(Math.abs(base[k])>.025&&Math.abs(base[k])<.116&&base[k+1]>.366&&base[k+1]<.555&&base[k+2]<-.008);
+  max=Math.max(max,-d);
+ }
+ if(gender===0)assert(max<.0003,'Preserve already smooth feminine surface');
+ else assert(max>.002);
+ for(const sign of [-1,1]){
+  const a=medialGap(before,sign,gender),b=medialGap(after,sign,gender);
+  console.log('Medial scapular hollow',gender,sign,'mm',(a*1000).toFixed(2),'→',(b*1000).toFixed(2));
+  if(gender===0)assert(b<.0005);
+  else assert(a>.002&&b<a*.5);
+ }
+ assert.deepEqual(fit(prev),before);
+ const repeat=prev.slice();relaxMedialScapula(rig,[[t,1e-5]],repeat,1);assert.deepEqual(repeat,details);
  for(let i=0;i<dg.attributes.position.count;i++){
   const ref=dg.userData.skinRefs[i];if(ref>=detail.refs.length)continue;
   for(let k=0;k<3;k++){

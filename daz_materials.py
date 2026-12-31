@@ -349,14 +349,16 @@ def generated_texture(material, tree, label, values, created, sampler):
     return n
 
 
-def eye_refraction_color(graph, socket, tint, transmission):
+def eye_refraction_color(graph, socket, tint, transmission, retention):
     # glTF multiplies the transmitted background by its base color. DAZ uses
     # independent diffuse and refraction colors. Blend between their source
     # values in linear light, preserving the mask rather than hard-thresholding.
+    # Retain a user-selected fraction of the diffuse tint in the clear region.
+    blend = transmission * (1-retention/100)
     channels = []
     for channel in range(3):
         diffuse = graph.color_input(socket, channel)
-        v = clamp(combine(diffuse, float(tint[channel]), transmission))
+        v = clamp(combine(diffuse, float(tint[channel]), blend))
         if not np.all(np.isfinite(v)):
             raise Unsupported("non-finite eye colour")
         channels.append(v)
@@ -367,7 +369,7 @@ def eye_refraction_color(graph, socket, tint, transmission):
     return np.stack([np.broadcast_to(v, shape) for v in channels], axis=-1)
 
 
-def translate(material, limit):
+def translate(material, limit, eye_tint_retention=50):
     tree = material.node_tree
     outputs = [n for n in tree.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output]
     if len(outputs) != 1:
@@ -428,16 +430,21 @@ def translate(material, limit):
             # compensate the dark diffuse tint across the refraction mask.
             tint = node.inputs.get("Refraction Color")
             transmission = settings["Transmission Weight"]
+            eye_surface = re.search(
+                r"(?:^|[^a-z])(?:eye[ _-]?(?:moisture|surface)|cornea)(?:[^a-z]|$)",
+                material.name.casefold()) and np.any(transmission > 0)
+            if eye_surface:
+                # Keep the source coat roughness separate; only lower the
+                # shared base/refraction roughness used for transmitted light.
+                settings["Roughness"] = np.minimum(settings["Roughness"], .025)
+                notes.append("Capped eye refraction roughness at 0.025 to reduce iris blur in glTF; coat roughness is independent.")
             if constant(transmission) and transmission >= .999 and tint and not tint.is_linked:
                 settings["Base Color"] = tuple(tint.default_value)
-            elif (tint and not tint.is_linked
-                  and re.search(r"(?:^|[^a-z])(?:eye[ _-]?(?:moisture|surface)|cornea)(?:[^a-z]|$)",
-                                material.name.casefold())
-                  and np.any(transmission > 0)):
+            elif tint and not tint.is_linked and eye_surface:
                 try:
                     settings["Base Color"] = eye_refraction_color(
-                        graph, p.inputs["Base Color"], tint.default_value, transmission)
-                    notes.append("Mixed eye diffuse and refraction colors in linear light using the original transmission mask; fully refracting areas use the source refraction tint.")
+                        graph, p.inputs["Base Color"], tint.default_value, transmission, eye_tint_retention)
+                    notes.append(f"Mixed eye diffuse and refraction colors in linear light using the original mask; retained {eye_tint_retention}% of the diffuse tint in fully refracting areas.")
                     translated.append("eye refraction tint")
                 except Unsupported as error:
                     notes.append("Eye refraction tint left unchanged: "+str(error))
@@ -529,7 +536,7 @@ def translate(material, limit):
     return {"name": material.name, "layers": translated, "fields": fields, "notes": notes}
 
 
-def translate_materials(objects, limit):
+def translate_materials(objects, limit, eye_tint_retention=50):
     used = {slot.material for obj in objects if obj.type == "MESH" and obj.visible_get()
             for slot in obj.material_slots if slot.material and slot.material.use_nodes and slot.material.node_tree}
     results = []
@@ -537,7 +544,7 @@ def translate_materials(objects, limit):
         if material.library:
             continue
         try:
-            row = translate(material,limit)
+            row = translate(material,limit,eye_tint_retention)
             if row:
                 results.append(row)
         except (Unsupported, RuntimeError, ValueError, TypeError, AttributeError, KeyError) as error:

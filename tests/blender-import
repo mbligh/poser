@@ -82,13 +82,13 @@ class ImportTests(unittest.TestCase):
         with patch.dict(os.environ, {"POSER_TEST_LIMIT": "0"}):
             with self.assertRaises(ValueError):
                 bi.limit_mib("POSER_TEST_LIMIT", 1024)
-        self.assertEqual(bi.conversion_options({}), {"targetTriangles": 0, "maxTextureSize": 0, "bakeMorphs": False, "discardMorphNormals": False, "translateDazMaterials": True})
+        self.assertEqual(bi.conversion_options({}), {"targetTriangles": 0, "maxTextureSize": 0, "bakeMorphs": False, "discardMorphNormals": False, "translateDazMaterials": True, "eyeTintRetention": 50})
         self.assertEqual(bi.conversion_options({"bakeMorphs": True})["targetTriangles"], 0)
         self.assertTrue(bi.conversion_options({"bakeMorphs": True})["bakeMorphs"])
         self.assertTrue(bi.conversion_options({"discardMorphNormals": True})["discardMorphNormals"])
         self.assertFalse(bi.conversion_options({"discardMorphNormals": True})["bakeMorphs"])
         for options in [{"targetTriangles": -1}, {"targetTriangles": True}, {"targetTriangles": 10.5},
-                        {"maxTextureSize": 2000}, {"bakeMorphs": "true"}, {"discardMorphNormals": "true"}, {"translateDazMaterials": "true"}]:
+                        {"maxTextureSize": 2000}, {"bakeMorphs": "true"}, {"discardMorphNormals": "true"}, {"translateDazMaterials": "true"}, {"eyeTintRetention": -1}, {"eyeTintRetention": 101}, {"eyeTintRetention": True}]:
             with self.assertRaises(ValueError):
                 bi.conversion_options(options)
 
@@ -349,16 +349,34 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
         self.assertAlmostEqual(ext(eye,"ior")["ior"],1.89,places=5)
         self.assertAlmostEqual(ext(eye,"clearcoat")["clearcoatFactor"],.4,places=5)
         base=mats[eye]["pbrMetallicRoughness"]
+        self.assertAlmostEqual(base["roughnessFactor"],.025,places=5)
+        self.assertAlmostEqual(mats["Eye"]["pbrMetallicRoughness"]["roughnessFactor"],.0833,places=5)
+        self.assertAlmostEqual(ext(eye,"clearcoat")["clearcoatRoughnessFactor"],.1775,places=5)
         self.assertEqual(base.get("baseColorFactor",[1,1,1,1]),[1,1,1,1])
         def linear(x):
             return x/12.92 if x<=.04045 else ((x+.055)/1.055)**2.4
         def srgb(x):
             return 12.92*x if x<=.0031308 else 1.055*x**(1/2.4)-.055
         for channel,(pixel,tint) in enumerate(zip([.4,.6,.8],[.5,.25,.75])):
-            expected=[srgb(linear(pixel)*tint*(1-f)+f) for f in [0,.25,.75,1]]
+            expected=[srgb(linear(pixel)*tint*(1-.5*f)+.5*f) for f in [0,.25,.75,1]]
             check_map(base["baseColorTexture"],channel,expected)
         check_map(mats["Tear"]["pbrMetallicRoughness"]["baseColorTexture"],3,[.2,.4,.6,.8])
         check_map(ext("Mapped spec","specular")["specularTexture"],3,[.2,.4,.6,.8])
+        # Both ends of the UI control preserve the mask but change exactly
+        # the intended linear-light tint contribution in the embedded RGB.
+        for retention in (0,100):
+            meta=bi.convert(fixture,blend,glb,report,"blender",settings={"eyeTintRetention":retention})
+            data=glb.read_bytes()
+            size=struct.unpack_from("<I",data,12)[0]
+            doc=json.loads(data[20:20+size])
+            mats={m["name"]:m for m in doc["materials"]}
+            base=mats[eye]["pbrMetallicRoughness"]
+            check_map(ext(eye,"transmission")["transmissionTexture"],0,[0,.25,.75,1])
+            self.assertAlmostEqual(base["roughnessFactor"],.025,places=5)
+            for channel,(pixel,tint) in enumerate(zip([.4,.6,.8],[.5,.25,.75])):
+                weights=[f*(1-retention/100) for f in [0,.25,.75,1]]
+                expected=[srgb(linear(pixel)*tint*(1-f)+f) for f in weights]
+                check_map(base["baseColorTexture"],channel,expected)
         meta=bi.convert(fixture,blend,glb,report,"blender",settings={"translateDazMaterials":False})
         self.assertFalse(meta["materialTranslationEnabled"])
         self.assertEqual(meta["materialTranslations"],[])

@@ -9,7 +9,7 @@ import {detailedTopology} from '../detailed-topology.js';
 import {abdominalProfiles,abdominalSample,abdominalWeights} from '../anatomical-shape.js';
 import {snapshotGLB,posedPoints,disposeGLBSnapshot} from '../glb-export.js';
 import {smoothBody} from '../surface-detail.js';
-import {relaxPosteriorShoulder,relaxShoulderContours,relaxMedialScapula,relaxFace,relaxFaceTransitions} from '../skin-elasticity.js';
+import {relaxPosteriorShoulder,relaxShoulderContours,relaxMedialScapula,relaxFace,relaxFaceTransitions,relaxNasalBridge} from '../skin-elasticity.js';
 
 const read=p=>readFileSync(new URL('../vendor/bundled/'+p,import.meta.url));
 globalThis.fetch=async url=>new Response(read(url.split('bundled/')[1]));
@@ -283,7 +283,7 @@ for(const gender of [0,50,100]){
 // Compare the actual detailed facial triangles across the Gender range.
 // The 95th percentile of adjacent-face angles measures the sharper
 // geometric ridges, not broad curvature or texture/lighting.
-const faceEdges={cheek:[],forehead:[],nasal:[],temple:[]},faceIndices=dg.index.array,faceRefs=dg.userData.skinRefs;
+const faceEdges={cheek:[],forehead:[],nasal:[],temple:[],bridge:[]},faceIndices=dg.index.array,faceRefs=dg.userData.skinRefs;
 const seenFaceEdges=new Map();
 for(let i=0;i<faceIndices.length;i+=3)for(let k=0;k<3;k++){
  const a=faceRefs[faceIndices[i+k]],b=faceRefs[faceIndices[i+(k+1)%3]];
@@ -293,7 +293,8 @@ for(let i=0;i<faceIndices.length;i+=3)for(let k=0;k<3;k++){
   y>.758&&y<.815&&x<.056&&z>.105?'forehead':null;
  const transition=x>.019&&x<.035&&y>.697&&y<.714&&z>.135&&z<.153?'nasal':
   x>.054&&x<.072&&y>.738&&y<.785&&z>.086&&z<.133?'temple':null;
- for(const name of [region,transition])if(name){
+ const bridge=x>.007&&x<.019&&y>.707&&y<.734&&z>.141&&z<.160?'bridge':null;
+ for(const name of [region,transition,bridge])if(name){
   const key=name+':'+Math.min(a,b)+':'+Math.max(a,b);
   if(seenFaceEdges.has(key))faceEdges[name].push([seenFaceEdges.get(key),i]);
   else seenFaceEdges.set(key,i);
@@ -380,7 +381,36 @@ for(const gender of [0,50,100]){
    assert(Math.abs(refined[3*i+k]-after[3*i+k]-d)<2e-6);
   }
  }
-
+ const prevBridge=details.slice();relaxNasalBridge(rig,[[target,1e-5]],details);
+ const final=fit(details),D=faceNormals(final);
+ const b0=facialRoughness(C,'bridge'),b1=facialRoughness(D,'bridge');
+ console.log('Nasal bridge',gender,b0.toFixed(2),'→',b1.toFixed(2));
+ assert(b1<b0*(gender===0?.8:.9),'Bridge sidewall must be smoother');
+ // Limited overlap with the earlier inner-cheek patch must not undo its improvement.
+ assert(facialRoughness(D,'nasal')<=facialRoughness(C,'nasal')*1.05);
+ for(const r of ['temple','cheek','forehead'])assert.equal(facialRoughness(D,r),facialRoughness(C,r));
+ const repeatBridge=prevBridge.slice();relaxNasalBridge(rig,[[target,1e-5]],repeatBridge);
+ assert.deepEqual(details,repeatBridge);
+ let bridgeCount=0;
+ for(let i=0;i<count;i++){
+  const j=3*i,x=Math.abs(base[j]),y=base[j+1],z=base[j+2];
+  const dx=details[j]-prevBridge[j],dy=details[j+1]-prevBridge[j+1],dz=details[j+2]-prevBridge[j+2];
+  assert.equal(dy,0);
+  if(!dx&&!dz)continue;
+  assert(!eyeIds.has(i)&&Math.hypot(dx,dz)<=.001500001);
+  assert(x>.005&&x<.025&&y>.702&&y<.744&&z>.137&&z<.166);
+  assert(!(y>=.724&&x>=.020),'Keep medial canthus fixed');
+  bridgeCount++;
+ }
+ assert(bridgeCount>20);
+ for(let i=0;i<dg.attributes.position.count;i++){
+  const ref=dg.userData.skinRefs[i];if(ref>=detail.refs.length)continue;
+  for(let k=0;k<3;k++){
+   const d=detail.refs[ref].reduce((sum,j,n)=>sum+detail.weights[ref][n]*(details[3*j+k]-prevBridge[3*j+k]),0);
+   assert(Math.abs(final[3*i+k]-refined[3*i+k]-d)<2e-6);
+  }
+ }
+ for(let i=0;i<faceIndices.length;i+=3)assert(C[i].dot(D[i])>=-1e-6,'Bridge fairing must not flip triangles');
 }
 rig.points=base.slice();rig.values=[50,50,50,50,0,0,0,0];rig.muscleLayer=0;dense.userData.fitTopology();
 assert.deepEqual(dg.attributes.position.array,neutralDense);

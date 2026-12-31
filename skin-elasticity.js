@@ -349,9 +349,16 @@ export function relaxFace(rig,layers,details){
 // Extend the feature-preserving facial fit into the medial cheek next
 // to the nose and the curved temple just outside/above the eye socket.
 export function relaxFaceTransitions(rig,layers,details){
+ relaxFaceTransitionPatch(rig,layers,details,false);
+}
+export function relaxNasalBridge(rig,layers,details){
+ relaxFaceTransitionPatch(rig,layers,details,true);
+}
+function relaxFaceTransitionPatch(rig,layers,details,bridge){
+ const cacheKey=bridge?'nasalBridgePatch':'faceTransitionPatch';
  if(!rig.restIndex||!rig.indices)return;
  const {count,base,restIndex,indices}=rig;
- if(!rig.faceTransitionPatch){
+ if(!rig[cacheKey]){
   const graph=rig.posteriorPatch?.graph||rig.elasticGraph?.graph||neighbors(restIndex.array,indices,count);
   const eyes=new Set();
   for(const group of rig.restGroups||[])if(group.materialIndex===1)
@@ -367,21 +374,27 @@ export function relaxFaceTransitions(rig,layers,details){
    // Lateral forehead and temple, above the outside of the orbital rim.
    const temple=fade(x,.047,.057)*(1-fade(x,.070,.079))
     *fade(y,.725,.740)*(1-fade(y,.779,.800))*fade(z,.060,.086)*(1-fade(z,.130,.142));
-   if(!nasal&&!temple)continue;
-   const region=temple>0?1:0,mask=Math.max(nasal,temple);
+   // The sidewall is a curved surface between the dorsum and medial cheek.
+   // The central ridge, lower nose, nostril and medial canthus stay fixed.
+   const sidewall=fade(x,.005,.010)*(1-fade(x,.018,.025))
+    *fade(y,.702,.711)*(1-fade(y,.733,.744))*fade(z,.137,.144)
+    *(1-fade(z,.158,.166))*(1-fade(y,.716,.724)*fade(x,.015,.020));
+   const region=bridge?0:temple>0?1:0,mask=bridge?sidewall:Math.max(nasal,temple);
+   if(!mask)continue;
    const ring=new Set([i]);
    for(let pass=0;pass<4;pass++)for(const id of [...ring])for(const j of graph[id])ring.add(j);
    const samples=[...ring].filter(j=>{
     const a=3*j,X=Math.abs(base[a]),Y=base[a+1],Z=base[a+2];
     if(eyes.has(j)||Math.sign(base[a])!==sign)return false;
+    if(bridge)return X>.003&&X<.027&&Y>.696&&Y<.747&&Z>.139&&Z<.170;
     return region===0?X>.012&&X<.050&&Y>.685&&Y<.723&&Z>.127&&Z<.160:
      X>.043&&X<.083&&Y>.721&&Y<.807&&Z>.055&&Z<.145;
    });
    if(samples.length<10)continue;
    // Surface orientation is steep at the temple; fit in a tangent frame
    // instead of treating all its sides as a frontal height field.
-   const nx=region===1?sign*.83:0,nz=region===1?Math.sqrt(1-.83*.83):1;
-   for(const [c,radius] of (region===0?[[0,.011],[1,.016]]:[[2,.014],[3,.021]]))
+   const nx=bridge?sign*.65:region===1?sign*.83:0,nz=Math.sqrt(1-nx*nx);
+   for(const [c,radius] of (bridge?[[0,.010],[1,.015]]:region===0?[[0,.011],[1,.016]]:[[2,.014],[3,.021]]))
     patches.push({i,mask,samples,nx,nz,c,radius,region});
    active.add(i);for(const j of samples)active.add(j);
   }
@@ -392,7 +405,8 @@ export function relaxFaceTransitions(rig,layers,details){
    for(let k=0;k<3;k++){
     const a=tri[k],b=tri[(k+1)%3],x=Math.abs((base[3*a]+base[3*b])/2),
      y=(base[3*a+1]+base[3*b+1])/2,z=(base[3*a+2]+base[3*b+2])/2;
-    const region=x>.019&&x<.035&&y>.697&&y<.714&&z>.135&&z<.153?0:
+    const region=bridge?(x>.007&&x<.019&&y>.707&&y<.734&&z>.141&&z<.160?0:-1):
+     x>.019&&x<.035&&y>.697&&y<.714&&z>.135&&z<.153?0:
      x>.054&&x<.072&&y>.738&&y<.785&&z>.086&&z<.133?1:-1;
     if(region<0)continue;
     const key=Math.min(a,b)+':'+Math.max(a,b);
@@ -402,9 +416,9 @@ export function relaxFaceTransitions(rig,layers,details){
     }else seen.set(key,tri);
    }
   }
-  rig.faceTransitionPatch={patches,active:[...active],edgePairs};
+  rig[cacheKey]={patches,active:[...active],edgePairs};
  }
- const {patches,active,edgePairs}=rig.faceTransitionPatch;
+ const {patches,active,edgePairs}=rig[cacheKey];
  const input=new Float64Array(3*count);
  for(const i of active)for(let k=0;k<3;k++){
   const j=3*i+k;
@@ -415,7 +429,8 @@ export function relaxFaceTransitions(rig,layers,details){
  for(const {i,mask,samples,nx,nz,c,radius,region} of patches){
   const value=fitFacePatch(input,i,samples,radius,nx,nz);
   if(value===null)continue;
-  const d=mask*MathUtils.clamp(value*.85,region===0?-.0013:-.001,region===0?.0013:.001);
+  const cap=bridge?.0015:region===0?.0013:.001;
+  const d=mask*MathUtils.clamp(value*.85,-cap,cap);
   corrections[c].set(i,[d*nx,d*nz]);
  }
  function sharpness(pairs,correction){

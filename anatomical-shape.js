@@ -9,10 +9,17 @@ export const commonShapeKeys=['build','muscle','abs'];
 export function abdominalProfiles(rig){
  if(rig.abdominal)return rig.abdominal;
  const lean=new Float32Array(rig.base.length),strong=lean.slice();
- const smooth=T.MathUtils.smoothstep,bell=x=>Math.exp(-x*x);
  for(const id of new Set(rig.indices)){
-  const i=3*id,x=rig.base[i],u=Math.abs(x),y=rig.base[i+1],z=rig.base[i+2];
-  if(y<=.075||y>=.365||u>=.133||z<=.085)continue;
+  const i=3*id,x=rig.base[i];
+  const [low,high]=abdominalSample(x,rig.base[i+1],rig.base[i+2]);
+  lean[i+2]=low;lean[i]=low*x*2.5;
+  strong[i+2]=high;strong[i]=high*x*2.5;
+ }
+ return rig.abdominal=[lean,strong];
+}
+export function abdominalSample(x,y,z){
+ const u=Math.abs(x),smooth=T.MathUtils.smoothstep,bell=x=>Math.exp(-x*x);
+  if(y<=.075||y>=.365||u>=.133||z<=.085)return [0,0];
   const mask=smooth(z,.085,.122)*smooth(y,.075,.145)*(1-smooth(y,.317,.365));
   const width=.059+.012*smooth(y,.14,.29);
   // Freeze the curvature at the flank, where the rectus tapers away.
@@ -34,10 +41,7 @@ export function abdominalProfiles(rig){
   // Keep some broad support between rows, especially at low muscularity.
   const low=fade*(.0026*relief+.0013*bulk+.0009*oblique);
   const high=fade*(.0076*relief+.0018*bulk+.0024*oblique);
-  lean[i+2]=low;lean[i]=low*x*2.5;
-  strong[i+2]=high;strong[i]=high*x*2.5;
- }
- return rig.abdominal=[lean,strong];
+ return [low,high];
 }
 export function abdominalWeights(build,muscle,definition){
  // Build is a proxy for soft tissue coverage, not a fat measurement.

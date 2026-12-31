@@ -30,6 +30,22 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
    await page.waitForFunction(name=>document.querySelector('#status').textContent==='Topology: '+name,name,{timeout:30000});
   }
   const original=await stl();
+  await select('hm08_detailed');
+  const dense=await stl();
+  assert.equal(dense.n,65332);
+  await page.locator('#shape-muscle').fill('100');
+  await page.locator('#shape-abs').fill('100');
+  const defined=await stl();assert.equal(defined.n,dense.n);assert(!defined.f.equals(dense.f));
+  const project=JSON.parse(await download('#save'));assert.equal(project.topology,'hm08_detailed');
+  await page.locator('#project-file').setInputFiles({name:'detailed.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(project))});
+  await page.waitForFunction(()=>document.querySelector('#status').textContent==='Project loaded');
+  assert.equal(await page.inputValue('#topology-select'),'hm08_detailed');
+  const restoredDense=await stl();assert.equal(restoredDense.n,defined.n);
+  let denseDelta=0;for(let i=0;i<defined.n;i++)for(let k=0;k<9;k++)denseDelta=Math.max(denseDelta,Math.abs(defined.f.readFloatLE(96+i*50+k*4)-restoredDense.f.readFloatLE(96+i*50+k*4)));
+  assert(denseDelta<.001);
+  // Restore neutral settings for the existing proxy tests.
+  await page.selectOption('#shape-preset','Human');
+  console.log('Detailed HM08 live shaping and project round trip passed');
   for(const [id,quads] of Object.entries({female1605:1584,female_generic:13866,female_muscle_13442:13512,male1591:1570,male_generic:13650,male_muscle_13290:13288,proxy741:730})){
    await select(id);const model=await stl();
    const eyes=model.n-quads*2;assert(eyes>0&&eyes<1000,eyes);

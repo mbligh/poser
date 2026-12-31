@@ -5,6 +5,8 @@ import * as T from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {addSkinUV} from '../appearance.js';
 import {topologies,createTopology} from '../topology.js';
+import {detailedTopology} from '../detailed-topology.js';
+import {abdominalProfiles,abdominalSample,abdominalWeights} from '../anatomical-shape.js';
 import {snapshotGLB,posedPoints,disposeGLBSnapshot} from '../glb-export.js';
 import {smoothBody} from '../surface-detail.js';
 
@@ -26,7 +28,7 @@ indices.forEach((id,i)=>skinIndex[id]=i);
 const base=Float32Array.from(keys,x=>x/100000),rig={mesh,base,points:base.slice(),skinIndex,nearest,indices,restIndex:mesh.geometry.index,restGroups:mesh.geometry.groups.map(g=>({...g}))};
 const eyes=rig.restGroups.filter(g=>g.materialIndex===1).reduce((n,g)=>n+g.count,0);
 const arm=mesh.skeleton.bones.find(b=>(b.userData.name||b.name)==='lowerarm01.L'),original=arm.quaternion.clone();
-for(const id of Object.keys(topologies).filter(Boolean)){
+for(const id of Object.keys(topologies).filter(id=>id&&id!=='hm08_detailed')){
  const source=JSON.parse(gunzipSync(read('topologies/'+id+'.json.gz')));
  const proxy=createTopology(rig,id,source);mesh.add(proxy);scene.updateMatrixWorld(true);
  const g=proxy.geometry,p=g.attributes.position,neutral=p.array.slice(),size=g.boundingBox.getSize(new T.Vector3());
@@ -52,3 +54,45 @@ for(const id of Object.keys(topologies).filter(Boolean)){
  console.log(id,source.refs.length,'vertices',source.faces.length,'quads, posed and exported');
 }
 console.log('Production rig topology geometry tests passed');
+
+const bytes=gunzipSync(read('hm08-detail-v1.bin')),rows=new Int16Array(bytes.buffer,bytes.byteOffset,bytes.length/2);
+const detail=detailedTopology(rig,rows);
+const dense=createTopology(rig,'hm08_detailed',rows),dg=dense.geometry;
+assert.equal(dg.index.count/3,rig.restIndex.count/3+2*rows.length/8);
+assert(dg.index.count/3>=50000&&dg.index.count/3<=70000);
+function edgeValence(index,refs){
+ const edges=new Map();
+ for(let i=0;i<index.count;i+=3)for(let k=0;k<3;k++){
+  const a=refs[index.getX(i+k)],b=refs[index.getX(i+(k+1)%3)],key=Math.min(a,b)+':'+Math.max(a,b);
+  edges.set(key,(edges.get(key)||0)+1);
+ }
+ return Array.from(edges.values()).filter(n=>n!==2).length;
+}
+assert.equal(edgeValence(dg.index,dg.userData.skinRefs),0,'Refined geometry must be closed across UV seams');
+for(let i=0;i<dg.attributes.position.count;i++){
+ const a=dg.attributes.skinWeight;assert(Math.abs(a.getX(i)+a.getY(i)+a.getZ(i)+a.getW(i)-1)<1e-5);
+}
+const neutralDense=dg.attributes.position.array.slice();
+const [low,high]=abdominalProfiles(rig),[lean,strong]=abdominalWeights(.5,.5,1);
+rig.values=[50,50,50,50,0,0,0,100];
+rig.points=base.map((v,i)=>v+lean*low[i]+strong*high[i]);
+dense.userData.fitTopology();
+const refined=new Map(detail.refined.map(r=>[r.id,r]));
+let maxResidual=0,checked=0;
+for(let i=0;i<dg.attributes.position.count;i++){
+ const id=dg.userData.skinRefs[i],mid=refined.get(id);if(!mid)continue;
+ const [a,b]=detail.refs[id],x=(base[3*a]+base[3*b])/2,y=(base[3*a+1]+base[3*b+1])/2,z=(base[3*a+2]+base[3*b+2])/2;
+ const [l,h]=abdominalSample(x,y,z);
+ const actual=dg.attributes.position.getZ(i)-neutralDense[3*i+2];
+ assert(Math.abs(actual-(lean*l+strong*h))<1e-6);
+ const interpolated=(rig.points[3*a+2]-base[3*a+2]+rig.points[3*b+2]-base[3*b+2])/2;
+ maxResidual=Math.max(maxResidual,Math.abs(actual-interpolated));if(l||h)checked++;
+}
+assert(checked>100&&maxResidual>.0005);
+console.log('Detailed HM08',dg.index.count/3,'triangles, analytic abdominal samples',checked,'maximum extra relief mm',maxResidual*1000);
+rig.points=base.slice();rig.values=[50,50,50,50,0,0,0,0];dense.userData.fitTopology();
+assert.deepEqual(dg.attributes.position.array,neutralDense);
+mesh.add(dense);arm.rotateZ(-.7);scene.updateMatrixWorld(true);
+assert(posedPoints(dense).every(Number.isFinite));
+const exported=snapshotGLB(scene,null,{include:o=>o!==mesh});assert.equal(exported.children[0].geometry.index.count,dg.index.count);disposeGLBSnapshot(exported);
+dg.dispose();dense.removeFromParent();

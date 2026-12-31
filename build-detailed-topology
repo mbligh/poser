@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Bake a conforming HM08 edge refinement plan and resample muscle envelopes."""
+from pathlib import Path
+import gzip
+import json
+import struct
+import runpy
+import numpy as np
+
+root = Path(__file__).resolve().parent
+assets = root / 'vendor/bundled'
+raw = (assets / 'shapes-v2.bin').read_bytes()
+start = 4 + struct.unpack_from('<I', raw)[0]
+meta = json.loads(raw[4:start])
+keys = np.frombuffer(raw, '<i4', meta['count']*3, start).reshape(-1, 3)
+base = keys/1e5
+lookup = {tuple(keys[i]): i for i in meta['skin']}
+glb = (assets / 'MakeHuman.glb').read_bytes()
+size = struct.unpack_from('<I', glb, 12)[0]
+model = json.loads(glb[20:20+size])
+binary = 28+size
+primitive = model['meshes'][0]['primitives'][0]
+def accessor(id, dtype, width):
+    a = model['accessors'][id]
+    v = model['bufferViews'][a['bufferView']]
+    assert not v.get('byteStride')
+    return np.frombuffer(glb, dtype, a['count']*width,
+                         binary+v.get('byteOffset',0)+a.get('byteOffset',0)).reshape(-1,width)
+pos = accessor(primitive['attributes']['POSITION'], '<f4', 3)
+ids = np.array([lookup[tuple(p)] for p in np.rint(pos*1e5).astype(int)])
+idx = primitive['indices']
+dtype = {5123:'<u2',5125:'<u4'}[model['accessors'][idx]['componentType']]
+triangles = ids[accessor(idx,dtype,1).reshape(-1,3)]
+with gzip.open(assets/'skins/hm08-uv.json.gz') as stream:
+    uv_data = json.load(stream)
+# Eyes are a separate original surface, retained without refinement.
+eye = set()
+for kind,*pairs in uv_data['faces']:
+    if kind:
+        eye.update(pairs[::2])
+x,y,z = base[triangles].mean(1).T
+x = abs(x)
+# Select the face, neck/shoulders, chest, abdomen, upper arms, and thigh
+# contours. Larger faces get priority; avoid spending density on already
+# fine lips, eyelids and fingers.
+area = np.linalg.norm(np.cross(base[triangles[:,1]]-base[triangles[:,0]],
+                              base[triangles[:,2]]-base[triangles[:,0]]),axis=1)/2
+region = ((y>.64)&(z>.06)
+          | ((y>.07)&(y<.55)&(x<.23))
+          | ((y>.33)&(y<.56)&(x<.33))
+          | ((y<-.03)&(y>-.34)) | ((x>.37)&(y>.12)&(y<.31)))
+selected = region & (area > 5e-6) & ~np.isin(triangles,list(eye)).any(1)
+edges = np.unique(np.sort(np.concatenate([triangles[selected][:,[0,1]],triangles[selected][:,[1,2]],triangles[selected][:,[2,0]]]),axis=1),axis=0)
+edge_set = set(map(tuple,edges))
+counts = np.array([sum(tuple(sorted((int(t[k]),int(t[(k+1)%3])))) in edge_set for k in range(3)) for t in triangles])
+new_triangles = len(triangles)+counts.sum()
+print('Original',len(triangles),'refined',new_triangles,'added vertices',len(edges))
+assert 45000 < new_triangles < 75000
+# Reuse the exact muscle field evaluator at new sample points and calculate
+# residuals relative to interpolated old values.
+mid = base[edges].mean(1)
+fields = runpy.run_path(str(root/'build-muscle-layer'), init_globals={'SAMPLE_POINTS':mid})
+with gzip.open(assets/'muscle-bulk-v1.bin') as stream:
+    rows = np.frombuffer(stream.read(),'<i2').reshape(-1,4)
+bulk = np.zeros_like(base)
+bulk[rows[:,0]] = rows[:,1:]/1e5
+residual = fields['bulk']-bulk[edges].mean(1)
+# Keep the artist-derived abdomen and shoulder correction unchanged. Re-evaluate
+# only the procedural limb part of optional Muscle layer at the new midpoints.
+original = runpy.run_path(str(root/'build-muscle-layer'),init_globals={'SAMPLE_POINTS':base})
+limb = (fields['arm_depth']+fields['leg_depth'])[:,None]*fields['direction']
+old_limb = (original['arm_depth']+original['leg_depth'])[:,None]*original['direction']
+limb -= old_limb[edges].mean(1)
+rows = np.column_stack([edges,np.rint(residual*1e5),np.rint(limb*1e5)]).astype('<i2')
+(assets/'hm08-detail-v1.bin').write_bytes(gzip.compress(rows.tobytes(),mtime=0))

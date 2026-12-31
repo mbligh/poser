@@ -58,7 +58,7 @@ def fade(value, lo, hi):
 # Coordinates in metres on the neutral HM08 rest mesh. Use front depth on
 # the abdomen, and radial depth around each limb, fading out before joints.
 ids = np.unique(header['skin'])
-points = base[ids]
+points = globals().get("SAMPLE_POINTS", base[ids])
 sx, y, z = points.T
 x = abs(sx)
 abdomen = fade(y, .065, .15)*fade(y, .37, .31)*fade(x, .135, .085)*fade(z, .065, .105)
@@ -148,33 +148,34 @@ tibialis = .0028*calf_belly(.36, .26, .66, .47)
 leg_depth = (thigh_mask*(quads+hamstrings)
              + calf_mask*(gastrocnemius+soleus+tibialis))
 
-sample = (abdomen + bridge) > 0
-p, d = points[sample], direction[sample]
-fields = []
-for sex, number in [('female', 13442), ('male', 13290)]:
-    diff = depth(f'{sex}_muscle_{number}', p, d) - depth(sex+'_generic', p, d)
-    # Check the two remaining sampled regions independently. The bundled
-    # proxies cover at least 95.4% of each. Leg hits used to inflate this.
-    for region in (abdomen, bridge):
-        if np.isfinite(diff[region[sample] > 0]).mean() < .95:
-            raise ValueError('Insufficient proxy coverage')
-    # Only the abdominal relief and the pre-sculpted shoulder correction
-    # come from the proxy pair. Both limb profiles are continuous envelopes.
-    measured = np.zeros_like(y)
-    measured[sample] = np.clip(np.nan_to_num(diff), -.009, .009)
-    correction = bridge*(.005 + .9*np.maximum(0, -measured*upper))
-    relief = measured*abdomen
-    relief -= abdomen*min(0, relief[abdomen > .8].mean())
-    relief += (arm_depth+leg_depth)*(.85 if sex == 'female' else 1.)
-    fields.extend([relief[keep, None]*direction[keep], correction[keep, None]*direction[keep]])
-    for name, region in [('abdomen', abdomen), ('arm', upper), ('leg', legs)]:
-        values = relief[region > .5]*1000
-        print(sex, name, 'mm', np.round(np.percentile(values, [0, 10, 90, 100]), 2))
+if "SAMPLE_POINTS" not in globals():
+    sample = (abdomen + bridge) > 0
+    p, d = points[sample], direction[sample]
+    fields = []
+    for sex, number in [('female', 13442), ('male', 13290)]:
+        diff = depth(f'{sex}_muscle_{number}', p, d) - depth(sex+'_generic', p, d)
+        # Check the two remaining sampled regions independently. The bundled
+        # proxies cover at least 95.4% of each. Leg hits used to inflate this.
+        for region in (abdomen, bridge):
+            if np.isfinite(diff[region[sample] > 0]).mean() < .95:
+                raise ValueError('Insufficient proxy coverage')
+        # Only the abdominal relief and the pre-sculpted shoulder correction
+        # come from the proxy pair. Both limb profiles are continuous envelopes.
+        measured = np.zeros_like(y)
+        measured[sample] = np.clip(np.nan_to_num(diff), -.009, .009)
+        correction = bridge*(.005 + .9*np.maximum(0, -measured*upper))
+        relief = measured*abdomen
+        relief -= abdomen*min(0, relief[abdomen > .8].mean())
+        relief += (arm_depth+leg_depth)*(.85 if sex == 'female' else 1.)
+        fields.extend([relief[keep, None]*direction[keep], correction[keep, None]*direction[keep]])
+        for name, region in [('abdomen', abdomen), ('arm', upper), ('leg', legs)]:
+            values = relief[region > .5]*1000
+            print(sex, name, 'mm', np.round(np.percentile(values, [0, 10, 90, 100]), 2))
 
-# One sparse record per vertex: index, then two xyz vectors per sex in 10 µm.
-rows = np.column_stack([ids[keep], np.rint(np.column_stack(fields)*1e5)]).astype('<i2')
-rows = rows[rows[:, 1:].any(1)]
-(root / 'muscle-layer-v1.bin').write_bytes(gzip.compress(rows.tobytes(), mtime=0))
+    # One sparse record per vertex: index, then two xyz vectors per sex in 10 µm.
+    rows = np.column_stack([ids[keep], np.rint(np.column_stack(fields)*1e5)]).astype('<i2')
+    rows = rows[rows[:, 1:].any(1)]
+    (root / 'muscle-layer-v1.bin').write_bytes(gzip.compress(rows.tobytes(), mtime=0))
 
 # Independent muscle bulk. These displacements are signed around the neutral
 # slider setting. Use the rounded limb envelopes and broader trunk envelopes
@@ -225,6 +226,7 @@ support = (joint_band(knee, knee_axis, .098, .036, .105, fade(x, .05, .09))
            + joint_band(wrist, forearm_axis, .065, .045, .055, fade(x, .34, .40))
            + joint_band(elbow, forearm_axis+axis*.16, .078, .024, .070, fade(x, .24, .28)))
 bulk = .90*(limbs + torso_depth[:, None]*torso_radial + support)
-rows = np.column_stack([ids, np.rint(bulk*1e5)]).astype('<i2')
-rows = rows[rows[:, 1:].any(1)]
-(root / 'muscle-bulk-v1.bin').write_bytes(gzip.compress(rows.tobytes(), mtime=0))
+if "SAMPLE_POINTS" not in globals():
+    rows = np.column_stack([ids, np.rint(bulk*1e5)]).astype('<i2')
+    rows = rows[rows[:, 1:].any(1)]
+    (root / 'muscle-bulk-v1.bin').write_bytes(gzip.compress(rows.tobytes(), mtime=0))

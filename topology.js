@@ -2,9 +2,10 @@
 // not to the reduced render mesh. Keep that rig as the source of truth.
 import * as T from 'three';
 import {smoothSkinNormals} from './appearance.js';
+import {detailedTopology,refineMuscles} from './detailed-topology.js';
 
 export const topologies={
- '':'None (original HM08)',
+ '':'None (original HM08)',hm08_detailed:'HM08 detailed (experimental)',
  female1605:'Female1605',female_generic:'Female generic',female_muscle_13442:'Female muscle 13442',
  male1591:'Male1591',male_generic:'Male generic',male_muscle_13290:'Male muscle 13290',proxy741:'Proxy741'
 };
@@ -12,15 +13,17 @@ const packs=new Map();
 export async function loadTopology(id){
  if(!id||!Object.hasOwn(topologies,id))throw Error('Unknown topology');
  if(!packs.has(id)){
-  const r=await fetch('./vendor/bundled/topologies/'+id+'.json.gz');
+  const r=await fetch(id==='hm08_detailed'?'./vendor/bundled/hm08-detail-v1.bin':'./vendor/bundled/topologies/'+id+'.json.gz');
   if(!r.ok)throw Error('Topology data unavailable: '+topologies[id]);
-  packs.set(id,await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).json());
+  const decoded=new Response(r.body.pipeThrough(new DecompressionStream('gzip')));
+  packs.set(id,id==='hm08_detailed'?new Int16Array(await decoded.arrayBuffer()):await decoded.json());
  }
  return packs.get(id);
 }
 
 export function createTopology(rig,id,data){
- const {refs,weights,offsets,scales,faces,faceUV,uv}=data;
+ if(id==='hm08_detailed')data=detailedTopology(rig,data);
+ const {refs,weights,offsets,scales,faces,faceUV,uv,refined}=data;
  const body=rig.mesh,attrs=body.geometry.attributes,n=refs.length;
  // Transfer the strongest four bone influences from each mapped triangle;
  // signed correspondence weights are retained for geometry, not skinning.
@@ -79,6 +82,7 @@ export function createTopology(rig,id,data){
   const xyz=rig.points,scale=scales.map(([a,b,d],axis)=>Math.abs(xyz[3*a+axis]-xyz[3*b+axis])/d);
   for(let i=0;i<n;i++)for(let axis=0;axis<3;axis++)
    coords[i*3+axis]=refs[i].reduce((sum,j,k)=>sum+xyz[j*3+axis]*weights[i][k],0)+offsets[i][axis]*scale[axis];
+  if(refined)refineMuscles(coords,rig,refined);
   for(let i=0;i<proxyCount;i++)pos.setXYZ(i,...coords.subarray(source[i]*3,source[i]*3+3));
   for(let i=0;i<eyeSource.length;i++)pos.setXYZ(proxyCount+i,...xyz.subarray(eyeSource[i]*3,eyeSource[i]*3+3));
   pos.needsUpdate=true;smoothSkinNormals(g);g.computeBoundingBox();g.computeBoundingSphere();

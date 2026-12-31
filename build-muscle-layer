@@ -139,11 +139,14 @@ quads = (.0065*thigh_belly(.54, .27, 1.52, .56)
          + .0055*thigh_belly(.78, .15, 2.40, .57))
 hamstrings = (.0054*thigh_belly(.51, .27, -.91, .64)
               + .0046*thigh_belly(.58, .25, -2.17, .66))
-# The inner calf extends farther down. Leave the shin ridge and Achilles
-# tendon clear, with a small anterior bulge just outside the shin.
-gastrocnemius = (.0062*calf_belly(.31, .19, -1.03, .62)
-                 + .0072*calf_belly(.39, .22, -2.10, .62))
-soleus = .0024*calf_belly(.51, .23, -1.57, 1.25)
+# Separate the medial and lateral gastrocnemius bellies across the back of
+# the calf rather than stacking both on the posterior midline. The medial
+# head is fuller and extends lower. Support the lower calf on either side
+# with a flatter, deeper soleus profile, leaving the Achilles tendon clear.
+gastrocnemius = (.0062*calf_belly(.31, .19, -.80, .48)
+                 + .0072*calf_belly(.39, .22, -2.34, .48))
+soleus = (.0016*calf_belly(.52, .23, -.65, .70)
+          + .0019*calf_belly(.54, .24, -2.49, .70))
 tibialis = .0028*calf_belly(.36, .26, .66, .47)
 leg_depth = (thigh_mask*(quads+hamstrings)
              + calf_mask*(gastrocnemius+soleus+tibialis))

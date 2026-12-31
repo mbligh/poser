@@ -182,3 +182,51 @@ for sign in [-1,1]:
     new = gap(front_profile(dense_current,sign))
     print('Detailed feminine proximal thigh silhouette:',sign,round(old*1000,2),'->',round(new*1000,2),'mm')
     assert old>.001 and new<old*.35, (sign,old,new)
+
+# Two distinct, overlapping gastrocnemius heads rather than one deep central
+# bulge. Evaluate the angular profiles in the calf's neutral bone frame.
+axis = f['ankle']-f['knee']
+axis /= np.linalg.norm(axis)
+outer = np.array([-axis[1],axis[0],0.])
+outer /= np.linalg.norm(outer)
+front = np.cross(axis,outer)
+angles = np.array([-.80,-np.pi/2,-2.34, np.pi/2])
+test_points = f['knee']+.35*(f['ankle']-f['knee'])+.05*(np.cos(angles)[:,None]*outer+np.sin(angles)[:,None]*front)
+calf = evaluate(test_points)
+depth = calf['gastrocnemius']+calf['soleus']
+assert min(depth[0],depth[2])>1.3*depth[1]
+assert depth[2]>depth[0] and depth[3]<.0001
+
+def calf_change(data):
+    b = data['calf_belly']
+    old = .0062*b(.31,.19,-1.03,.62)+.0072*b(.39,.22,-2.10,.62)+.0024*b(.51,.23,-1.57,1.25)
+    new = data['gastrocnemius']+data['soleus']
+    strength = .8*.85*data['calf_mask']+.90*data['calf_bulk']
+    return data['mirrored'](data['calf_dir'])*(strength*(new-old))[:,None]
+delta = np.concatenate([calf_change(f),calf_change(mid)])
+# Check preservation of the joint centers and unchanged regions outside the
+# calf, and measure the actual refined feminine silhouette.
+t = np.concatenate([f['calf_t'],mid['calf_t']])
+assert not np.any(delta[(t<=0)|(t>=1)])
+old_calf = dense_current-delta
+def calf_profile(coords,sign,yvalues):
+    a,b = coords[segments].transpose(1,0,2)
+    bounds = []
+    for y in yvalues:
+        crosses = (a[:,1]>y)!=(b[:,1]>y)
+        p,q = a[crosses],b[crosses]
+        hits = p+(q-p)*((y-p[:,1])/(q[:,1]-p[:,1]))[:,None]
+        leg = hits[sign*hits[:,0]>.065]
+        bounds.append([leg[:,2].min(),leg[:,2].max(),np.ptp(leg[:,0])])
+    return np.array(bounds)
+for sign in [-1,1]:
+    yvalues = np.linspace(-.72,-.39,34)
+    previous = calf_profile(old_calf,sign,yvalues)
+    updated = calf_profile(dense_current,sign,yvalues)
+    d = updated-previous
+    print('Detailed feminine calf side',sign,'rear inward peak, front width change, knee/ankle depth change (mm):',
+          np.round(1000*np.array([d[:,0].max(),d[:,2].min(),d[:,2].max(),d[0,0],d[-1,0]]),2))
+    assert d[:,0].max()>.004
+    assert d[:,2].min()>-.002
+    assert np.max(abs(d[[0,-1],0]))<.002
+    assert np.max(abs(d[:,1]))<.002

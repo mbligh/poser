@@ -72,10 +72,10 @@ export async function loadDetails(count,bones){
  const data=Object.fromEntries(Object.entries(pack.data).map(([key,offsets])=>[key,Int32Array.from(offsets)]));
  return {sections,fields,data};
 }
-export function detailOffsets(details,values,length){
+export function detailOffsets(details,values,length,exclude){
  const result=new Float32Array(length);
  for(const [id,value] of Object.entries(values)){
-  const field=details.fields.get(id);if(!field||!value)continue;
+  const field=details.fields.get(id);if(id===exclude||!field||!value)continue;
   for(const key of value<0?field.low:field.high){
    const target=details.data[key],w=Math.abs(value)/10000000;
    for(let i=0;i<target.length;i+=4){
@@ -85,4 +85,44 @@ export function detailOffsets(details,values,length){
   }
  }
  return result;
+}
+// Move the existing shaped breast surface around the rib cage, rather than
+// applying independent displacement morphs to its outer skin. A constant
+// angle is a rigid transform of each mound; only the attachment region blends.
+export const breastDistanceId='breast/breast-dist';
+function smooth(x,a,b){
+ const t=Math.max(0,Math.min(1,(x-a)/(b-a)));
+ return t*t*(3-2*t);
+}
+export function moveBreastMass(rig,layers,details,value,gender,native=true,size=0){
+ // Zero on native HM08 is the newly calibrated neutral (approximately the
+ // old feminine -25). Registered shapes keep their imported zero unchanged.
+ const femininity=1-gender,neutral=native?-.058*femininity:0;
+ const strength=.35+.65*femininity;
+ // Very large breasts have less room toward the sternum. Reduce the
+ // inward end of the travel smoothly as the size control increases.
+ const inward=.112*(1-.60*smooth(size,0,100));
+ const angle=neutral+strength*(value<0?inward:.150)*value/100;
+ if(!angle)return;
+ const {base,count}=rig;
+ for(let i=0;i<count;i++){
+  const j=3*i,y=base[j+1],z=base[j+2],x=Math.abs(base[j]);
+  // These are material coordinates: a size/firmness change carries the
+  // breast patch along with the shaped tissue instead of losing its mask.
+  const mask=smooth(y,.275,.337)*(1-smooth(y,.421,.490))
+   *smooth(z,.008,.062)*(1-smooth(x,.147,.174));
+  if(!mask)continue;
+  let X=base[j]+details[j],Z=z+details[j+2];
+  for(const [d,w] of layers){X+=d[j]*w;Z+=d[j+2]*w;}
+  // The thorax is curved. Sliding around its vertical axis retains the
+  // mound's radial depth and rotates its orientation with the chest wall.
+  const center=.023, depth=Z-center, side=Math.sign(X);
+  if(!side||depth<=0)continue;
+  const theta=Math.atan2(Math.abs(X),depth);
+  const blend=smooth(theta,.025,.38)*(1-smooth(theta,.83,1.48));
+  const turn=side*angle*mask*blend;
+  const c=Math.cos(turn),s=Math.sin(turn);
+  details[j]+=X*c+depth*s-X;
+  details[j+2]+=depth*c-X*s-depth;
+ }
 }

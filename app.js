@@ -112,7 +112,7 @@ function syncTopology(){
  if(activeTopology())rig.mesh.layers.disable(0);else rig.mesh.layers.enable(0);
  $('topology-note').textContent=rig.topologyMesh&&blocked?'Original HM08 is temporarily used for body masks / replacement heads.':'';
 }
-const defaultTopology='hm08_detailed';
+const defaultTopology='hm08_detailed',defaultMuscleLayer=100;
 let topologyRequest=0;
 function renderTopology(){
  $('topology-control').hidden=!bodyRig;
@@ -914,7 +914,7 @@ $('hair-color').onchange=()=>{
 // All GLB entry points use the decoder shipped with our pinned local Three.js.
 function gltfLoader(){return new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);}
 
-async function changeModel(type,data=null,adapterMode='auto',topology=defaultTopology){
+async function changeModel(type,data=null,adapterMode='auto',topology=defaultTopology,muscleLayer=defaultMuscleLayer){
  if(loading)return;finishDrag();loading=true;msg('Loading character…');
  const controls=[$('load'),$('save-server-project'),$('import-glb'),$('import-blender'),$('frame'),$('export-glb'),...document.querySelectorAll('[data-model]')];
  controls.forEach(b=>b.disabled=true);
@@ -929,7 +929,7 @@ async function changeModel(type,data=null,adapterMode='auto',topology=defaultTop
   const adapter=type==='glb'&&adapterMode!=='native-v1'?detectRigAdapter(next):null;
   if(adapterMode!=='auto'&&adapterMode!=='native-v1'&&adapter?.id!==adapterMode)throw Error('Saved anatomical rig mapping is unavailable for this GLB.');
   const rig=type==='makehuman'?await loadShapeRig(next):null;
-  if(rig)try{await loadMuscleLayer(rig.count);}catch(e){console.warn(e.message);}
+  if(rig)try{await loadMuscleLayer(rig.count);rig.muscleLayer=muscleLayer;}catch(e){console.warn(e.message);}
   modelInspector.setModel(null);
   if(model){stopExtraction();clearDetailPreview();registeredShape?.dispose();registeredShape=null;releaseSkin(bodyRig?.skinMaterials);root.remove(model);disposable(model);releaseGLBMaterials();}
   root.clear();model=next;kind=type;glbData=data;accessories=[];selected=null;currentProjectName=currentProjectFolder='';
@@ -940,7 +940,7 @@ async function changeModel(type,data=null,adapterMode='auto',topology=defaultTop
   const bounds=new T.Box3().setFromObject(model,true),sz=bounds.getSize(new T.Vector3()),center=bounds.getCenter(new T.Vector3());
   if(!Number.isFinite(sz.y)||sz.y<=0)throw Error('Invalid character dimensions.');
   const scale=1.7/sz.y;model.scale.multiplyScalar(scale);model.position.sub(center.multiplyScalar(scale));
-  bodyRig=rig;importedShapes=createImportedShapes(kind==='glb'?model:null);modelInspector.setModel(kind==='glb'?model:null);setupJoints(adapter);$('reference-extraction').hidden=!adapter;renderShape();renderTopology();await renderAppearance();if(rig&&topology)await chooseTopology(topology);align();frame();
+  bodyRig=rig;importedShapes=createImportedShapes(kind==='glb'?model:null);modelInspector.setModel(kind==='glb'?model:null);setupJoints(adapter);$('reference-extraction').hidden=!adapter;renderShape();renderTopology();await renderAppearance();if(rig&&topology)await chooseTopology(topology);if(rig?.muscleLayer&&!rig.topologyMesh)shapeBody(rig.values);align();frame();
   $('figure-name').textContent=names[kind];document.querySelectorAll('[data-model]').forEach(b=>b.classList.toggle('active',b.dataset.model===kind));
   renderPoseLibrary();
   renderAccessories();msg((kind==='glb'?viewJoints().length+' of '+joints.length:joints.length)+' pose controls'+(rigAdapter?' · '+rigAdapter.label+' anatomical mapping':'')+(kind==='glb'&&![...glbMaterials.keys()].some(o=>o.isSkinnedMesh)?' · No skinned meshes; open Model Inspector':''));
@@ -2528,7 +2528,7 @@ async function loadProject(file){
 async function applyProject(p){if(p.version!==1||!Object.hasOwn(names,p.kind))throw Error('Unsupported project.');
  // Old projects use raw GLB joint IDs and Euler axes. Do not reinterpret
  // their existing rotations or equipment attachment transforms.
- await changeModel(p.kind,p.glb?unb64(p.glb):null,p.kind==='glb'?(['biped-v1','genesis9-v1'].includes(p.rigAdapter)?p.rigAdapter:'native-v1'):'auto','');
+ await changeModel(p.kind,p.glb?unb64(p.glb):null,p.kind==='glb'?(['biped-v1','genesis9-v1'].includes(p.rigAdapter)?p.rigAdapter:'native-v1'):'auto','',0);
  if(kind==='glb'){
   glbAppearance.clay=p.glbAppearance?.clay===true;
   // Old projects retain their original undisplaced STL by default.
@@ -2539,7 +2539,7 @@ async function applyProject(p){if(p.version!==1||!Object.hasOwn(names,p.kind))th
   renderGLBAppearance();
  }
  if(shoulderAssist)$('shoulder-assist').checked=p.shoulderAssist!==false;
- if(bodyRig&&(p.shape||p.detailShape)){
+ if(bodyRig&&(p.shape||p.detailShape||Number.isFinite(p.muscleLayer))){
   for(const [id,value] of Object.entries(p.detailShape||{})){
    const field=bodyRig.details.fields.get(id);
    if(field&&Number.isFinite(value)){

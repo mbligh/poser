@@ -30,14 +30,18 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
    await page.waitForFunction(name=>document.querySelector('#status').textContent==='Topology: '+name,name,{timeout:30000});
   }
   assert.equal(await page.inputValue('#topology-select'),'hm08_detailed');
+  assert.equal(await page.inputValue('#shape-muscle-layer'),'100');
+  assert.equal(JSON.parse(await download('#save')).muscleLayer,100);
   const dense=await stl();
   assert.equal(dense.n,65332);
   await select('');
   const original=await stl();
-  for(const record of [{version:1,kind:'makehuman'},{version:1,kind:'makehuman',topology:''}]){
+  for(const layer of [undefined,0,57]){
+   const record={version:1,kind:'makehuman',topology:'',muscleLayer:layer};
    await page.locator('#project-file').setInputFiles({name:'original.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(record))});
    await page.waitForFunction(()=>document.querySelector('#status').textContent==='Project loaded');
    assert.equal(await page.inputValue('#topology-select'),'');
+   assert.equal(await page.inputValue('#shape-muscle-layer'),String(layer??0));
   }
   await page.uncheck('#repair');await page.uncheck('#base');await page.selectOption('#quality','0');
   await select('hm08_detailed');

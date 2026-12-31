@@ -14,6 +14,10 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await page.goto(process.env.POSER_URL||'http://127.0.0.1:9789');
   const preset=page.locator('#shape-preset');
   await preset.waitFor({timeout:20000});
+  await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('pose controls'));
+  assert.equal(await page.locator('#shape-muscle-layer').inputValue(),'100');
+  // The reference hashes below describe unsculpted HM08.
+  await preset.selectOption('Human');
   assert.equal(await page.locator('[data-model]').count(),1);
   assert.equal(await page.locator('[data-model]').getAttribute('data-model'),'makehuman');
   assert.equal(await page.textContent('#figure-name'),'MakeHuman · anatomical');

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bake paired MakeHuman proxy relief onto HM08. Requires NumPy and SciPy."""
+"""Bake muscle envelopes and MakeHuman proxy relief onto HM08. Requires NumPy and SciPy."""
 import gzip
 import json
 from pathlib import Path
@@ -68,16 +68,38 @@ arm = np.column_stack((x-.167713, y-.52458, z-.014605))
 along = arm @ axis
 arm -= along[:, None]*axis
 upper = fade(along, .01, .055)*fade(along, .219, .17)*fade(np.linalg.norm(arm, axis=1), .095, .07)
-leg_x = np.interp(y, [-.72, -.35, 0], [.225, .15, .095])
-leg = np.column_stack((x-leg_x, np.zeros_like(y), z-np.interp(y, [-.65, -.32, 0], [0, .028, .02])))
-legs = fade(y, -.7, -.56)*fade(y, -.015, -.105)*fade(np.linalg.norm(leg, axis=1), .14, .095)
+# Neutral HM08 joint centres, mirrored onto the positive X side. Use the
+# separate bone axes so flexing the knee never changes the sampled relief.
+hip = np.array([.110365, .048615, .012295])
+knee = np.array([.158115, -.369483, .032025])
+ankle = np.array([.219620, -.744785, -.000910])
+
+
+def leg_segment(start, end):
+    axis = end-start
+    length = np.linalg.norm(axis)
+    axis /= length
+    offset = np.column_stack((x, y, z))-start
+    distance = offset @ axis
+    radius = offset-distance[:, None]*axis
+    unit = radius/np.maximum(1e-8, np.linalg.norm(radius, axis=1))[:, None]
+    outer = np.array([-axis[1], axis[0], 0.])
+    outer /= np.linalg.norm(outer)
+    return distance/length, unit, unit @ outer, unit @ np.cross(axis, outer)
+
+
+thigh_t, thigh_dir, thigh_outer, thigh_front = leg_segment(hip, knee)
+calf_t, calf_dir, calf_outer, calf_front = leg_segment(knee, ankle)
+thigh_mask = fade(thigh_t, .19, .40)*fade(thigh_t, .965, .82)*fade(x, .022, .063)
+calf_mask = fade(calf_t, .045, .22)*fade(calf_t, .89, .62)
+legs = thigh_mask + calf_mask
+leg = np.where((thigh_mask > 0)[:, None], thigh_dir, calf_dir)
 mask = abdomen + upper + legs
 direction = np.where((upper > 0)[:, None], arm, leg)
 direction[abdomen > 0] = [0, 0, 1]
 direction[:, 0] *= np.sign(sx)
 direction /= np.maximum(1e-8, np.linalg.norm(direction, axis=1))[:, None]
 keep = mask > 0
-p, d = points[keep], direction[keep]
 # Fill the anterior deltoid/biceps notch, tapering along and around the arm.
 bridge = upper*np.exp(-((along-.061)/.032)**2)*fade(direction[:, 2], -.15, .8)
 # Smooth muscle envelopes in the mirrored shoulder-to-elbow frame. A circular
@@ -89,10 +111,17 @@ radial = arm / np.maximum(1e-8, np.linalg.norm(arm, axis=1))[:, None]
 lateral, anterior = radial @ outward, radial @ front
 
 
-def envelope(center, length, angle, spread):
-    # Angle runs from the outer arm towards the biceps in radians.
-    facing = lateral*np.cos(angle) + anterior*np.sin(angle)
-    return np.exp(-((along-center)/length)**2 + (facing-1)/spread**2)
+def envelopes(distance, outer, forward):
+    # Angles run from the outside of the limb towards its front in radians.
+    def belly(center, length, angle, spread):
+        facing = outer*np.cos(angle) + forward*np.sin(angle)
+        return np.exp(-((distance-center)/length)**2 + (facing-1)/spread**2)
+    return belly
+
+
+envelope = envelopes(along, lateral, anterior)
+thigh_belly = envelopes(thigh_t, thigh_outer, thigh_front)
+calf_belly = envelopes(calf_t, calf_outer, calf_front)
 
 
 # The two triceps heads overlap, with the lateral head higher up the arm.
@@ -103,25 +132,43 @@ biceps = .006*envelope(.128, .060, 1.53, .78)
 deltoid = .005*envelope(.043, .063, 0, 1.05)
 arm_depth = (triceps+biceps+deltoid)*upper*fade(x, .15, .20)
 
+# Positions and longitudinal widths are fractions of the bone length.
+# Stagger the quadriceps heads, with the inner teardrop nearest the knee.
+quads = (.0065*thigh_belly(.54, .27, 1.52, .56)
+         + .0068*thigh_belly(.57, .25, .38, .64)
+         + .0055*thigh_belly(.78, .15, 2.40, .57))
+hamstrings = (.0054*thigh_belly(.51, .27, -.91, .64)
+              + .0046*thigh_belly(.58, .25, -2.17, .66))
+# The inner calf extends farther down. Leave the shin ridge and Achilles
+# tendon clear, with a small anterior bulge just outside the shin.
+gastrocnemius = (.0062*calf_belly(.31, .19, -1.03, .62)
+                 + .0072*calf_belly(.39, .22, -2.10, .62))
+soleus = .0024*calf_belly(.51, .23, -1.57, 1.25)
+tibialis = .0028*calf_belly(.36, .26, .66, .47)
+leg_depth = (thigh_mask*(quads+hamstrings)
+             + calf_mask*(gastrocnemius+soleus+tibialis))
+
+sample = (abdomen + bridge) > 0
+p, d = points[sample], direction[sample]
 fields = []
 for sex, number in [('female', 13442), ('male', 13290)]:
     diff = depth(f'{sex}_muscle_{number}', p, d) - depth(sex+'_generic', p, d)
-    if np.isfinite(diff).mean() < .97:
-        raise ValueError('Insufficient proxy coverage')
-    relief = np.clip(np.nan_to_num(diff), -.009, .009)*mask[keep]
-    # Cancel negative relief in the notch before adding a small positive fill.
-    correction = bridge[keep]*(.005 + .9*np.maximum(0, -relief))
-    # Remove the overall shrinkage of the muscular proxies from the new layer.
-    # Keep the unmodified notch correction for an already muscular surface.
-    for region in (abdomen, legs):
-        weights = region[keep]
-        relief -= weights * min(0, relief[weights > .8].mean())
-    # Retain the measured notch repair separately for pre-sculpted proxies.
-    arm_ids = upper[keep] > 0
-    relief[arm_ids] = arm_depth[keep][arm_ids] * (.85 if sex == 'female' else 1.)
-    fields.extend([relief[:, None]*d, correction[:, None]*d])
+    # Check the two remaining sampled regions independently. The bundled
+    # proxies cover at least 95.4% of each. Leg hits used to inflate this.
+    for region in (abdomen, bridge):
+        if np.isfinite(diff[region[sample] > 0]).mean() < .95:
+            raise ValueError('Insufficient proxy coverage')
+    # Only the abdominal relief and the pre-sculpted shoulder correction
+    # come from the proxy pair. Both limb profiles are continuous envelopes.
+    measured = np.zeros_like(y)
+    measured[sample] = np.clip(np.nan_to_num(diff), -.009, .009)
+    correction = bridge*(.005 + .9*np.maximum(0, -measured*upper))
+    relief = measured*abdomen
+    relief -= abdomen*min(0, relief[abdomen > .8].mean())
+    relief += (arm_depth+leg_depth)*(.85 if sex == 'female' else 1.)
+    fields.extend([relief[keep, None]*direction[keep], correction[keep, None]*direction[keep]])
     for name, region in [('abdomen', abdomen), ('arm', upper), ('leg', legs)]:
-        values = relief[region[keep] > .5]*1000
+        values = relief[region > .5]*1000
         print(sex, name, 'mm', np.round(np.percentile(values, [0, 10, 90, 100]), 2))
 
 # One sparse record per vertex: index, then two xyz vectors per sex in 10 µm.

@@ -57,6 +57,25 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
     const before=window.clayPositions().slice();
     set('muscle-layer',100);
     const after=window.clayPositions().slice();
+    // Identify zones by rest coordinates so the same checks cover both builds.
+    const {base,indices}=window.clayRig();
+    for(const side of [-1,1]){
+     let quad=0,hamstring=0,calf=0;
+     for(let j=0;j<indices.length;j++){
+      const i=3*j,k=3*indices[j],y=base[k+1];
+      if(side*base[k]<=0||y>=0)continue;
+      const dz=after[i+2]-before[i+2];
+      if(y<-.1&&y>-.30){
+       quad=Math.max(quad,dz);
+       hamstring=Math.max(hamstring,-dz);
+      }
+      if(y<-.44&&y>-.60)calf=Math.max(calf,-dz);
+      if(y<-.72||Math.abs(y+.369)<.005||y>-.015){
+       for(let n=i;n<i+3;n++)if(after[n]!==before[n])throw Error('Layer moved a leg joint');
+      }
+     }
+     if(quad<.004||hamstring<.003||calf<.005)throw Error(JSON.stringify({side,gender,quad,hamstring,calf}));
+    }
     await window.switchTopology(id);
     const corrected=window.clayPositions().slice();
     set('muscle-layer',0);

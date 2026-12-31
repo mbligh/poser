@@ -58,7 +58,7 @@ for(const [gender,build,size,muscle=50] of [[0,50,0],[0,50,-100],[0,50,100],[0,0
  const imported=initial.slice();moveBreastMass(rig,layers,imported,0,gender/100,false,size);
  assert.deepEqual(imported,initial,'Registered mesh zero must be unchanged');
  let last=-Infinity;
- for(const distance of [-100,-25,0,100]){
+ for(const distance of [-100,-25,0,100/3,100]){
   const d=offsets(distance);
   moveBreastMass(rig,layers,d,distance,gender/100,true,size);
   const p=fit(d),x=rig.points[8454*3],z=rig.points[8454*3+2];
@@ -88,9 +88,17 @@ for(const [gender,build,size,muscle=50] of [[0,50,0],[0,50,-100],[0,50,100],[0,0
    const now=Math.hypot(rig.points[i]-x,rig.points[i+1]-rig.points[center+1],rig.points[i+2]-z);
    assert(Math.abs(now-prior)<.0015,'Preserve breast peak neighbourhood');
   }
-  if(gender===0&&build===50&&size===0&&muscle===50&&distance===0){
+  if(gender===0&&build===50&&size===0&&muscle===50){
+   // The central ring is in the rigid-move plateau, so its polar angle
+   // verifies the exact mapping in addition to the deformation checks.
+   const previous=distance*1.125-37.5;
+   const expectedTurn=-.058+previous/100*(previous<0?.112:.150);
+   const actualTurn=Math.atan2(x,z-.023)-Math.atan2(original[center],original[center+2]-.023);
+   assert(Math.abs(actualTurn-expectedTurn)<1e-6,'Exact old-scale range mapping');
+  }
+  if(gender===0&&build===50&&size===0&&muscle===50&&distance===100/3){
    const old=offsets(-25,null);fit(old);
-   assert(Math.abs(x-rig.points[center])<.003,'New zero near old -25');
+   assert(Math.abs(x-rig.points[center])<.003,'Previous zero near original MakeHuman -25');
   }
   for(let i=0;i<dg.attributes.position.count;i++){
    const ref=refs[i];if(ref>=detail.refs.length)continue;

@@ -95,14 +95,17 @@ function smooth(x,a,b){
  return t*t*(3-2*t);
 }
 export function moveBreastMass(rig,layers,details,value,gender,native=true,size=0){
- // Zero on native HM08 is the newly calibrated neutral (approximately the
- // old feminine -25). Registered shapes keep their imported zero unchanged.
+ // The displayed -100…100 now spans the previous -150…+75,
+ // so zero is the midpoint (-37.5 on the previous scale).
+ // Registered shapes keep their imported zero unchanged.
  const femininity=1-gender,neutral=native?-.058*femininity:0;
  const strength=.35+.65*femininity;
  // Very large breasts have less room toward the sternum. Reduce the
  // inward end of the travel smoothly as the size control increases.
  const inward=.112*(1-.60*smooth(size,0,100));
- const angle=neutral+strength*(value<0?inward:.150)*value/100;
+ const previous=1.125*value-37.5;
+ const travel=previous/100*(previous<0?inward:.150);
+ const angle=neutral+strength*(travel+(native?0:.375*inward));
  if(!angle)return;
  const {base,count}=rig;
  for(let i=0;i<count;i++){

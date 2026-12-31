@@ -44,12 +44,9 @@ export function abdominalWeights(build,muscle,definition){
  const visibility=definition*(1-.88*T.MathUtils.smoothstep(build,.25,1));
  return [visibility*(1-muscle),visibility*muscle];
 }
-// HM08's fixed-weight low-muscle target increases soft tissue volume.
-// Bias Slender toward Thin and taper its contribution as Build reaches
-// Thin, keeping the total thin-target coefficient at or below one.
-export const slenderBlend={thin:.7,soft:.15};
+// The signed muscle bulk fields are independent of Build.
 export function muscleStrength(build,muscle){
- return Math.abs(muscle)*(muscle<0?1+Math.min(0,build):1);
+ return Math.abs(muscle);
 }
 const clamp=T.MathUtils.clamp;
 function region(id=''){

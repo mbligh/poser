@@ -175,3 +175,22 @@ for sex, number in [('female', 13442), ('male', 13290)]:
 rows = np.column_stack([ids[keep], np.rint(np.column_stack(fields)*1e5)]).astype('<i2')
 rows = rows[rows[:, 1:].any(1)]
 (root / 'muscle-layer-v1.bin').write_bytes(gzip.compress(rows.tobytes(), mtime=0))
+
+# Independent muscle bulk. These displacements are signed around the neutral
+# slider setting. Use the rounded limb envelopes and broader trunk envelopes
+# to distribute volume over muscle bellies instead of narrowing their joints.
+# Preserve anterior breast and abdominal detail; grow the upper pectorals,
+# sides and back of the torso, and taper into the pelvis.
+front_depth = z-.035
+torso_radial = np.column_stack((sx, np.zeros_like(y), front_depth))
+torso_radial /= np.maximum(1e-8, np.linalg.norm(torso_radial, axis=1))[:, None]
+torso_mask = fade(y, .08, .17)*fade(y, .54, .47)*fade(x, .20, .14)*(1-upper)
+back = fade(z, .045, -.025)
+flanks = fade(x, .065, .115)
+pec = fade(y, .39, .46)*fade(z, .07, .12)
+torso_depth = torso_mask*(.006*back+.004*flanks+.004*pec)
+limbs = (arm_depth+leg_depth)[:, None]*direction
+bulk = .93*(limbs + torso_depth[:, None]*torso_radial)
+rows = np.column_stack([ids, np.rint(bulk*1e5)]).astype('<i2')
+rows = rows[rows[:, 1:].any(1)]
+(root / 'muscle-bulk-v1.bin').write_bytes(gzip.compress(rows.tobytes(), mtime=0))

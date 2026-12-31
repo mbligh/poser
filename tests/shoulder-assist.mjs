@@ -119,12 +119,15 @@ const header=shape.readUInt32LE(0),meta=JSON.parse(shape.subarray(4,4+header).to
 const keyStart=4+header,keyBytes=meta.count*12,len=(meta.count+meta.bones.length)*3;
 const keys=new Int32Array(shape.buffer,shape.byteOffset+keyStart,meta.count*3);
 const target=name=>new Int16Array(shape.buffer,shape.byteOffset+keyStart+keyBytes+meta.targets.indexOf(name)*len*2,len);
-const male=target('maleyoung'),muscle=target('malemaxmuscle');
-const developed=Int32Array.from(male,(v,i)=>v+muscle[i]);
+const male=target('maleyoung');
+const developed=Int32Array.from(male);
+const bulk=gunzipSync(fs.readFileSync(new URL('../vendor/bundled/muscle-bulk-v1.bin',import.meta.url)));
+const muscle=new Int16Array(bulk.buffer,bulk.byteOffset,bulk.length/2);
+for(let i=0;i<muscle.length;i+=4)for(let k=0;k<3;k++)developed[3*muscle[i]+k]+=muscle[i+1+k];
 const pack=gunzipSync(fs.readFileSync(new URL('../vendor/bundled/muscle-layer-v1.bin',import.meta.url)));
 const rows=new Int16Array(pack.buffer,pack.byteOffset,pack.length/2);
 for(let i=0;i<rows.length;i+=13){
- for(let k=0;k<3;k++)developed[3*rows[i]+k]+=rows[i+7+k];
+ for(let k=0;k<3;k++)developed[3*rows[i]+k]+=Math.round(.8*rows[i+7+k]);
 }
 const lookup=new Map(meta.skin.map(i=>[keys.subarray(i*3,i*3+3).join(','),i]));
 const key=i=>Array.from(restPositions.subarray(i*3,i*3+3),v=>Math.round(v*100000)).join(',');

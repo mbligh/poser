@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {gunzipSync} from 'node:zlib';
 
 import * as T from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {GLTFExporter} from 'three/addons/exporters/GLTFExporter.js';
 import {detectRigAdapter} from '../rig-adapter.js';
 import {referenceAlignment} from '../garment-extract.js';
-import {abdominalProfiles,abdominalWeights,slenderBlend,muscleStrength,buildSurfaceMap,registrationCandidates,referenceSurface,fitReference,alignedDeltas,transferShapeFields,createRegisteredShape} from '../anatomical-shape.js';
+import {abdominalProfiles,abdominalWeights,muscleStrength,buildSurfaceMap,registrationCandidates,referenceSurface,fitReference,alignedDeltas,transferShapeFields,createRegisteredShape} from '../anatomical-shape.js';
 import {posedPoints,snapshotGLB,disposeGLBSnapshot} from '../glb-export.js';
 
 globalThis.FileReader=class{async readAsArrayBuffer(blob){this.result=await blob.arrayBuffer();this.onloadend?.();}};
@@ -81,15 +82,20 @@ console.log('Mean correspondence error before and after fit',error(alignment.pos
 assert(error(fitted.positions)<error(alignment.positions));
 
 const fields=[];
-for(const suffix of ['minweight','maxweight','minmuscle','maxmuscle']){
+for(const suffix of ['minweight','maxweight']){
  const male=new Int16Array(pack.buffer,pack.byteOffset+4+offset+keys.byteLength+targets.indexOf('male'+suffix)*length*2,length);
  const female=new Int16Array(pack.buffer,pack.byteOffset+4+offset+keys.byteLength+targets.indexOf('female'+suffix)*length*2,length);
  for(let i=0;i<base.length;i++)rig.points[i]=base[i]+(male[i]+female[i])/200000;
  fields.push(alignedDeltas(rig,alignment));
 }
-const soft=fields[2];
-fields[2]=soft.map((x,i)=>x*slenderBlend.soft+fields[0][i]*slenderBlend.thin);
-assert.equal(muscleStrength(-1,-1),0);
+const bulkBytes=gunzipSync(fs.readFileSync('vendor/bundled/muscle-bulk-v1.bin'));
+const bulkRows=new Int16Array(bulkBytes.buffer,bulkBytes.byteOffset,bulkBytes.length/2);
+for(const sign of [-1,1]){
+ rig.points.set(base);
+ for(let i=0;i<bulkRows.length;i+=4)for(let k=0;k<3;k++)rig.points[3*bulkRows[i]+k]+=sign*bulkRows[i+1+k]/100000;
+ fields.push(alignedDeltas(rig,alignment));
+}
+assert.equal(muscleStrength(-1,-1),1);
 assert.equal(muscleStrength(0,-1),1);
 assert.equal(muscleStrength(-1,1),1);
 const transfer=candidates.map(c=>transferShapeFields([c],adapter,surface,fields,alignment.scale)[0]);

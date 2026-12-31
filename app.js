@@ -4,7 +4,7 @@ import { setupBlenderImport } from './blender-import.js';
 import { createModelInspector } from './model-inspector.js';
 import { createImportedMaterialEditor } from './material-editor.js';
 import { createImportedShapes, morphSections } from './imported-shapes.js';
-import { abdominalProfiles, abdominalWeights, slenderBlend, muscleStrength, commonShapeKeys, registrationCandidates, referenceSurface, fitReference, alignedDeltas, transferShapeFields, createRegisteredShape } from './anatomical-shape.js';
+import { abdominalProfiles, abdominalWeights, commonShapeKeys, registrationCandidates, referenceSurface, fitReference, alignedDeltas, transferShapeFields, createRegisteredShape } from './anatomical-shape.js';
 import { readGzipJSON, bindPoseBVH, poseRootRotation, poseRootRecord, referenceHandPose, retargetHandDelta, referenceBranchDelta } from './poses.js';
 import {topologies,loadTopology,createTopology} from './topology.js';
 import { clippedTrousers, fitTrousers, referenceAlignment, referenceClearance, cutSegments, fitReferenceTrousers, referenceJoints, sanitizeReferencePose, sanitizeReferenceOffsets, referenceOffsetLimit, sanitizeLegProfile } from './garment-extract.js';
@@ -382,6 +382,7 @@ async function loadShapeRig(scene){
   if(!response.ok)throw Error('MakeHuman shapes missing. Update the bundled files with git pull.');
   shapePack=await response.arrayBuffer();
  }
+ await loadMuscleBulk();
  let mesh;
  scene.traverse(o=>{if(o.isSkinnedMesh)mesh=o;});
  scene.updateMatrixWorld(true);
@@ -414,7 +415,23 @@ async function loadShapeRig(scene){
  restFrames(rig);canonicalPoseFrames ||= new Map([...rig.frames].map(([id,m])=>[id,m.clone()]));rig.neutralHeadFrame=rig.frames.get('head').clone();return rig;
 }
 
-let musclePack;
+let musclePack,muscleBulk;
+async function loadMuscleBulk(){
+ if(muscleBulk)return;
+ const response=await fetch('vendor/bundled/muscle-bulk-v1.bin');
+ if(!response.ok)throw Error('Muscle bulk data missing. Update the bundled files with git pull.');
+ const rows=new Int16Array(await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+ if(!rows.length||rows.length%4)throw Error('Invalid muscle bulk data');
+ muscleBulk=rows;
+}
+function addMuscleBulk(details,muscle,count){
+ const strength=(2*muscle-1)/100000;
+ if(!strength)return;
+ for(let i=0;i<muscleBulk.length;i+=4){
+  const id=muscleBulk[i];if(id<0||id>=count)throw Error('Invalid muscle bulk vertex');
+  for(let k=0;k<3;k++)details[3*id+k]+=muscleBulk[i+1+k]*strength;
+ }
+}
 async function loadMuscleLayer(count){
  if(musclePack)return;
  const response=await fetch('vendor/bundled/muscle-layer-v1.bin');
@@ -430,7 +447,7 @@ function addMuscleLayer(details,rig,gender,build,muscle){
  const sculpted=female||male;
  const mix=male?1:female?0:gender;
  const strength=rig.muscleLayer/100/100000;
- const relief=sculpted?0:strength*(.6+.4*muscle)*(1-.7*T.MathUtils.smoothstep(build,.5,1));
+ const relief=sculpted?0:strength*.8*(1-.7*T.MathUtils.smoothstep(build,.5,1));
  // On a sculpted proxy only repair its own shoulder, independent of Build.
  const correction=sculpted?strength:0;
  for(let i=0;i<musclePack.length;i+=13){
@@ -459,13 +476,6 @@ function shapeTransform(rig,values,detailValues=rig.detailValues){
   add(sex+'young',Math.max(0,2*fraction-1)*(1-age));
   add(sex+'old',fraction*age);
   add(sex+(build<.5?'min':'max')+'weight',fraction*Math.abs(2*build-1));
-  // Only registered imports use the compensated Slender target. Keep
-  // native HM08 weight and muscle controls independent, including pivots.
-  if(rig.importedTransfer&&muscle<.5){
-   const strength=fraction*muscleStrength(2*build-1,2*muscle-1);
-   add(sex+'minweight',strength*slenderBlend.thin);
-   add(sex+'minmuscle',strength*slenderBlend.soft);
-  }else add(sex+(muscle<.5?'min':'max')+'muscle',fraction*Math.abs(2*muscle-1));
   add(sex+'ideal',fraction*hero);
  }
  add('ears',ears);
@@ -474,6 +484,7 @@ function shapeTransform(rig,values,detailValues=rig.detailValues){
  // The rounded abdominal envelopes already span neighbouring vertices.
  // Diffusing them again erases the separation between muscle rows.
  if(rig.elasticity)softenShape(rig,elasticLayers,details);
+ addMuscleBulk(details,muscle,count);
  if(abs){
   const [low,high]=abdominalProfiles(rig),[lean,strong]=abdominalWeights(build,muscle,abs);
   for(let i=0;i<low.length;i++)details[i]+=lean*low[i]+strong*high[i];
@@ -556,7 +567,7 @@ function commonShapeField(box,field,value,change){
 // controls to preserve their seam smoothing and existing project geometry.
 function importedBodyEditor(reference,alignment,controller,record){
  const {base,indices,deltas,count,details}=reference;
- const rig={importedTransfer:true,base,indices,deltas,count,details,pivots:{length:reference.pivots.length},detailValues:{},values:[]};
+ const rig={base,indices,deltas,count,details,pivots:{length:reference.pivots.length},detailValues:{},values:[]};
  for(const [id,value] of Object.entries(record.details||{})){
   const field=details.fields.get(id);
   if(field&&Number.isFinite(value)&&value)rig.detailValues[id]=T.MathUtils.clamp(Math.round(value),field.min,100);
@@ -606,7 +617,6 @@ async function registerBody(record){
   finishDrag();clearDetailPreview();modelInspector.resetView();msg('Loading anatomical reference…');
   reference=(await gltfLoader().loadAsync('vendor/bundled/MakeHuman.glb')).scene;
   const rig=await loadShapeRig(reference);
-  rig.importedTransfer=true;
   if(model!==selectedModel||rigAdapter!==adapter)throw Error('Character changed during registration.');
   msg('Registering anatomical surfaces…');
   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));

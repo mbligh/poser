@@ -164,6 +164,39 @@ proximal_quad_relief = proximal_depth[:,None]*thigh_dir
 proximal_quad_relief[:,0] *= np.sign(sx)
 keep |= proximal_gate > 0
 
+# Local surface definition inspired by the sculpted muscle proxy. This is
+# relief rather than signed bulk: do not change the calf's overall size or
+# make the patella/skin recession grow when Muscularity is reduced.
+# A small distal vastus lateralis belly sits above and outside the patella.
+distal_gate = fade(thigh_t,.68,.78)*fade(thigh_t,1.01,.94)*fade(thigh_front,.05,.5)
+distal_vastus = .0045*thigh_belly(.86,.105,.68,.43)*distal_gate
+# Shape the anterior patella separately from the quadriceps and the rear knee.
+patella_gate = fade(calf_t,-.15,-.09)*fade(calf_t,.16,.09)*fade(calf_front,.35,.80)
+patella = .0032*calf_belly(-.012,.085,1.57,.54)*patella_gate
+# The anterior tibial crest and adjacent shallow separations run down the
+# shin. Stagger and taper them toward the ankle rather than drawing two
+# identical straight channels.
+shin_gate = fade(calf_t,.09,.22)*fade(calf_t,.87,.68)
+def angular(outer, front, angle, spread):
+    return np.exp((outer*np.cos(angle)+front*np.sin(angle)-1)/spread**2)
+crest_angle = 1.46+.14*calf_t
+crest = .0024*angular(calf_outer,calf_front,crest_angle,.30)
+shin_edges = (-.0014*angular(calf_outer,calf_front,crest_angle-.60,.23)
+              -.0011*angular(calf_outer,calf_front,crest_angle+.65,.25))
+shin_relief = shin_gate*(crest+shin_edges)*fade(calf_front,.10,.45)
+# A shallow oblique transition where the outer gastrocnemius belly meets
+# the underlying soleus. Follow the distal sweep of the belly, receding
+# toward the Achilles without cutting into the rear central calf.
+calf_edge_gate = fade(calf_t,.17,.31)*fade(calf_t,.77,.60)
+calf_edge_angle = -.25-1.75*calf_t
+calf_edge = -.0028*calf_edge_gate*angular(calf_outer,calf_front,calf_edge_angle,.24)
+# Use each bone frame independently, including the knee (outside the old
+# leg masks). Apply the same field to both sides and refined samples.
+lower_leg_relief = (distal_vastus[:,None]*thigh_dir
+                    + (patella+shin_relief+calf_edge)[:,None]*calf_dir)
+lower_leg_relief[:,0] *= np.sign(sx)
+keep |= (distal_gate+patella_gate+shin_gate+calf_edge_gate)>0
+
 # Posterior axillary fold: three overlapping muscle bellies on the back
 # of the shoulder. In the mirrored rest XY plane, the teres major runs
 # diagonally from the lower scapula to the proximal humerus; the smaller
@@ -225,7 +258,7 @@ if "SAMPLE_POINTS" not in globals():
         relief = measured*abdomen
         relief -= abdomen*min(0, relief[abdomen > .8].mean())
         relief += (arm_depth+leg_depth)*(.85 if sex == 'female' else 1.)
-        relief_vector = relief[:, None]*direction + (posterior_relief+proximal_quad_relief)*(.85 if sex == 'female' else 1.)
+        relief_vector = relief[:, None]*direction + (posterior_relief+proximal_quad_relief+lower_leg_relief)*(.85 if sex == 'female' else 1.)
         fields.extend([relief_vector[keep], correction[keep, None]*direction[keep]])
         for name, region in [('abdomen', abdomen), ('arm', upper), ('leg', legs)]:
             values = relief[region > .5]*1000

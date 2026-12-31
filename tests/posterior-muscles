@@ -70,7 +70,7 @@ a,b = edges[:,:2].T
 mid = evaluate((base[a]+base[b])/2)
 # Detailed skin adds the analytic midpoint residual, not the whole field twice.
 def relief(data):
-    return (data['arm_depth']+data['leg_depth'])[:,None]*data['direction']+data['posterior_relief']+data['proximal_quad_relief']
+    return (data['arm_depth']+data['leg_depth'])[:,None]*data['direction']+data['posterior_relief']+data['proximal_quad_relief']+data['lower_leg_relief']
 np.testing.assert_allclose(bulk[a]/2+bulk[b]/2+edges[:,2:5]/1e5,mid['bulk'],atol=5.01e-6)
 np.testing.assert_allclose((relief(f)[a]+relief(f)[b])/2+edges[:,5:8]/1e5,relief(mid),atol=5.01e-6)
 assert np.sum(np.linalg.norm(mid['posterior_relief'],axis=1)>.001)>200
@@ -292,3 +292,32 @@ for gender in [0,.5,1]:
         changes=[100*(section(neutral+b*bulk,c,axis,limit)/p-1) for b in [-1,1]]
         print("Joint circumference",gender,label,np.round(changes,2))
         assert -7<changes[0]<-1 and 1<changes[1]<7
+
+# The reference-inspired sculpt is independent of joint and muscle bulk.
+# It should be mirrored, localized and remain small enough to preserve the
+# corrected calf silhouette, even with the optional layer at full strength.
+ll = f['lower_leg_relief']
+np.testing.assert_allclose(evaluate(mirror)['lower_leg_relief'],ll*[-1,1,1],atol=1e-12)
+assert np.linalg.norm(ll,axis=1).max()<.005
+assert not np.any(ll[(base[:,1]>-.21)|(base[:,1]<-.73)])
+for name,minimum,maximum in [('distal_vastus',.003,.005),
+                             ('patella',.002,.004),
+                             ('crest',.002,.003)]:
+    assert minimum<f[name][skin].max()<maximum, name
+assert f['calf_edge'][skin].min()<-.0015
+assert f['shin_relief'][skin].min()<-.0006
+# Ensure the new patch is actually sampled by detailed edges, not just
+# interpolated from the old low-resolution lower leg.
+assert np.count_nonzero((mid['calf_t']>.1)&(mid['calf_t']<.85))>900
+assert np.count_nonzero(np.linalg.norm(mid['lower_leg_relief'],axis=1)>.001)>150
+sculpt_delta = .8*.85*np.concatenate([ll,mid['lower_leg_relief']])
+before_sculpt = dense_current-sculpt_delta
+for sign in [-1,1]:
+    yvalues=np.linspace(-.70,-.42,29)
+    b=calf_profile(before_sculpt,sign,yvalues)
+    c=calf_profile(dense_current,sign,yvalues)
+    change=c-b
+    print('Fine calf relief side',sign,'max rear and width contour changes (mm):',
+          np.round(1000*np.max(np.abs(change[:,[0,2]]),axis=0),2))
+    assert np.max(np.abs(change[:,0]))<.0015
+    assert np.max(np.abs(change[:,2]))<.002

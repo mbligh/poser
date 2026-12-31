@@ -26,6 +26,26 @@ const base=Float32Array.from(keys,x=>x/100000),rig={mesh,count,base,points:base.
 import {moveBreastMass,breastDistanceId,detailOffsets,detailControls} from '../detail-shapes.js';
 const raw=JSON.parse(gunzipSync(read('detail-shapes-v1.bin'))),fields=new Map(detailControls(raw.groups).flatMap(s=>[...s.primary,...s.separate]).map(f=>[f.id,f])),details={fields,data:raw.data};
 const length=(count+bones.length)*3;
+// Verify the positive size target rotates the growth vector, not its magnitude
+// or lateral component. Negative size and exact zero retain stock behavior.
+const sizeId='breast/breast-size',growth=raw.data[sizeId+'-incr'],shrink=raw.data[sizeId+'-decr'];
+const large=detailOffsets(details,{[sizeId]:100},length),half=detailOffsets(details,{[sizeId]:50},length);
+const small=detailOffsets(details,{[sizeId]:-100},length),core=[];
+for(let i=0;i<growth.length;i+=4){
+ const id=growth[i],j=3*id,dx=growth[i+1]/1e5,dy=growth[i+2]/1e5,dz=growth[i+3]/1e5;
+ assert(Math.abs(large[j]-dx)<1e-8);
+ assert(Math.abs(Math.hypot(...large.subarray(j,j+3))-Math.hypot(dx,dy,dz))<1e-8);
+ for(let k=0;k<3;k++)assert.equal(half[j+k],large[j+k]/2);
+ if(id<count&&base[j]>.055&&base[j]<.105&&base[j+1]>.35&&base[j+1]<.41&&base[j+2]>.14)core.push(id);
+}
+for(let i=0;i<shrink.length;i+=4)for(let k=0;k<3;k++)assert.equal(small[3*shrink[i]+k],Math.fround(shrink[i+1+k]/1e5));
+assert(detailOffsets(details,{[sizeId]:0},length).every(v=>v===0));
+const angle=(a,b)=>Math.atan2(-a,b)*180/Math.PI;
+const meanGrowth=axis=>core.reduce((sum,id)=>sum+large[3*id+axis],0)/core.length;
+const direction=angle(meanGrowth(1),meanGrowth(2));
+assert(Math.abs(direction-30)<1);
+console.log('Breast-size growth direction',direction.toFixed(2),'degrees below horizontal');
+let defaultSizeCore;
 const target=name=>new Int16Array(pack.buffer,pack.byteOffset+4+offset+count*12+targets.indexOf(name)*length*2,length);
 const rows=gunzipSync(read('hm08-detail-v1.bin')),plan=new Int16Array(rows.buffer,rows.byteOffset,rows.length/2);
 const detail=detailedTopology(rig,plan),dense=createTopology(rig,'hm08_detailed',plan),dg=dense.geometry;
@@ -62,6 +82,15 @@ for(const [gender,build,size,muscle=50] of [[0,50,0],[0,50,-100],[0,50,100],[0,0
   const d=offsets(distance);
   moveBreastMass(rig,layers,d,distance,gender/100,true,size);
   const p=fit(d),x=rig.points[8454*3],z=rig.points[8454*3+2];
+  if(gender===0&&build===50&&muscle===50&&distance===0){
+   if(size===0)defaultSizeCore=rig.points.slice();
+   if(size===100){
+    const mean=axis=>core.reduce((sum,id)=>sum+rig.points[3*id+axis]-defaultSizeCore[3*id+axis],0)/core.length;
+    const actual=angle(mean(1),mean(2));
+    assert(actual>23&&actual<37,'Actual shaped mound grows near 30 degrees');
+    console.log('Fitted feminine breast-size growth direction',actual.toFixed(2),'degrees below horizontal');
+   }
+  }
   let flips=0;
   for(let i=0;i<idx.length;i+=3){
    const a=normal(baseline,i),b=normal(p,i),dot=a.dot(b);if(dot<0)flips++;

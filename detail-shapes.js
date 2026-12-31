@@ -78,9 +78,16 @@ export function detailOffsets(details,values,length,exclude){
   const field=details.fields.get(id);if(id===exclude||!field||!value)continue;
   for(const key of value<0?field.low:field.high){
    const target=details.data[key],w=Math.abs(value)/10000000;
+   // Rotate only positive breast-size displacement in the sagittal
+   // plane: the stock mound's mean growth is about 48 degrees down,
+   // so 18 degrees of forward rotation targets about 30. The vector
+   // lengths and lateral expansion are retained; shrinking is unchanged.
+   const grow=key==='breast/breast-size-incr',c=Math.cos(Math.PI/10),s=Math.sin(Math.PI/10);
    for(let i=0;i<target.length;i+=4){
-    const p=target[i]*3;
-    for(let k=0;k<3;k++)result[p+k]+=target[i+k+1]*w;
+    const p=target[i]*3,dx=target[i+1],dy=target[i+2],dz=target[i+3];
+    result[p]+=dx*w;
+    result[p+1]+=(grow?dy*c+dz*s:dy)*w;
+    result[p+2]+=(grow?dz*c-dy*s:dz)*w;
    }
   }
  }

@@ -38,7 +38,7 @@ jobs:
           PY
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add vendor/bundled/eyes/*.webp
+          git add -f vendor/bundled/eyes/*.webp
           if ! git diff --cached --quiet; then
             git commit -m "Bundle stock CC0 MakeHuman eye textures"
             git push origin HEAD:main

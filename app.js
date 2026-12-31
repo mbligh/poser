@@ -112,6 +112,7 @@ function syncTopology(){
  if(activeTopology())rig.mesh.layers.disable(0);else rig.mesh.layers.enable(0);
  $('topology-note').textContent=rig.topologyMesh&&blocked?'Original HM08 is temporarily used for body masks / replacement heads.':'';
 }
+const defaultTopology='hm08_detailed';
 let topologyRequest=0;
 function renderTopology(){
  $('topology-control').hidden=!bodyRig;
@@ -913,7 +914,7 @@ $('hair-color').onchange=()=>{
 // All GLB entry points use the decoder shipped with our pinned local Three.js.
 function gltfLoader(){return new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);}
 
-async function changeModel(type,data=null,adapterMode='auto'){
+async function changeModel(type,data=null,adapterMode='auto',topology=defaultTopology){
  if(loading)return;finishDrag();loading=true;msg('Loading character…');
  const controls=[$('load'),$('save-server-project'),$('import-glb'),$('import-blender'),$('frame'),$('export-glb'),...document.querySelectorAll('[data-model]')];
  controls.forEach(b=>b.disabled=true);
@@ -939,7 +940,7 @@ async function changeModel(type,data=null,adapterMode='auto'){
   const bounds=new T.Box3().setFromObject(model,true),sz=bounds.getSize(new T.Vector3()),center=bounds.getCenter(new T.Vector3());
   if(!Number.isFinite(sz.y)||sz.y<=0)throw Error('Invalid character dimensions.');
   const scale=1.7/sz.y;model.scale.multiplyScalar(scale);model.position.sub(center.multiplyScalar(scale));
-  bodyRig=rig;importedShapes=createImportedShapes(kind==='glb'?model:null);modelInspector.setModel(kind==='glb'?model:null);setupJoints(adapter);$('reference-extraction').hidden=!adapter;renderShape();renderTopology();await renderAppearance();align();frame();
+  bodyRig=rig;importedShapes=createImportedShapes(kind==='glb'?model:null);modelInspector.setModel(kind==='glb'?model:null);setupJoints(adapter);$('reference-extraction').hidden=!adapter;renderShape();renderTopology();await renderAppearance();if(rig&&topology)await chooseTopology(topology);align();frame();
   $('figure-name').textContent=names[kind];document.querySelectorAll('[data-model]').forEach(b=>b.classList.toggle('active',b.dataset.model===kind));
   renderPoseLibrary();
   renderAccessories();msg((kind==='glb'?viewJoints().length+' of '+joints.length:joints.length)+' pose controls'+(rigAdapter?' · '+rigAdapter.label+' anatomical mapping':'')+(kind==='glb'&&![...glbMaterials.keys()].some(o=>o.isSkinnedMesh)?' · No skinned meshes; open Model Inspector':''));
@@ -1142,10 +1143,9 @@ function resetPose(){
  joints.forEach(syncJoint);align();renderSliders();
  msg('Pose reset');
 }
-// Screen-space inverse kinematics. Follow the actual point the pointer grabbed,
+// Screen-space single-joint dragging. Follow the actual point the pointer grabbed,
 // using the weighted/barycentric surface point on a skinned mesh.
 const ray=new T.Raycaster(), canvas=renderer.domElement;
-const dragBusy=new Set(['Body','Torso','Hips','Waist','Chest','Spine']);
 function pointerPixel(e){const r=canvas.getBoundingClientRect();return new T.Vector2(e.clientX-r.left,e.clientY-r.top);}
 function projectPoint(p){const r=canvas.getBoundingClientRect();p.project(camera);return new T.Vector2((p.x+1)*r.width/2,(1-p.y)*r.height/2);}
 function jointAncestor(node,mappedOnly=false){
@@ -1194,20 +1194,6 @@ function pickGrab(e){
   else{const j=jointAncestor(h.object,anatomicalGenesis());if(j){const local=h.object.worldToLocal(h.point.clone());return {joint:j,point:()=>h.object.localToWorld(local.clone())};}}
  }
  return null;
-}
-function chainFor(j,axis='auto'){
- const result=[j];
- if(axis!=='auto'||!$('ik').checked)return result;
- for(let o=j.mannequin&&j.id.endsWith('fingers')?j.target:j.target.parent;o&&o!==root;o=o.parent){
-  const p=joints.find(j=>j.object===o);
-  if(!p||result.includes(p)||anatomicalGenesis()&&!p.adapterFrame)continue;
-  // The girdle is driven automatically in assisted mode. Manual controls
-  // remain available, but don't add redundant solver degrees of freedom.
-  if(shoulderAssist&&$('shoulder-assist').checked&&p.id.startsWith('shoulder01.'))continue;
-  if(dragBusy.has(p.label)||rigAdapter&&p.label==='Neck'&&/^(Left|Right) /.test(j.label))break;
-  result.push(p);
- }
- return result;
 }
 function axisFor(j,i){
  if(!j.mannequin)return ['x','y','z'][i];
@@ -1298,8 +1284,7 @@ function solveDrag(){
  let error=score(d);const initialError=error;
  if(error<2){d.stalled=true;return;}
  // Coordinate descent, testing both directions and retaining only improvements.
- // Try broad movements first and finish with fine adjustments. Parent joints are
- // included only when IK is on, stopping at the torso/hips so the body stays put.
+ // Try broad movements first and finish with fine adjustments on the selected joint.
  for(const step of [9,4,1.5,.5,.2]){
   for(const j of d.chain){
    for(const i of dragAxes(j,d.axis)){
@@ -1345,7 +1330,7 @@ function rotatePart(d,delta){
 }
 function configureDrag(d,axis){
  if(!dragAxes(d.joint,axis).length)return false;
- d.axis=axis;d.chain=chainFor(d.joint,axis);
+ d.axis=axis;d.chain=[d.joint];
  const single=d.chain.length===1&&dragAxes(d.joint,axis).length===1;
  d.tangent=single?rotationTangent(d,dragAxes(d.joint,axis)[0]):null;
  // Normally follow the point on the limb (including a bone's midpoint).
@@ -1976,7 +1961,7 @@ function refreshReferenceMaterials(){
  }
 }
 function lockReferencePose(locked){
- for(const el of document.querySelectorAll('#sliders input,#reset-joint,#drag-axis,#ik'))el.disabled=locked;
+ for(const el of document.querySelectorAll('#sliders input,#reset-joint,#drag-axis'))el.disabled=locked;
  showStockPose();
 }
 function stopExtraction(message){
@@ -2543,7 +2528,7 @@ async function loadProject(file){
 async function applyProject(p){if(p.version!==1||!Object.hasOwn(names,p.kind))throw Error('Unsupported project.');
  // Old projects use raw GLB joint IDs and Euler axes. Do not reinterpret
  // their existing rotations or equipment attachment transforms.
- await changeModel(p.kind,p.glb?unb64(p.glb):null,p.kind==='glb'?(['biped-v1','genesis9-v1'].includes(p.rigAdapter)?p.rigAdapter:'native-v1'):'auto');
+ await changeModel(p.kind,p.glb?unb64(p.glb):null,p.kind==='glb'?(['biped-v1','genesis9-v1'].includes(p.rigAdapter)?p.rigAdapter:'native-v1'):'auto','');
  if(kind==='glb'){
   glbAppearance.clay=p.glbAppearance?.clay===true;
   // Old projects retain their original undisplaced STL by default.

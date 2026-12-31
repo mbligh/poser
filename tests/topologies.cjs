@@ -29,10 +29,18 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
    await page.selectOption('#topology-select',id);
    await page.waitForFunction(name=>document.querySelector('#status').textContent==='Topology: '+name,name,{timeout:30000});
   }
-  const original=await stl();
-  await select('hm08_detailed');
+  assert.equal(await page.inputValue('#topology-select'),'hm08_detailed');
   const dense=await stl();
   assert.equal(dense.n,65332);
+  await select('');
+  const original=await stl();
+  for(const record of [{version:1,kind:'makehuman'},{version:1,kind:'makehuman',topology:''}]){
+   await page.locator('#project-file').setInputFiles({name:'original.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(record))});
+   await page.waitForFunction(()=>document.querySelector('#status').textContent==='Project loaded');
+   assert.equal(await page.inputValue('#topology-select'),'');
+  }
+  await page.uncheck('#repair');await page.uncheck('#base');await page.selectOption('#quality','0');
+  await select('hm08_detailed');
   await page.locator('#shape-muscle').fill('100');
   await page.locator('#shape-abs').fill('100');
   const defined=await stl();assert.equal(defined.n,dense.n);assert(!defined.f.equals(dense.f));

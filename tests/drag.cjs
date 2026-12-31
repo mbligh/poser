@@ -1,3 +1,4 @@
+const choosePose=require('./choose-pose.cjs');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const fs=require('fs'),assert=require('assert'),os=require('os'),path=require('path');
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'poser-test-'));
@@ -23,6 +24,9 @@ await page.goto(process.env.POSER_URL || 'http://127.0.0.1:9789');
 await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('pose controls'));
 const state=()=>page.evaluate(()=>window.testPose.inspect());
 assert.equal((await state()).kind,'makehuman');
+assert.equal(await page.locator('#markers').isChecked(),false);
+assert.equal(await page.locator('#ik').count(),0);
+await page.locator('#markers').check();
 assert.equal(await page.locator('[data-model]').count(),1);
 async function openLegacy(kind){
  await page.locator('#project-file').setInputFiles({name:'legacy.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({version:1,kind}))});
@@ -44,7 +48,7 @@ for(const label of ['Left wrist','Right wrist']){
 }
 console.log('mannequin hands passed');
 
-// Named anatomical limits are used for the slider, mouse/IK trial setter,
+// Named anatomical limits are used for the slider, mouse drag trial setter,
 // and coupled edits to another rotational axis.
 for(const [label,part,axis,limit,other] of [
  ['Left ankle','Left foot (Left ankle)','turn',30,'tilt'],
@@ -117,14 +121,12 @@ let limitDownload=page.waitForEvent('download');await page.locator('#save').clic
 await limitFile.saveAs(output('poser-limit-project.json'));await page.locator('#project-file').setInputFiles(output('poser-limit-project.json'));await page.waitForFunction(()=>document.querySelector('#status').textContent==='Project loaded');
 for(const label of ['Left hip','Right hip'])assert(Math.abs((await state()).values[label][2]-90)<1e-5,label+' survives reload');
 for(const label of ['Left shoulder','Right shoulder'])assert(Math.abs((await state()).values[label][2]-90)<1e-5,label+' +90° survives project reload');
-await page.getByRole('button',{name:'Reset',exact:true}).click();
+await choosePose(page,'neutral');
 console.log('Positive 90-degree raise survives save/reload');
 
 
 
-// Regression: the lower leg must rotate about its own knee, even when
-// a user enables IK and chooses an explicit axis. X/Y are locked hinges.
-assert.equal(await page.locator('#ik').isChecked(),false);
+// The lower leg must rotate about its own knee in automatic or explicit axis mode. X/Y are locked hinges.
 await page.getByRole('button',{name:'Left lower leg (Left knee)',exact:true}).click();
 assert.equal(await page.locator('#drag-axis option[value=x]').evaluate(o=>o.disabled),true);
 assert.equal(await page.locator('#drag-axis option[value=y]').evaluate(o=>o.disabled),true);
@@ -136,7 +138,6 @@ let r=await dragTo(p,...direction);
 assert.equal(r.down.drag.label,'Left knee');assert.deepStrictEqual(r.down.drag.parents,['Left knee']);
 assert(r.after.values['Left knee'][0]>initial.values['Left knee'][0]+1);
 assert.deepStrictEqual(r.after.rot['Left hip'],initial.rot['Left hip']);
-await page.locator('#ik').check();
 await page.locator('#drag-axis').selectOption('z');
 p=await point('Left knee');direction=await page.evaluate(()=>window.testPose.bendDirection('Left knee'));
 r=await dragTo(p,...direction);
@@ -146,20 +147,20 @@ assert.deepStrictEqual(r.after.rot['Left hip'],r.down.rot['Left hip']);
 await page.locator('#drag-axis').selectOption('auto');
 p=await point('Left knee');await page.mouse.move(...p);await page.mouse.down({button:'right'});assert.equal((await state()).drag,null);await page.mouse.move(p[0]+30,p[1]-40);await page.mouse.up({button:'right'});assert.deepStrictEqual((await state()).rot['Left hip'],r.after.rot['Left hip']);
 console.log('Knee bends at its own pivot, axis locks and hip isolation verified');
-await page.getByRole('button',{name:'Reset',exact:true}).click();
+await choosePose(page,'neutral');
 await page.locator('#markers').uncheck();await page.locator('#drag-axis').selectOption('z');
-p=await page.evaluate(()=>window.testPose.surface('Left knee'));direction=await page.evaluate(p=>window.testPose.bendDirection('Left knee',p),p);
-r=await dragTo(p,...direction);assert.equal(r.down.drag.label,'Left knee');assert.deepStrictEqual(r.down.drag.parents,['Left knee']);
-assert(r.after.values['Left knee'][0]>r.down.values['Left knee'][0]+1);assert.deepStrictEqual(r.after.rot['Left hip'],r.down.rot['Left hip']);
-await page.locator('#markers').check();
-console.log('Lower-leg mesh itself rotates about the knee');
-await page.getByRole('button',{name:'Reset',exact:true}).click();await page.locator('#drag-axis').selectOption('auto');
+p=await page.evaluate(()=>window.testPose.surface('Left knee'));
+initial=await state();await page.mouse.move(...p);await page.mouse.down();assert.equal((await state()).drag,null);await page.mouse.move(p[0]+55,p[1]+30,{steps:5});await page.mouse.up();
+assert.deepStrictEqual((await state()).values,initial.values);assert.notDeepStrictEqual((await state()).camera,initial.camera);
+await page.locator('#markers').check();await page.locator('#frame').click();
+console.log('Disabled bone handles allow orbit without posing');
+await choosePose(page,'neutral');await page.locator('#drag-axis').selectOption('auto');
 initial=await state();p=await point('Left wrist');r=await dragTo(p,-60,-110);
-assert(r.down.drag.parents.includes('Left elbow'));assert(r.after.values['Left elbow'][0]!==initial.values['Left elbow'][0]);assert.deepStrictEqual(r.after.camera,initial.camera);
-assert(r.active.drag.error<16);console.log('mannequin IK angles',r.after.values['Left elbow'],r.after.values['Left shoulder']);
+assert.deepStrictEqual(r.down.drag.parents,['Left wrist']);assert.deepStrictEqual(r.after.values['Left elbow'],initial.values['Left elbow']);assert.deepStrictEqual(r.after.camera,initial.camera);
+console.log('Mannequin automatic drag isolates the selected joint');
 await page.screenshot({path:output('poser-drag-mannequin.png')});
 // Explicit axis, single joint, surface drag
-await page.locator('#ik').uncheck();await page.locator('#drag-axis').selectOption('z');await page.locator('#markers').uncheck();
+await page.locator('#drag-axis').selectOption('z');
 p=await page.evaluate(()=>window.testPose.surface('Right elbow'));r=await dragTo(p,45,-75);assert.equal(r.down.drag.label,'Right elbow');assert.equal(r.down.drag.axis,'z');assert.equal(r.down.drag.parents.length,1);
 assert.notDeepStrictEqual(r.after.values['Right elbow'],r.down.values['Right elbow']);console.log('surface drag',r.after.values['Right elbow']);
 await page.locator('#markers').check();await page.locator('#drag-axis').selectOption('auto');
@@ -174,7 +175,7 @@ let download=page.waitForEvent('download');await page.locator('#save').click();l
 let before=await state();await page.locator('#project-file').setInputFiles(output('poser-drag-project.json'));await page.waitForFunction(()=>document.querySelector('#status').textContent==='Project loaded');let after=await state();
 for(let key of Object.keys(before.rot)){let a=before.rot[key],b=after.rot[key];let dot=Math.abs(a.reduce((sum,v,i)=>sum+v*b[i],0));assert(dot>.9999,key+' rotation changed: '+dot);}
 console.log('reload exact orientation');
-await page.getByRole('button',{name:'MakeHuman · anatomical'}).click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('49 pose controls'));
+await page.getByRole('button',{name:'MakeHuman · anatomical'}).click();await page.waitForFunction(()=>window.testPose.inspect().kind==='makehuman'&&document.querySelector('#status').textContent.includes('pose controls'));
 for(const name of ['Hips','Left upper leg (Left hip)','Right upper leg (Right hip)']){
  await page.getByRole('button',{name,exact:true}).click();
  const limits=await page.locator('#sliders input').evaluateAll(inputs=>inputs.map(o=>[o.min,o.max]));
@@ -220,10 +221,10 @@ async function checkRigLimits(){
  console.log((await state()).kind,'hips, chest, head, neck, upper-arm, hand, forearm and lower-leg limits verified');
 }
 await checkRigLimits();
-await page.locator('#ik').check();await page.locator('#drag-axis').selectOption('auto');await page.locator('#markers').check();
+await page.locator('#drag-axis').selectOption('auto');await page.locator('#markers').check();
 initial=await state();p=await point('Left wrist');r=await dragTo(p,80,-110);
-assert(r.down.drag.parents.includes('Left elbow'));assert(r.active.drag.error<144);assert.notDeepStrictEqual(r.after.values['Left elbow'],initial.values['Left elbow']);console.log('weighted IK angles',r.after.values['Left elbow'],r.after.values['Left shoulder']);
-await page.locator('#markers').uncheck();p=await page.evaluate(()=>window.testPose.surface('Right elbow'));r=await dragTo(p,-55,-55);assert.equal(r.down.drag.label,'Right elbow');assert.notDeepStrictEqual(r.after.values['Right shoulder'],r.down.values['Right shoulder']);
+assert.deepStrictEqual(r.down.drag.parents,['Left wrist']);assert.deepStrictEqual(r.after.values['Left elbow'],initial.values['Left elbow']);console.log('MakeHuman automatic drag isolates the selected joint');
+p=await page.evaluate(()=>window.testPose.surface('Right elbow'));r=await dragTo(p,-55,-55);assert.equal(r.down.drag.label,'Right elbow');assert.deepStrictEqual(r.down.drag.parents,['Right elbow']);assert.deepStrictEqual(r.after.values['Right shoulder'],r.down.values['Right shoulder']);
 await page.screenshot({path:output('poser-drag-human.png')});
 await page.locator('#repair').uncheck();download=page.waitForEvent('download');await page.locator('#export').click();file=await download;await file.saveAs(output('poser-drag.stl'));assert(fs.statSync(output('poser-drag.stl')).size>1000);
 console.log('export',file.suggestedFilename(),fs.statSync(output('poser-drag.stl')).size);await openLegacy('cesium');

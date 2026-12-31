@@ -80,6 +80,29 @@ keep = mask > 0
 p, d = points[keep], direction[keep]
 # Fill the anterior deltoid/biceps notch, tapering along and around the arm.
 bridge = upper*np.exp(-((along-.061)/.032)**2)*fade(direction[:, 2], -.15, .8)
+# Smooth muscle envelopes in the mirrored shoulder-to-elbow frame. A circular
+# Gaussian across the arm avoids a seam where the angular coordinate wraps.
+outward = np.array([-axis[1], axis[0], 0.])
+outward /= np.linalg.norm(outward)
+front = np.cross(axis, outward)
+radial = arm / np.maximum(1e-8, np.linalg.norm(arm, axis=1))[:, None]
+lateral, anterior = radial @ outward, radial @ front
+
+
+def envelope(center, length, angle, spread):
+    # Angle runs from the outer arm towards the biceps in radians.
+    facing = lateral*np.cos(angle) + anterior*np.sin(angle)
+    return np.exp(-((along-center)/length)**2 + (facing-1)/spread**2)
+
+
+# The two triceps heads overlap, with the lateral head higher up the arm.
+# The deltoid wraps over the proximal ends of both muscles. Taper off on
+# the inside near the armpit so the chest cannot acquire an arm bulge.
+triceps = .0043*envelope(.112, .063, -.84, .72) + .0038*envelope(.135, .062, -1.98, .72)
+biceps = .006*envelope(.128, .060, 1.53, .78)
+deltoid = .005*envelope(.043, .063, 0, 1.05)
+arm_depth = (triceps+biceps+deltoid)*upper*fade(x, .15, .20)
+
 fields = []
 for sex, number in [('female', 13442), ('male', 13290)]:
     diff = depth(f'{sex}_muscle_{number}', p, d) - depth(sex+'_generic', p, d)
@@ -90,9 +113,12 @@ for sex, number in [('female', 13442), ('male', 13290)]:
     correction = bridge[keep]*(.005 + .9*np.maximum(0, -relief))
     # Remove the overall shrinkage of the muscular proxies from the new layer.
     # Keep the unmodified notch correction for an already muscular surface.
-    for region in (abdomen, upper, legs):
+    for region in (abdomen, legs):
         weights = region[keep]
         relief -= weights * min(0, relief[weights > .8].mean())
+    # Retain the measured notch repair separately for pre-sculpted proxies.
+    arm_ids = upper[keep] > 0
+    relief[arm_ids] = arm_depth[keep][arm_ids] * (.85 if sex == 'female' else 1.)
     fields.extend([relief[:, None]*d, correction[:, None]*d])
     for name, region in [('abdomen', abdomen), ('arm', upper), ('leg', legs)]:
         values = relief[region[keep] > .5]*1000

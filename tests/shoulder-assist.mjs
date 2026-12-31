@@ -2,6 +2,7 @@
 // Use the bundled production skeleton and skin, not a toy armature.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {gunzipSync} from 'node:zlib';
 import * as T from '../vendor/three/build/three.module.js';
 import {createShoulderAssist,createShoulderSurface} from '../shoulder-assist.js';
 
@@ -117,7 +118,14 @@ const shape=fs.readFileSync(new URL('../vendor/bundled/shapes-v2.bin',import.met
 const header=shape.readUInt32LE(0),meta=JSON.parse(shape.subarray(4,4+header).toString());
 const keyStart=4+header,keyBytes=meta.count*12,len=(meta.count+meta.bones.length)*3;
 const keys=new Int32Array(shape.buffer,shape.byteOffset+keyStart,meta.count*3);
-const delta=new Int16Array(shape.buffer,shape.byteOffset+keyStart+keyBytes+meta.targets.indexOf('maleyoung')*len*2,len);
+const target=name=>new Int16Array(shape.buffer,shape.byteOffset+keyStart+keyBytes+meta.targets.indexOf(name)*len*2,len);
+const male=target('maleyoung'),muscle=target('malemaxmuscle');
+const developed=Int32Array.from(male,(v,i)=>v+muscle[i]);
+const pack=gunzipSync(fs.readFileSync(new URL('../vendor/bundled/muscle-layer-v1.bin',import.meta.url)));
+const rows=new Int16Array(pack.buffer,pack.byteOffset,pack.length/2);
+for(let i=0;i<rows.length;i+=13){
+ for(let k=0;k<3;k++)developed[3*rows[i]+k]+=rows[i+7+k];
+}
 const lookup=new Map(meta.skin.map(i=>[keys.subarray(i*3,i*3+3).join(','),i]));
 const key=i=>Array.from(restPositions.subarray(i*3,i*3+3),v=>Math.round(v*100000)).join(',');
 
@@ -142,7 +150,7 @@ function dent(points,rest,pivot,medial,lateral){
   return T.MathUtils.lerp(medial,lateral,t)-silhouette(points,rest,pivot,x);
  }));
 }
-for(const masculine of [0,1]){
+for(const [masculine,delta] of [[0,male],[1,male],[1,developed]]){
  nodes.forEach((n,i)=>{n.position.copy(restNodePositions[i]);n.quaternion.copy(restNodeQuats[i]);});
  joints.forEach(j=>j.values=[0,0,0]);root.updateMatrixWorld(true);
  const shifts=new Map(nodes.map(b=>{
@@ -172,7 +180,7 @@ for(const masculine of [0,1]){
  const medial=silhouette(before,rest,pivot,.48),lateral=silhouette(before,rest,pivot,1.12);
  const oldDent=dent(before,rest,pivot,medial,lateral);
  surface.update([mesh],true);assert.deepEqual(surface.reference(mesh).array,rest);const after=vertices(),newDent=dent(after,rest,pivot,medial,lateral);
- console.log('Wave masculine',(50+masculine*50)+'%: dent (model mm)',(oldDent*1000).toFixed(1),'→',(newDent*1000).toFixed(1));
+ console.log('Wave masculine',(50+masculine*50)+'%'+(delta===developed?' muscular':'')+' dent (model mm)',(oldDent*1000).toFixed(1),'→',(newDent*1000).toFixed(1));
  assert(oldDent>.005&&newDent<oldDent*.6,'Actual Wave shoulder contour must improve by at least 40%');
  for(let i=0;i<after.length;i++){
   assert(after[i].toArray().every(Number.isFinite));

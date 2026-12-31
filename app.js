@@ -432,7 +432,7 @@ function addMuscleLayer(details,rig,gender,build,muscle){
  const strength=rig.muscleLayer/100/100000;
  const relief=sculpted?0:strength*(.6+.4*muscle)*(1-.7*T.MathUtils.smoothstep(build,.5,1));
  // On a sculpted proxy only repair its own shoulder, independent of Build.
- const correction=sculpted?strength:relief;
+ const correction=sculpted?strength:0;
  for(let i=0;i<musclePack.length;i+=13){
   const offset=3*musclePack[i];
   for(let k=0;k<3;k++){

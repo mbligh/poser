@@ -90,7 +90,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
     const input=document.querySelector('#shape-'+id);
     input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}));
    };
-   function peak(arm){
+   function peak(arm,side=1){
     const edges=new Map(),index=restIndex.array;
     let max=0;
     for(let i=0;i<index.length;i+=3){
@@ -100,7 +100,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
      for(let k=0;k<3;k++){
       const u=ids[k],v=ids[(k+1)%3],key=Math.min(u,v)*base.length+Math.max(u,v);
       const [x,y,z]=[0,1,2].map(j=>(base[3*u+j]+base[3*v+j])/2);
-      if(!(arm?x>.217&&x<.30&&y>.36&&y<.52&&z<.035:x>.03&&x<.135&&y>.365&&y<.46&&z>.12))continue;
+      if(!(arm?side*x>.217&&side*x<.30&&y>.36&&y<.52&&z<.035:x>.03&&x<.135&&y>.365&&y<.46&&z>.12))continue;
       if(edges.has(key))max=Math.max(max,n.angleTo(edges.get(key)));
       edges.set(key,n);
      }
@@ -111,9 +111,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
    set('muscle',100);set('muscle-layer',100);
    for(const gender of [100,0]){
     set('gender',gender);
-    const before=points.slice(),peakBefore=peak(gender===100);
+    const before=points.slice(),arms=[peak(true),peak(true,-1)],chest=peak(false);
     set('elasticity',100);
-    result.push([peakBefore,peak(gender===100)]);
+    result.push({gender,arms,soft:[peak(true),peak(true,-1)],chest:[chest,peak(false)]});
     set('elasticity',0);
     if(!points.every((v,i)=>v===before[i]))throw Error('Elasticity reset drift');
    }
@@ -134,7 +134,12 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
    return result;
   });
   console.log('Peak fold angles before/after elasticity',folds);
-  for(const [before,after] of folds)assert(after<before*.9);
+  // The old arm relief peaked at 48 degrees on both figures. The rounded
+  // layer must pass even with elasticity off, including the mirrored arm.
+  for(const {gender,arms,soft,chest} of folds){
+   for(const angle of [...arms,...soft])assert(angle>0&&angle<39,angle);
+   if(!gender)assert(chest[1]<chest[0]*.9);
+  }
   await page.locator('#shape-muscle-layer').fill('65');
   await page.locator('#shape-elasticity').fill('80');
   await preset.selectOption('Human');

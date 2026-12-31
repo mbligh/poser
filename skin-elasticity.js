@@ -207,6 +207,36 @@ export function relaxMedialScapula(rig,layers,details,strength){
  }
 }
 
+// Fit a quadratic surface in the tangent coordinates (u,y) with height
+// along the specified XZ direction. Pivot the small weighted least-squares
+// system; the frontal case (nx=0,nz=1) is ordinary depth fitting.
+function fitFacePatch(input,i,samples,radius,nx,nz){
+ const k=3*i,m=Array.from({length:6},()=>new Float64Array(7));
+ let n=0;
+ for(const j of samples){
+  const a=3*j,dx=input[a]-input[k],dz=input[a+2]-input[k+2],
+   x=(nz*dx-nx*dz)/radius,y=(input[a+1]-input[k+1])/radius,z=nx*dx+nz*dz,r2=x*x+y*y;
+  if(r2>2.25||Math.abs(z)>.032)continue;
+  const w=Math.exp(-1.5*r2)*(i===j?.25:1),v=[1,x,y,x*x,x*y,y*y];
+  for(let r=0;r<6;r++){
+   for(let c=0;c<6;c++)m[r][c]+=w*v[r]*v[c];
+   m[r][6]+=w*v[r]*z;
+  }
+  n++;
+ }
+ if(n<10)return null;
+ for(let c=0;c<6;c++){
+  let pivot=c;for(let r=c+1;r<6;r++)if(Math.abs(m[r][c])>Math.abs(m[pivot][c]))pivot=r;
+  if(Math.abs(m[pivot][c])<1e-7)return null;
+  [m[c],m[pivot]]=[m[pivot],m[c]];
+  const d=m[c][c];for(let j=c;j<7;j++)m[c][j]/=d;
+  for(let r=0;r<6;r++)if(r!==c){
+   const f=m[r][c];for(let j=c;j<7;j++)m[r][j]-=f*m[c][j];
+  }
+ }
+ return m[0][6];
+}
+
 // HM08 has fine surface ridges across the cheeks and forehead even at
 // the unmodified middle Gender setting. Fit a local quadratic depth
 // surface to the actual shaped cheek/forehead. A curved fit preserves
@@ -280,36 +310,11 @@ export function relaxFace(rig,layers,details){
   let p=base[j]+details[j];for(const [delta,w] of layers)p+=delta[j]*w;
   input[j]=p;
  }
- // Solve the six-coefficient weighted least-squares fit with pivoting.
  // Read all samples before writing so repeated evaluations cannot accumulate.
  const corrections=[new Map(),new Map(),new Map()];
  for(const {i,mask,samples,radius,candidate} of patches){
-  const k=3*i,m=Array.from({length:6},()=>new Float64Array(7));
-  let n=0;
-  for(const j of samples){
-   const a=3*j,x=(input[a]-input[k])/radius,y=(input[a+1]-input[k+1])/radius,z=input[a+2]-input[k+2],r2=x*x+y*y;
-   if(r2>2.25||Math.abs(z)>.032)continue;
-   const w=Math.exp(-1.5*r2)*(i===j?.25:1),v=[1,x,y,x*x,x*y,y*y];
-   for(let r=0;r<6;r++){
-    for(let c=0;c<6;c++)m[r][c]+=w*v[r]*v[c];
-    m[r][6]+=w*v[r]*z;
-   }
-   n++;
-  }
-  if(n<10)continue;
-  let valid=true;
-  for(let c=0;c<6;c++){
-   let pivot=c;for(let r=c+1;r<6;r++)if(Math.abs(m[r][c])>Math.abs(m[pivot][c]))pivot=r;
-   if(Math.abs(m[pivot][c])<1e-7){valid=false;break;}
-   [m[c],m[pivot]]=[m[pivot],m[c]];
-   const d=m[c][c];for(let j=c;j<7;j++)m[c][j]/=d;
-   for(let r=0;r<6;r++)if(r!==c){
-    const f=m[r][c];for(let j=c;j<7;j++)m[r][j]-=f*m[c][j];
-   }
-  }
-  // Depth only: preserve the frontal silhouette, landmark spacing and
-  // cheekbone width, and cap the correction at 1.5 mm.
-  if(valid)corrections[candidate].set(i,mask*MathUtils.clamp(m[0][6]*.80,-.0015,.0015));
+  const value=fitFacePatch(input,i,samples,radius,0,1);
+  if(value!==null)corrections[candidate].set(i,mask*MathUtils.clamp(value*.80,-.0015,.0015));
  }
  function sharpness(pairs,correction,scale){
   function normal([a,b,c]){
@@ -338,6 +343,103 @@ export function relaxFace(rig,layers,details){
   const divisor=Math.max(1,weights.reduce((a,b)=>a+b,0));
   for(let k=0;k<candidates.length;k++)for(const [i,d] of candidates[k])
    details[3*i+2]+=weights[k]*d/divisor;
+ }
+}
+
+// Extend the feature-preserving facial fit into the medial cheek next
+// to the nose and the curved temple just outside/above the eye socket.
+export function relaxFaceTransitions(rig,layers,details){
+ if(!rig.restIndex||!rig.indices)return;
+ const {count,base,restIndex,indices}=rig;
+ if(!rig.faceTransitionPatch){
+  const graph=rig.posteriorPatch?.graph||rig.elasticGraph?.graph||neighbors(restIndex.array,indices,count);
+  const eyes=new Set();
+  for(const group of rig.restGroups||[])if(group.materialIndex===1)
+   for(let i=group.start;i<group.start+group.count;i++)eyes.add(indices[restIndex.getX(i)]);
+  const patches=[],active=new Set();
+  for(let i=0;i<count;i++){
+   if(!graph[i].length||eyes.has(i))continue;
+   const k=3*i,x=Math.abs(base[k]),y=base[k+1],z=base[k+2],sign=Math.sign(base[k]);
+   // Keep the alar rim, nostrils, nasal bridge and inner eye corner.
+   // The lower inner cheek only receives relief farther from the nostril.
+   const nasal=fade(x,.014,.023)*(1-fade(x,.029,.043))
+    *fade(y,.689,.701)*(1-fade(y,.712,.721))*fade(z,.129,.137)*(1-fade(z,.150,.159));
+   // Lateral forehead and temple, above the outside of the orbital rim.
+   const temple=fade(x,.047,.057)*(1-fade(x,.070,.079))
+    *fade(y,.725,.740)*(1-fade(y,.779,.800))*fade(z,.060,.086)*(1-fade(z,.130,.142));
+   if(!nasal&&!temple)continue;
+   const region=temple>0?1:0,mask=Math.max(nasal,temple);
+   const ring=new Set([i]);
+   for(let pass=0;pass<4;pass++)for(const id of [...ring])for(const j of graph[id])ring.add(j);
+   const samples=[...ring].filter(j=>{
+    const a=3*j,X=Math.abs(base[a]),Y=base[a+1],Z=base[a+2];
+    if(eyes.has(j)||Math.sign(base[a])!==sign)return false;
+    return region===0?X>.012&&X<.050&&Y>.685&&Y<.723&&Z>.127&&Z<.160:
+     X>.043&&X<.083&&Y>.721&&Y<.807&&Z>.055&&Z<.145;
+   });
+   if(samples.length<10)continue;
+   // Surface orientation is steep at the temple; fit in a tangent frame
+   // instead of treating all its sides as a frontal height field.
+   const nx=region===1?sign*.83:0,nz=region===1?Math.sqrt(1-.83*.83):1;
+   for(const [c,radius] of (region===0?[[0,.011],[1,.016]]:[[2,.014],[3,.021]]))
+    patches.push({i,mask,samples,nx,nz,c,radius,region});
+   active.add(i);for(const j of samples)active.add(j);
+  }
+  const edgePairs=[[],[]],seen=new Map();
+  for(let n=0;n<restIndex.count;n+=3){
+   const tri=[0,1,2].map(k=>indices[restIndex.getX(n+k)]);
+   if(tri.some(id=>id==null||eyes.has(id)))continue;
+   for(let k=0;k<3;k++){
+    const a=tri[k],b=tri[(k+1)%3],x=Math.abs((base[3*a]+base[3*b])/2),
+     y=(base[3*a+1]+base[3*b+1])/2,z=(base[3*a+2]+base[3*b+2])/2;
+    const region=x>.019&&x<.035&&y>.697&&y<.714&&z>.135&&z<.153?0:
+     x>.054&&x<.072&&y>.738&&y<.785&&z>.086&&z<.133?1:-1;
+    if(region<0)continue;
+    const key=Math.min(a,b)+':'+Math.max(a,b);
+    if(seen.has(key)){
+     const other=seen.get(key);edgePairs[region].push([other,tri]);
+     for(const id of [...other,...tri])active.add(id);
+    }else seen.set(key,tri);
+   }
+  }
+  rig.faceTransitionPatch={patches,active:[...active],edgePairs};
+ }
+ const {patches,active,edgePairs}=rig.faceTransitionPatch;
+ const input=new Float64Array(3*count);
+ for(const i of active)for(let k=0;k<3;k++){
+  const j=3*i+k;
+  let p=base[j]+details[j];for(const [delta,w] of layers)p+=delta[j]*w;
+  input[j]=p;
+ }
+ const corrections=Array.from({length:4},()=>new Map());
+ for(const {i,mask,samples,nx,nz,c,radius,region} of patches){
+  const value=fitFacePatch(input,i,samples,radius,nx,nz);
+  if(value===null)continue;
+  const d=mask*MathUtils.clamp(value*.85,region===0?-.0013:-.001,region===0?.0013:.001);
+  corrections[c].set(i,[d*nx,d*nz]);
+ }
+ function sharpness(pairs,correction){
+  function normal(tri){
+   const p=tri.map(i=>{const [dx,dz]=correction.get(i)||[0,0];return [input[3*i]+dx,input[3*i+1],input[3*i+2]+dz];});
+   const ux=p[1][0]-p[0][0],uy=p[1][1]-p[0][1],uz=p[1][2]-p[0][2],
+    vx=p[2][0]-p[0][0],vy=p[2][1]-p[0][1],vz=p[2][2]-p[0][2];
+   const x=uy*vz-uz*vy,y=uz*vx-ux*vz,z=ux*vy-uy*vx,l=Math.hypot(x,y,z);
+   return l>1e-12?[x/l,y/l,z/l]:null;
+  }
+  const values=[];
+  for(const [a,b] of pairs){
+   const u=normal(a),v=normal(b);if(u&&v)values.push(1-MathUtils.clamp(u[0]*v[0]+u[1]*v[1]+u[2]*v[2],-1,1));
+  }
+  values.sort((a,b)=>a-b);
+  return values.length?values[Math.floor(.95*(values.length-1))]:0;
+ }
+ for(let region=0;region<2;region++){
+  const pairs=edgePairs[region],candidates=corrections.slice(2*region,2*region+2),baseline=sharpness(pairs,new Map());
+  const weights=candidates.map(c=>pairs.length>20?fade((baseline-sharpness(pairs,c))/Math.max(baseline,1e-8),0,.02):0);
+  const divisor=Math.max(1,weights.reduce((a,b)=>a+b,0));
+  for(let k=0;k<candidates.length;k++)for(const [i,[dx,dz]] of candidates[k]){
+   details[3*i]+=weights[k]*dx/divisor;details[3*i+2]+=weights[k]*dz/divisor;
+  }
  }
 }
 

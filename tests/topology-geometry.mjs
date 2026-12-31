@@ -9,7 +9,7 @@ import {detailedTopology} from '../detailed-topology.js';
 import {abdominalProfiles,abdominalSample,abdominalWeights} from '../anatomical-shape.js';
 import {snapshotGLB,posedPoints,disposeGLBSnapshot} from '../glb-export.js';
 import {smoothBody} from '../surface-detail.js';
-import {relaxPosteriorShoulder,relaxShoulderContours,relaxMedialScapula,relaxFace} from '../skin-elasticity.js';
+import {relaxPosteriorShoulder,relaxShoulderContours,relaxMedialScapula,relaxFace,relaxFaceTransitions} from '../skin-elasticity.js';
 
 const read=p=>readFileSync(new URL('../vendor/bundled/'+p,import.meta.url));
 globalThis.fetch=async url=>new Response(read(url.split('bundled/')[1]));
@@ -283,7 +283,7 @@ for(const gender of [0,50,100]){
 // Compare the actual detailed facial triangles across the Gender range.
 // The 95th percentile of adjacent-face angles measures the sharper
 // geometric ridges, not broad curvature or texture/lighting.
-const faceEdges={cheek:[],forehead:[]},faceIndices=dg.index.array,faceRefs=dg.userData.skinRefs;
+const faceEdges={cheek:[],forehead:[],nasal:[],temple:[]},faceIndices=dg.index.array,faceRefs=dg.userData.skinRefs;
 const seenFaceEdges=new Map();
 for(let i=0;i<faceIndices.length;i+=3)for(let k=0;k<3;k++){
  const a=faceRefs[faceIndices[i+k]],b=faceRefs[faceIndices[i+(k+1)%3]];
@@ -291,10 +291,13 @@ for(let i=0;i<faceIndices.length;i+=3)for(let k=0;k<3;k++){
  const [sx,y,z]=coords[a].map((v,j)=>(v+coords[b][j])*.5),x=Math.abs(sx);
  const region=x>.033&&x<.058&&y>.685&&y<.709&&z>.116?'cheek':
   y>.758&&y<.815&&x<.056&&z>.105?'forehead':null;
- if(!region)continue;
- const key=Math.min(a,b)+':'+Math.max(a,b);
- if(seenFaceEdges.has(key))faceEdges[region].push([seenFaceEdges.get(key),i]);
- else seenFaceEdges.set(key,i);
+ const transition=x>.019&&x<.035&&y>.697&&y<.714&&z>.135&&z<.153?'nasal':
+  x>.054&&x<.072&&y>.738&&y<.785&&z>.086&&z<.133?'temple':null;
+ for(const name of [region,transition])if(name){
+  const key=name+':'+Math.min(a,b)+':'+Math.max(a,b);
+  if(seenFaceEdges.has(key))faceEdges[name].push([seenFaceEdges.get(key),i]);
+  else seenFaceEdges.set(key,i);
+ }
 }
 function faceNormals(points){
  const a=new T.Vector3(),b=new T.Vector3(),c=new T.Vector3(),out=[];
@@ -350,6 +353,34 @@ for(const gender of [0,50,100]){
    assert(Math.abs(after[3*i+k]-before[3*i+k]-d)<2e-6);
   }
  }
+ const prev=details.slice();relaxFaceTransitions(rig,[[target,1e-5]],details);
+ const refined=fit(details),C=faceNormals(refined),again=prev.slice();
+ relaxFaceTransitions(rig,[[target,1e-5]],again);assert.deepEqual(details,again);
+ let nasalCount=0,templeCount=0;
+ for(let i=0;i<count;i++){
+  const j=3*i,x=Math.abs(base[j]),y=base[j+1],z=base[j+2];
+  const dx=details[j]-prev[j],dy=details[j+1]-prev[j+1],dz=details[j+2]-prev[j+2];
+  assert.equal(dy,0);
+  if(!dx&&!dz)continue;
+  assert(!eyeIds.has(i));assert(Math.hypot(dx,dz)<=.001300001);
+  if(x>.014&&x<.043&&y>.689&&y<.721&&z>.129&&z<.159){assert.equal(dx,0);nasalCount++;}
+  else {assert(x>.047&&x<.079&&y>.725&&y<.800&&z>.060&&z<.142);templeCount++;}
+ }
+ assert(nasalCount>20&&templeCount>20);
+ for(let i=0;i<faceIndices.length;i+=3)assert(B[i].dot(C[i])>=-1e-6,'Transition smoothing must not flip triangles');
+ for(const region of ['nasal','temple']){
+  const a=facialRoughness(B,region),b=facialRoughness(C,region);
+  console.log('Face transition',gender,region,'95th percentile',a.toFixed(2),'→',b.toFixed(2));
+  assert(b<a,'Transition roughness must decrease on detailed mesh');
+ }
+ for(let i=0;i<dg.attributes.position.count;i++){
+  const ref=dg.userData.skinRefs[i];if(ref>=detail.refs.length)continue;
+  for(let k=0;k<3;k++){
+   const d=detail.refs[ref].reduce((sum,j,n)=>sum+detail.weights[ref][n]*(details[3*j+k]-prev[3*j+k]),0);
+   assert(Math.abs(refined[3*i+k]-after[3*i+k]-d)<2e-6);
+  }
+ }
+
 }
 rig.points=base.slice();rig.values=[50,50,50,50,0,0,0,0];rig.muscleLayer=0;dense.userData.fitTopology();
 assert.deepEqual(dg.attributes.position.array,neutralDense);

@@ -280,8 +280,17 @@ elbow = np.array([.312936, .349319, .013201])
 wrist = np.array([.431185, .245181, .175655])
 forearm_axis = wrist-elbow
 knee_axis = (knee-hip)/np.linalg.norm(knee-hip)+(ankle-knee)/np.linalg.norm(ankle-knee)
-support = (joint_band(knee, knee_axis, .098, .036, .105, fade(x, .05, .09))
-           + joint_band(ankle, ankle-knee, .087, .042, .072, fade(y, -.795, -.749))
+# The posterior knee is framed by the hamstring and gastrocnemius tendons.
+# Keep the central popliteal hollow, but soften the side-view pinch with a
+# modest rear-biased radial allowance. The ankle has little muscle belly;
+# strengthen its circumferential connective-tissue allowance instead.
+knee_band = joint_band(knee, knee_axis, .098, 1, .105, fade(x, .05, .09))
+knee_unit = knee_band / np.maximum(1e-8, np.linalg.norm(knee_band, axis=1))[:, None]
+posterior_knee_support = .075*knee_band*fade(-knee_unit[:, 2], .20, .90)[:, None]
+ankle_band = joint_band(ankle, ankle-knee, .087, 1, .072, fade(y, -.795, -.749))
+ankle_support = .085*ankle_band
+support = (.036*knee_band + posterior_knee_support
+           + ankle_support
            + joint_band(wrist, forearm_axis, .065, .045, .055, fade(x, .34, .40))
            + joint_band(elbow, forearm_axis+axis*.16, .078, .024, .070, fade(x, .24, .28)))
 # A smaller bulk contribution supports the posterior fold even with the

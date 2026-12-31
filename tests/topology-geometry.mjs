@@ -9,7 +9,7 @@ import {detailedTopology} from '../detailed-topology.js';
 import {abdominalProfiles,abdominalSample,abdominalWeights} from '../anatomical-shape.js';
 import {snapshotGLB,posedPoints,disposeGLBSnapshot} from '../glb-export.js';
 import {smoothBody} from '../surface-detail.js';
-import {relaxPosteriorShoulder,relaxShoulderContours,relaxMedialScapula} from '../skin-elasticity.js';
+import {relaxPosteriorShoulder,relaxShoulderContours,relaxMedialScapula,relaxFace} from '../skin-elasticity.js';
 
 const read=p=>readFileSync(new URL('../vendor/bundled/'+p,import.meta.url));
 globalThis.fetch=async url=>new Response(read(url.split('bundled/')[1]));
@@ -276,6 +276,77 @@ for(const gender of [0,50,100]){
   const ref=dg.userData.skinRefs[i];if(ref>=detail.refs.length)continue;
   for(let k=0;k<3;k++){
    const d=detail.refs[ref].reduce((sum,j,n)=>sum+detail.weights[ref][n]*(details[3*j+k]-prev[3*j+k]),0);
+   assert(Math.abs(after[3*i+k]-before[3*i+k]-d)<2e-6);
+  }
+ }
+}
+// Compare the actual detailed facial triangles across the Gender range.
+// The 95th percentile of adjacent-face angles measures the sharper
+// geometric ridges, not broad curvature or texture/lighting.
+const faceEdges={cheek:[],forehead:[]},faceIndices=dg.index.array,faceRefs=dg.userData.skinRefs;
+const seenFaceEdges=new Map();
+for(let i=0;i<faceIndices.length;i+=3)for(let k=0;k<3;k++){
+ const a=faceRefs[faceIndices[i+k]],b=faceRefs[faceIndices[i+(k+1)%3]];
+ if(!coords[a]||!coords[b])continue;
+ const [sx,y,z]=coords[a].map((v,j)=>(v+coords[b][j])*.5),x=Math.abs(sx);
+ const region=x>.033&&x<.058&&y>.685&&y<.709&&z>.116?'cheek':
+  y>.758&&y<.815&&x<.056&&z>.105?'forehead':null;
+ if(!region)continue;
+ const key=Math.min(a,b)+':'+Math.max(a,b);
+ if(seenFaceEdges.has(key))faceEdges[region].push([seenFaceEdges.get(key),i]);
+ else seenFaceEdges.set(key,i);
+}
+function faceNormals(points){
+ const a=new T.Vector3(),b=new T.Vector3(),c=new T.Vector3(),out=[];
+ for(let i=0;i<faceIndices.length;i+=3){
+  a.fromArray(points,3*faceIndices[i]);b.fromArray(points,3*faceIndices[i+1]);c.fromArray(points,3*faceIndices[i+2]);
+  out[i]=b.sub(a).cross(c.sub(a)).normalize().clone();
+ }
+ return out;
+}
+function facialRoughness(normals,region){
+ const values=faceEdges[region].map(([a,b])=>normals[a].angleTo(normals[b])*180/Math.PI).sort((a,b)=>a-b);
+ assert(values.length>100);return values[Math.floor(.95*(values.length-1))];
+}
+for(const gender of [0,50,100]){
+ const target=gender===50?new Int16Array(length):new Int16Array(pack.buffer,pack.byteOffset+4+offset+count*12+targets.indexOf(gender?'maleyoung':'femaleyoung')*length*2,length);
+ const details=new Float64Array(length);
+ rig.values=[gender,50,50,50,0,0,0,0];rig.muscleLayer=0;
+ const fit=d=>{rig.points=base.map((v,i)=>v+target[i]/1e5+d[i]);dense.userData.fitTopology();return dg.attributes.position.array.slice();};
+ const before=fit(details);
+ relaxFace(rig,[[target,1e-5]],details);
+ const after=fit(details),repeat=new Float64Array(length);
+ relaxFace(rig,[[target,1e-5]],repeat);assert.deepEqual(details,repeat);
+ let changed=0,boneMax=0;
+ for(let i=0;i<details.length;i++){
+  const d=details[i];if(!d)continue;
+  const j=i-2,x=Math.abs(base[j]),y=base[j+1],z=base[j+2];
+  assert(i<count*3&&i%3===2&&Math.abs(d)<=.001500001);
+  assert((x>.023&&x<.070&&y>.675&&y<.721&&z>.093)||(x<.074&&y>.744&&y<.835&&z>.070));
+  if(x>.047&&x<.063&&y>.710&&y<.720)boneMax=Math.max(boneMax,Math.abs(d));
+  changed++;
+ }
+ assert(changed>200);assert(boneMax<.0005);
+ const eyeIds=new Set();
+ for(const group of rig.restGroups.filter(g=>g.materialIndex===1))
+  for(let i=group.start;i<group.start+group.count;i++)eyeIds.add(indices[rig.restIndex.getX(i)]);
+ for(const id of eyeIds)assert.equal(details[3*id+2],0);
+ const A=faceNormals(before),B=faceNormals(after);
+ for(let i=0;i<faceIndices.length;i+=3)
+  assert(A[i].dot(B[i])>=-1e-6,'Face smoothing must not flip triangles');
+ for(const region of ['cheek','forehead']){
+  const a=facialRoughness(A,region),b=facialRoughness(B,region);
+  console.log('Face',gender,region,'95th percentile',a.toFixed(2),'→',b.toFixed(2),'cheekbone max mm',(boneMax*1000).toFixed(2));
+  if(gender===50)assert(b<a*.93);
+  else if(gender===0&&region==='forehead')assert(b<=a+1e-6);
+  else assert(b<a);
+ }
+ assert.deepEqual(fit(new Float64Array(length)),before);
+ // Detailed added vertices inherit exactly the canonical correction.
+ for(let i=0;i<dg.attributes.position.count;i++){
+  const ref=dg.userData.skinRefs[i];if(ref>=detail.refs.length)continue;
+  for(let k=0;k<3;k++){
+   const d=detail.refs[ref].reduce((sum,j,n)=>sum+detail.weights[ref][n]*details[3*j+k],0);
    assert(Math.abs(after[3*i+k]-before[3*i+k]-d)<2e-6);
   }
  }

@@ -207,6 +207,140 @@ export function relaxMedialScapula(rig,layers,details,strength){
  }
 }
 
+// HM08 has fine surface ridges across the cheeks and forehead even at
+// the unmodified middle Gender setting. Fit a local quadratic depth
+// surface to the actual shaped cheek/forehead. A curved fit preserves
+// broad form and is insensitive to irregular triangle/vertex spacing.
+export function relaxFace(rig,layers,details){
+ if(!rig.restIndex||!rig.indices)return;
+ const {count,base,restIndex,indices}=rig;
+ if(!rig.facePatch){
+  const graph=rig.posteriorPatch?.graph||rig.elasticGraph?.graph||neighbors(restIndex.array,indices,count);
+  const eyes=new Set();
+  for(const group of rig.restGroups||[])if(group.materialIndex===1)
+   for(let i=group.start;i<group.start+group.count;i++)eyes.add(indices[restIndex.getX(i)]);
+  const patches=[],active=new Set();
+  for(let i=0;i<count;i++){
+   if(!graph[i].length||eyes.has(i))continue;
+   const k=3*i,x=Math.abs(base[k]),y=base[k+1],z=base[k+2];
+   // Keep the lower eyelid, nose, lips, mouth corners, ear and jaw intact.
+   // A softer weight over the upper outer cheek retains the zygomatic arch.
+   const cheek=fade(x,.023,.034)*(1-fade(x,.058,.070))
+    *fade(y,.675,.686)*(1-fade(y,.709,.721))*fade(z,.093,.116)
+    *(1-.72*fade(x,.043,.055)*fade(y,.700,.712));
+   const forehead=fade(y,.744,.758)*(1-fade(y,.817,.835))
+    *(1-fade(x,.056,.074))*fade(z,.070,.105);
+   const mask=Math.max(cheek,forehead);
+   if(!mask)continue;
+   const ring=new Set([i]);
+   for(let pass=0;pass<4;pass++)for(const id of [...ring])for(const j of graph[id])ring.add(j);
+   // Sample only the same facial region, excluding eyeballs, eyelids,
+   // nose, mouth and the steep temple surface beyond the patch.
+   const samples=[...ring].filter(j=>{
+    const a=3*j,X=Math.abs(base[a]),Y=base[a+1],Z=base[a+2];
+    if(eyes.has(j))return false;
+    return forehead>0?Y>.740&&Y<.84&&Z>.070:
+     X>.022&&X<.073&&Y>.672&&Y<.723&&Z>.092&&Math.sign(base[a])===Math.sign(base[k]);
+   });
+   if(samples.length<10)continue;
+   if(forehead>0){
+    // Two short-scale fits handle different forehead vertex density
+    // across the gender morphs without a hard gender-dependent switch.
+    patches.push({i,mask,samples,radius:.012,candidate:1},{i,mask,samples,radius:.015,candidate:2});
+   }else patches.push({i,mask,samples,radius:.020,candidate:0});
+   active.add(i);for(const j of samples)active.add(j);
+  }
+  // Compare the candidate to the actual canonical surface in each region.
+  // A face that is already smooth should not acquire new ridges just
+  // because a different gender has them.
+  const edgePairs=[[],[]],seen=new Map();
+  for(let n=0;n<restIndex.count;n+=3){
+   const tri=[0,1,2].map(k=>indices[restIndex.getX(n+k)]);
+   if(tri.some(id=>id==null||eyes.has(id)))continue;
+   for(let k=0;k<3;k++){
+    const a=tri[k],b=tri[(k+1)%3],x=Math.abs((base[3*a]+base[3*b])/2),
+     y=(base[3*a+1]+base[3*b+1])/2,z=(base[3*a+2]+base[3*b+2])/2;
+    const region=x>.033&&x<.058&&y>.685&&y<.709&&z>.116?0:
+     y>.758&&y<.815&&x<.056&&z>.105?1:-1;
+    if(region<0)continue;
+    const key=Math.min(a,b)+':'+Math.max(a,b);
+    if(seen.has(key)){
+     const other=seen.get(key);
+     edgePairs[region].push([other,tri]);
+     for(const id of [...other,...tri])active.add(id);
+    }else seen.set(key,tri);
+   }
+  }
+  rig.facePatch={patches,active:[...active],edgePairs};
+ }
+ const {patches,active,edgePairs}=rig.facePatch;
+ const input=new Float64Array(3*count);
+ for(const i of active)for(let k=0;k<3;k++){
+  const j=3*i+k;
+  let p=base[j]+details[j];for(const [delta,w] of layers)p+=delta[j]*w;
+  input[j]=p;
+ }
+ // Solve the six-coefficient weighted least-squares fit with pivoting.
+ // Read all samples before writing so repeated evaluations cannot accumulate.
+ const corrections=[new Map(),new Map(),new Map()];
+ for(const {i,mask,samples,radius,candidate} of patches){
+  const k=3*i,m=Array.from({length:6},()=>new Float64Array(7));
+  let n=0;
+  for(const j of samples){
+   const a=3*j,x=(input[a]-input[k])/radius,y=(input[a+1]-input[k+1])/radius,z=input[a+2]-input[k+2],r2=x*x+y*y;
+   if(r2>2.25||Math.abs(z)>.032)continue;
+   const w=Math.exp(-1.5*r2)*(i===j?.25:1),v=[1,x,y,x*x,x*y,y*y];
+   for(let r=0;r<6;r++){
+    for(let c=0;c<6;c++)m[r][c]+=w*v[r]*v[c];
+    m[r][6]+=w*v[r]*z;
+   }
+   n++;
+  }
+  if(n<10)continue;
+  let valid=true;
+  for(let c=0;c<6;c++){
+   let pivot=c;for(let r=c+1;r<6;r++)if(Math.abs(m[r][c])>Math.abs(m[pivot][c]))pivot=r;
+   if(Math.abs(m[pivot][c])<1e-7){valid=false;break;}
+   [m[c],m[pivot]]=[m[pivot],m[c]];
+   const d=m[c][c];for(let j=c;j<7;j++)m[c][j]/=d;
+   for(let r=0;r<6;r++)if(r!==c){
+    const f=m[r][c];for(let j=c;j<7;j++)m[r][j]-=f*m[c][j];
+   }
+  }
+  // Depth only: preserve the frontal silhouette, landmark spacing and
+  // cheekbone width, and cap the correction at 1.5 mm.
+  if(valid)corrections[candidate].set(i,mask*MathUtils.clamp(m[0][6]*.80,-.0015,.0015));
+ }
+ function sharpness(pairs,correction,scale){
+  function normal([a,b,c]){
+   const az=input[3*a+2]+scale*(correction.get(a)||0);
+   const ux=input[3*b]-input[3*a],uy=input[3*b+1]-input[3*a+1],uz=input[3*b+2]+scale*(correction.get(b)||0)-az;
+   const vx=input[3*c]-input[3*a],vy=input[3*c+1]-input[3*a+1],vz=input[3*c+2]+scale*(correction.get(c)||0)-az;
+   const x=uy*vz-uz*vy,y=uz*vx-ux*vz,z=ux*vy-uy*vx,l=Math.hypot(x,y,z);
+   return l>1e-12?[x/l,y/l,z/l]:null;
+  }
+  const values=[];
+  for(const [a,b] of pairs){
+   const u=normal(a),v=normal(b);if(!u||!v)continue;
+   values.push(1-MathUtils.clamp(u[0]*v[0]+u[1]*v[1]+u[2]*v[2],-1,1));
+  }
+  values.sort((a,b)=>a-b);
+  return values.length?values[Math.floor(.95*(values.length-1))]:0;
+ }
+ for(let region=0;region<2;region++){
+  const pairs=edgePairs[region],candidates=region===0?[corrections[0]]:corrections.slice(1);
+  const baseline=sharpness(pairs,candidates[0],0);
+  // Smoothly weight only fits that reduce the actual sharp angles.
+  // Dividing by at least one preserves a continuous result as the
+  // Gender slider moves; already smooth regions receive no correction.
+  const weights=candidates.map(c=>pairs.length>20?
+   fade((baseline-sharpness(pairs,c,1))/Math.max(baseline,1e-8),0,.02):1);
+  const divisor=Math.max(1,weights.reduce((a,b)=>a+b,0));
+  for(let k=0;k<candidates.length;k++)for(const [i,d] of candidates[k])
+   details[3*i+2]+=weights[k]*d/divisor;
+ }
+}
+
 // Work in the chest frame so moving the whole figure has no effect. Sample
 // the posed displacement before applying the existing contour lift.
 const cache=new WeakMap();

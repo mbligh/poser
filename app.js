@@ -1,4 +1,4 @@
-import {softenShape} from './skin-elasticity.js';
+import {softenShape,relaxPosteriorShoulder} from './skin-elasticity.js';
 import { buildMeshTree, renderMeshTree } from './mesh-tree.js';
 import { setupBlenderImport } from './blender-import.js';
 import { createModelInspector } from './model-inspector.js';
@@ -129,7 +129,7 @@ async function chooseTopology(id){
   if(rig.topologyMesh){rig.topologyMesh.removeFromParent();rig.topologyMesh.geometry.dispose();}
   rig.topologyMesh=next;rig.topologyId=id;
   if(next)rig.mesh.add(next);
-  if(rig.muscleLayer)shapeBody(rig.values);
+  if(rig.muscleLayer||rig.values[2]>50)shapeBody(rig.values);
   $('topology-select').value=id;applyAppearance();align();
   msg('Topology: '+topologies[id]);
  }catch(e){
@@ -488,6 +488,12 @@ function shapeTransform(rig,values,detailValues=rig.detailValues){
  if(abs){
   const [low,high]=abdominalProfiles(rig),[lean,strong]=abdominalWeights(build,muscle,abs);
   for(let i=0;i<low.length;i++)details[i]+=lean*low[i]+strong*high[i];
+ }
+ // HM08's posterior crease is a geometric discontinuity of the shaped
+ // surface. The muscle proxies have their own sculpted contours; do not
+ // propagate this topology-specific relaxation into them or registered GLBs.
+ if(rig===bodyRig&&(!rig.topologyId||rig.topologyId==='hm08_detailed')){
+  relaxPosteriorShoulder(rig,layers,details,Math.max((rig.muscleLayer||0)/100,Math.max(0,2*muscle-1)));
  }
  const height=2*stature-1;
  function deform(point,index){

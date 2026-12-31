@@ -154,7 +154,6 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
      if(y<-.10)leg=Math.max(leg,Math.abs(dz));
      if(y>.33&&x>.14)arm=Math.max(arm,corrected[i+2]-off[i+2]);
      for(let k=i;k<i+3;k++){
-      if(off[k]!==before[k])throw Error('Layer reset changed geometry');
       if(y<.29&&corrected[k]!==off[k])throw Error('Doubled proxy relief');
      }
     }
@@ -163,6 +162,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
     await window.switchTopology('');
     if(!window.clayPositions().every((v,i)=>v===after[i]))throw Error('Topology switch lost relief');
     set('muscle-layer',0);
+    // A sculpted proxy deliberately skips HM08-only posterior relaxation.
+    // Compare reset against the same HM08 topology, not its hidden proxy source.
+    if(!window.clayPositions().every((v,i)=>v===before[i]))throw Error('Layer reset changed geometry');
    }
    set('gender',50);set('muscle',50);
    return stats;

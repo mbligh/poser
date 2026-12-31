@@ -9,13 +9,14 @@ import {detailedTopology} from '../detailed-topology.js';
 import {abdominalProfiles,abdominalSample,abdominalWeights} from '../anatomical-shape.js';
 import {snapshotGLB,posedPoints,disposeGLBSnapshot} from '../glb-export.js';
 import {smoothBody} from '../surface-detail.js';
+import {relaxPosteriorShoulder} from '../skin-elasticity.js';
 
 const read=p=>readFileSync(new URL('../vendor/bundled/'+p,import.meta.url));
 globalThis.fetch=async url=>new Response(read(url.split('bundled/')[1]));
 const data=read('MakeHuman.glb');
 const {scene}=await new GLTFLoader().parseAsync(data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength),'');
 let mesh;scene.traverse(o=>{if(o.isSkinnedMesh)mesh=o;});scene.updateMatrixWorld(true);
-const pack=read('shapes-v2.bin'),offset=pack.readUInt32LE(0),{count,skin,nearest}=JSON.parse(pack.subarray(4,4+offset));
+const pack=read('shapes-v2.bin'),offset=pack.readUInt32LE(0),{count,skin,nearest,bones,targets}=JSON.parse(pack.subarray(4,4+offset));
 const keys=new Int32Array(pack.buffer,pack.byteOffset+4+offset,count*3),lookup=new Map();
 for(const i of skin)lookup.set(keys.subarray(i*3,i*3+3).join(','),i);
 const pos=mesh.geometry.attributes.position,ids=[];
@@ -25,7 +26,7 @@ for(let i=0;i<pos.count;i++){
 }
 const indices=await addSkinUV(mesh,ids),skinIndex=[];
 indices.forEach((id,i)=>skinIndex[id]=i);
-const base=Float32Array.from(keys,x=>x/100000),rig={mesh,base,points:base.slice(),skinIndex,nearest,indices,restIndex:mesh.geometry.index,restGroups:mesh.geometry.groups.map(g=>({...g}))};
+const base=Float32Array.from(keys,x=>x/100000),rig={mesh,count,base,points:base.slice(),skinIndex,nearest,indices,restIndex:mesh.geometry.index,restGroups:mesh.geometry.groups.map(g=>({...g}))};
 const eyes=rig.restGroups.filter(g=>g.materialIndex===1).reduce((n,g)=>n+g.count,0);
 const arm=mesh.skeleton.bones.find(b=>(b.userData.name||b.name)==='lowerarm01.L'),original=arm.quaternion.clone();
 for(const id of Object.keys(topologies).filter(id=>id&&id!=='hm08_detailed')){
@@ -91,6 +92,68 @@ for(let i=0;i<dg.attributes.position.count;i++){
 assert(checked>100&&maxResidual>.0005);
 console.log('Detailed HM08',dg.index.count/3,'triangles, analytic abdominal samples',checked,'maximum extra relief mm',maxResidual*1000);
 rig.points=base.slice();rig.values=[50,50,50,50,0,0,0,0];dense.userData.fitTopology();
+assert.deepEqual(dg.attributes.position.array,neutralDense);
+// The reported indentation is visible in the actual morphed neutral mesh.
+// Compare the detailed triangles with/without the localized correction,
+// using fully muscular feminine and masculine settings. The high-resolution
+// topology must receive the same canonical displacements as the original.
+function loadRows(name){const b=gunzipSync(read(name));return new Int16Array(b.buffer,b.byteOffset,b.length/2);}
+const bulk=loadRows('muscle-bulk-v1.bin'),layer=loadRows('muscle-layer-v1.bin');
+const length=(count+bones.length)*3;
+const coords=detail.refs.map((r,i)=>[0,1,2].map(k=>r.reduce((v,id,j)=>v+base[3*id+k]*detail.weights[i][j],0)));
+function angles(points,sign){
+ const seen=new Map(),result=[],idx=dg.index.array,refs=dg.userData.skinRefs;
+ for(let i=0;i<idx.length;i+=3){
+  const [a,b,c]=Array.from(idx.subarray(i,i+3),j=>new T.Vector3().fromArray(points,3*j));
+  const n=b.sub(a).cross(c.sub(a)).normalize();
+  for(let k=0;k<3;k++){
+   const u=refs[idx[i+k]],v=refs[idx[i+(k+1)%3]],id=Math.min(u,v)+':'+Math.max(u,v);
+   if(!coords[u]||!coords[v])continue;
+   const [x,y,z]=coords[u].map((q,j)=>(q+coords[v][j])/2);
+   if(sign*x<.105||sign*x>.185||y<.44||y>.515||z>-.018)continue;
+   if(seen.has(id))result.push(n.angleTo(seen.get(id))*180/Math.PI);
+   seen.set(id,n);
+  }
+ }
+ result.sort((a,b)=>a-b);assert(result.length>100);
+ return result[Math.floor(.99*(result.length-1))];
+}
+for(const gender of [0,100]){
+ const target=new Int16Array(pack.buffer,pack.byteOffset+4+offset+count*12+targets.indexOf(gender?'maleyoung':'femaleyoung')*length*2,length);
+ const details=new Float64Array(length);
+ for(let i=0;i<bulk.length;i+=4)for(let k=0;k<3;k++)details[3*bulk[i]+k]+=bulk[i+1+k]/1e5;
+ for(let i=0;i<layer.length;i+=13)for(let k=0;k<3;k++)details[3*layer[i]+k]+=.8*layer[i+(gender?7:1)+k]/1e5;
+ rig.values=[gender,50,100,50,0,0,0,0];rig.muscleLayer=100;
+ const fit=d=>{rig.points=base.map((v,i)=>v+target[i]/1e5+d[i]);dense.userData.fitTopology();return dg.attributes.position.array.slice();};
+ const prev=details.slice(),before=fit(details);
+ relaxPosteriorShoulder(rig,[[target,1e-5]],details,0);assert.deepEqual(details,prev);
+ relaxPosteriorShoulder(rig,[[target,1e-5]],details,1);
+ let changed=0;
+ for(let i=0;i<length;i++){
+  const diff=details[i]-prev[i];if(!diff)continue;
+  changed++;const j=3*Math.floor(i/3);
+  assert(i<count*3&&Math.abs(diff)<=.012000001);
+  assert(Math.abs(base[j])>.07&&Math.abs(base[j])<.25&&base[j+1]>.405&&base[j+1]<.565&&base[j+2]<.012);
+ }
+ assert(changed>300);
+ const after=fit(details);
+ for(const sign of [-1,1]){
+  const a=angles(before,sign),b=angles(after,sign);
+  console.log('Detailed posterior fold',gender,sign,a.toFixed(1),'→',b.toFixed(1));
+  assert(b<a*.85, [gender,sign,a,b]);
+ }
+ // Check exact deterministic reset and that the generated midpoint relief
+ // stays intact: only the interpolation of the new canonical delta changes.
+ assert.deepEqual(fit(prev),before);
+ for(let i=0;i<dg.attributes.position.count;i++){
+  const ref=dg.userData.skinRefs[i];if(ref>=detail.refs.length)continue;
+  for(let k=0;k<3;k++){
+   const expected=detail.refs[ref].reduce((sum,j,n)=>sum+detail.weights[ref][n]*(details[3*j+k]-prev[3*j+k]),0);
+   assert(Math.abs(after[3*i+k]-before[3*i+k]-expected)<2e-6);
+  }
+ }
+}
+rig.points=base.slice();rig.values=[50,50,50,50,0,0,0,0];rig.muscleLayer=0;dense.userData.fitTopology();
 assert.deepEqual(dg.attributes.position.array,neutralDense);
 mesh.add(dense);arm.rotateZ(-.7);scene.updateMatrixWorld(true);
 assert(posedPoints(dense).every(Number.isFinite));

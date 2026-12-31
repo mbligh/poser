@@ -337,3 +337,62 @@ for sign in [-1,1]:
     assert f['medial_back_relief'][medial,2].min()<-.006
     assert f['axillary_transition'][axilla,1].min()<-.004
 assert np.count_nonzero(np.linalg.norm(mid['neck_back_relief'],axis=1)>.002)>200
+
+# Forearm bellies are signed bulk and not gender-scaled surface definition.
+# Verify the analytical taper, mirrored vectors, and actual circumference
+# of the shaped body at the proximal third, distal third, and wrist.
+forearm = f['forearm_bulk']
+np.testing.assert_allclose(evaluate(mirror)['forearm_bulk'],forearm*[-1,1,1],atol=1e-12)
+t=f['forearm_t']
+radial=np.linalg.norm(forearm,axis=1)
+assert not np.any(forearm[(t<=.015)|(t>=.975)|(f['forearm_radius']>=.09)|(abs(x)<=.265)])
+assert np.max(radial[skin & (t>.16) & (t<.45)])>.008
+assert np.max(radial[skin & (t>.75)])<.002
+assert np.max(radial[skin])<.011
+# Bone centres themselves do not receive these per-skin-vertex offsets.
+for gender in [0,.5,1]:
+    target = morph('femaleyoung')*max(0,1-2*gender)+morph('maleyoung')*max(0,2*gender-1)
+    neutral = base+target[:len(base)]
+    for side,sign in [('L',1),('R',-1)]:
+        def arm_pivot(name,ref):
+            return ref*[sign,1,1]+target[len(base)+meta['bones'].index(name+'.'+side)]
+        e=arm_pivot('lowerarm01',f['elbow'])
+        w=arm_pivot('wrist',f['wrist'])
+        a=w-e
+        changes=[]
+        for fraction in [.30,.72,1.0]:
+            c=e+fraction*a
+            p=section(neutral,c,a,.075)
+            assert p>.07
+            low=100*(section(neutral-bulk,c,a,.075)/p-1)
+            high=100*(section(neutral+bulk,c,a,.075)/p-1)
+            changes.append(high)
+            assert low<0<high
+        print('Forearm circumference',gender,side,'proximal/distal/wrist %',np.round(changes,2))
+        assert 10<changes[0]<35 and 0<changes[1]<10 and 1<changes[2]<10
+        assert changes[0]>2*max(changes[1:])
+# Detailed plan covers the forearm belly, with the shared residual check
+# above verifying every generated midpoint against its analytic value.
+assert np.sum(np.linalg.norm(mid['forearm_bulk'],axis=1)>.003)>100
+# Check for local triangle inversions at both extremes on the refined mesh,
+# including the signed bulk already present at the wrist and elbow.
+dense_bulk = np.concatenate([bulk,(bulk[plan[:,0]]+bulk[plan[:,1]])/2+plan[:,2:5]/1e5])
+region = np.concatenate([radial,np.linalg.norm(mid['forearm_bulk'],axis=1)])>1e-7
+arm_faces = faces[np.any(region[faces],axis=1)]
+def arm_normals(p):
+    a,b,c=p[arm_faces].transpose(1,0,2)
+    return np.cross(b-a,c-a)
+for gender in [0,.5,1]:
+    male=max(0,2*gender-1)
+    female=max(0,1-2*gender)
+    for build in [0,.5,1]:
+        suffix='minweight' if build<.5 else 'maxweight'
+        target=(male*morph('maleyoung')+female*morph('femaleyoung')
+                +abs(2*build-1)*(gender*morph('male'+suffix)+(1-gender)*morph('female'+suffix)))
+        p=base+target[:len(base)]
+        p=np.concatenate([p,(p[plan[:,0]]+p[plan[:,1]])/2])
+        n=arm_normals(p)
+        for strength in [-1,1]:
+            after=arm_normals(p+strength*dense_bulk)
+            assert np.all((n*after).sum(1)>=0), (gender,build,strength)
+print('Forearm refined faces checked:',len(arm_faces),'across nine gender/build combinations.')

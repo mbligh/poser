@@ -40,12 +40,22 @@ for kind,*pairs in uv_data['faces']:
         eye.update(pairs[::2])
 x,y,z = base[triangles].mean(1).T
 x = abs(x)
-# Select the face, neck/shoulders, chest, abdomen, upper arms, and leg
+# Select the face, neck/shoulders, chest, abdomen, arms, and leg
 # contours. Larger faces get priority; avoid spending density on already
 # fine lips, eyelids and fingers.
 area = np.linalg.norm(np.cross(base[triangles[:,1]]-base[triangles[:,0]],
                               base[triangles[:,2]]-base[triangles[:,0]]),axis=1)/2
-region = ((y>.64)&(z>.06)
+# Cover the whole forearm, including the gap between the earlier upper-arm
+# and hand selections. Sample in the same mirrored bone frame as bulk.
+centres = base[triangles].mean(1)
+centres[:,0] = abs(centres[:,0])
+elbow = np.array([.312936,.349319,.013201])
+wrist = np.array([.431185,.245181,.175655])
+axis = wrist-elbow
+along = (centres-elbow)@axis/(axis@axis)
+radius = np.linalg.norm(centres-elbow-along[:,None]*axis,axis=1)
+forearm = (along>-.02)&(along<1.02)&(radius<.075)&(x>.265)
+region = (forearm | ((y>.64)&(z>.06))
           | ((y>.07)&(y<.55)&(x<.23))
           | ((y>.33)&(y<.56)&(x<.33))
           | ((y<-.03)&(y>-.73)) | ((x>.37)&(y>.12)&(y<.31)))

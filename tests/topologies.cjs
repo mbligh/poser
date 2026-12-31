@@ -33,7 +33,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   assert.equal(await page.inputValue('#shape-muscle-layer'),'100');
   assert.equal(JSON.parse(await download('#save')).muscleLayer,100);
   const dense=await stl();
-  assert.equal(dense.n,68912);
+  assert.equal(dense.n,69868);
   await select('');
   const original=await stl();
   for(const layer of [undefined,0,57]){

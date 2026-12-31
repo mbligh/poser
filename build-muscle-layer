@@ -340,6 +340,29 @@ def joint_band(center, axis, width, fraction, max_radius, gate):
 elbow = np.array([.312936, .349319, .013201])
 wrist = np.array([.431185, .245181, .175655])
 forearm_axis = wrist-elbow
+# Forearm bulk is sampled about the elbow-to-wrist axis, not the upper-arm
+# axis. The brachioradialis and extensor group form the lateral proximal
+# belly; the opposing flexor group fills the medial side. They share a
+# broad low base and taper into the distal tendons before the wrist.
+forearm_length = np.linalg.norm(forearm_axis)
+forearm_unit = forearm_axis/forearm_length
+forearm_offset = np.column_stack((x,y,z))-elbow
+forearm_t = (forearm_offset@forearm_unit)/forearm_length
+forearm_radial = forearm_offset-forearm_t[:,None]*forearm_axis
+forearm_radius = np.linalg.norm(forearm_radial,axis=1)
+forearm_dir = forearm_radial/np.maximum(1e-8,forearm_radius)[:,None]
+forearm_outer = np.array([1.,0.,0.])-forearm_unit*forearm_unit[0]
+forearm_outer /= np.linalg.norm(forearm_outer)
+forearm_front = np.cross(forearm_unit,forearm_outer)
+forearm_belly = envelopes(forearm_t,forearm_dir@forearm_outer,forearm_dir@forearm_front)
+forearm_gate = (fade(forearm_t,.015,.16)*fade(forearm_t,.975,.62)
+                *fade(forearm_radius,.090,.062)*fade(x,.265,.320))
+brachioradialis = .0055*forearm_belly(.23,.25,0,.72)
+extensors = .005*forearm_belly(.31,.29,.90,.85)
+flexors = .007*forearm_belly(.32,.31,-2.15,.90)
+forearm_depth = forearm_gate*(.004*np.exp(-((forearm_t-.31)/.32)**2)
+                              +brachioradialis+extensors+flexors)
+forearm_bulk = .80*mirrored(forearm_dir)*forearm_depth[:,None]
 knee_axis = (knee-hip)/np.linalg.norm(knee-hip)+(ankle-knee)/np.linalg.norm(ankle-knee)
 # The posterior knee is framed by the hamstring and gastrocnemius tendons.
 # Keep the central popliteal hollow, but soften the side-view pinch with a
@@ -352,11 +375,11 @@ ankle_band = joint_band(ankle, ankle-knee, .087, 1, .072, fade(y, -.795, -.749))
 ankle_support = .085*ankle_band
 support = (.036*knee_band + posterior_knee_support
            + ankle_support
-           + joint_band(wrist, forearm_axis, .065, .045, .055, fade(x, .34, .40))
+           + joint_band(wrist, forearm_axis, .065, .060, .055, fade(x, .34, .40))
            + joint_band(elbow, forearm_axis+axis*.16, .078, .024, .070, fade(x, .24, .28)))
 # A smaller bulk contribution supports the posterior fold even with the
 # optional sculpted relief off, including already-sculpted proxy meshes.
-bulk = .90*(limbs + torso_depth[:, None]*torso_radial + support + .25*posterior_relief + .35*proximal_quad_relief)
+bulk = .90*(limbs + forearm_bulk + torso_depth[:, None]*torso_radial + support + .25*posterior_relief + .35*proximal_quad_relief)
 if "SAMPLE_POINTS" not in globals():
     rows = np.column_stack([ids, np.rint(bulk*1e5)]).astype('<i2')
     rows = rows[rows[:, 1:].any(1)]

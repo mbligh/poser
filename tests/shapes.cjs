@@ -137,7 +137,8 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
        hamstring=Math.max(hamstring,-dz);
       }
       if(y<-.44&&y>-.60)calf=Math.max(calf,-dz);
-      if(y<-.72||Math.abs(y+.369)<.005||y>-.015){
+      // The new upper anterior thigh support intentionally reaches the hip.
+      if(y<-.72||Math.abs(y+.369)<.005||(y>-.015&&(Math.abs(base[k])<=.06||base[k+2]<=.015))){
        for(let n=i;n<i+3;n++)if(after[n]!==before[n])throw Error('Layer moved a leg joint');
       }
      }

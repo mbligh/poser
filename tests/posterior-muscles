@@ -70,7 +70,7 @@ a,b = edges[:,:2].T
 mid = evaluate((base[a]+base[b])/2)
 # Detailed skin adds the analytic midpoint residual, not the whole field twice.
 def relief(data):
-    return (data['arm_depth']+data['leg_depth'])[:,None]*data['direction']+data['posterior_relief']
+    return (data['arm_depth']+data['leg_depth'])[:,None]*data['direction']+data['posterior_relief']+data['proximal_quad_relief']
 np.testing.assert_allclose(bulk[a]/2+bulk[b]/2+edges[:,2:5]/1e5,mid['bulk'],atol=5.01e-6)
 np.testing.assert_allclose((relief(f)[a]+relief(f)[b])/2+edges[:,5:8]/1e5,relief(mid),atol=5.01e-6)
 assert np.sum(np.linalg.norm(mid['posterior_relief'],axis=1)>.001)>200
@@ -121,3 +121,64 @@ for sign in [-1,1]:
     new = np.percentile(fold_angles(current,band),99)
     print('Feminine diagonal fold side',sign,'99th percentile angle:',round(old,1),'->',round(new,1))
     assert new < old*.95, (sign,old,new)
+
+# The upper front thigh transition is a separate, shared analytic field.
+# Check that it does not touch the pelvis, inner groin, hamstrings, knee or
+# distal limb. It should add the same volume to both sides.
+proximal = f['proximal_quad_relief']
+x,y,z = base.T
+t = f['thigh_t']
+assert np.any(proximal)
+assert not np.any(proximal[(abs(x)<=.06)|(y>=.045)|(t<=.035)|(t>=.52)|(f['thigh_front']<=.05)])
+assert np.linalg.norm(proximal,axis=1).max()<.00901
+mirror = base.copy()
+mirror[:,0] *= -1
+np.testing.assert_allclose(evaluate(mirror)['proximal_quad_relief'],proximal*[-1,1,1],atol=1e-12)
+for sign in [-1,1]:
+    region = skin & (sign*x>.10)&(t>.12)&(t<.32)&(f['thigh_front']>.65)
+    assert region.any() and proximal[region,2].max()>.006
+
+# Use the actual refined triangles (including analytic residuals). Measure
+# the concave silhouette's maximum depth under the straight chord from
+# the proximal leg to the start of the main quadriceps belly.
+plan = unpack('hm08-detail-v1.bin',8)
+a,b = plan[:,:2].T
+midpoints = (current[a]+current[b])/2+plan[:,2:5]/1e5+.8*.85*plan[:,5:8]/1e5
+dense_current = np.concatenate([current,midpoints])
+dense_previous = dense_current-(.8*.85+.90*.35)*np.concatenate([proximal,mid['proximal_quad_relief']])
+split = {tuple(pair):len(base)+i for i,pair in enumerate(plan[:,:2])}
+faces = []
+for face in tri:
+    breaks = [split.get(tuple(sorted((face[i],face[(i+1)%3])))) for i in range(3)]
+    num = sum(v is not None for v in breaks)
+    if num==0:
+        faces.append(face)
+    elif num==3:
+        i,j,k = face
+        ij,jk,ki = breaks
+        faces.extend([[i,ij,ki],[ij,j,jk],[ki,jk,k],[ij,jk,ki]])
+    else:
+        k = next(i for i in range(3) if breaks[i] is not None) if num==1 else (breaks.index(None)+1)%3
+        i,j,l = [face[(k+n)%3] for n in range(3)]
+        ij,jl = breaks[k],breaks[(k+1)%3]
+        faces.extend([[i,ij,l],[ij,j,l]] if jl is None else [[ij,j,jl],[i,ij,l],[ij,jl,l]])
+faces = np.asarray(faces)
+segments = np.unique(np.sort(np.concatenate([faces[:,[0,1]],faces[:,[1,2]],faces[:,[2,0]]]),axis=1),axis=0)
+def front_profile(coords,sign):
+    a,b = coords[segments].transpose(1,0,2)
+    front = []
+    for y in np.linspace(-.15,-.02,21):
+        crosses = (a[:,1]>y)!=(b[:,1]>y)
+        p,q = a[crosses],b[crosses]
+        t = (y-p[:,1])/(q[:,1]-p[:,1])
+        hits = p+(q-p)*t[:,None]
+        leg = hits[(sign*hits[:,0]>.065)&(sign*hits[:,0]<.23)]
+        front.append(leg[:,2].max())
+    return np.asarray(front)
+def gap(profile):
+    return np.max(np.linspace(profile[0],profile[-1],len(profile))-profile)
+for sign in [-1,1]:
+    old = gap(front_profile(dense_previous,sign))
+    new = gap(front_profile(dense_current,sign))
+    print('Detailed feminine proximal thigh silhouette:',sign,round(old*1000,2),'->',round(new*1000,2),'mm')
+    assert old>.001 and new<old*.35, (sign,old,new)

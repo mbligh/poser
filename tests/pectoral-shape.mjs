@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
 import {addPectoralBulk,pectoralSample,pectoralStrength} from '../pectoral-shape.js';
+import {detailControls,shapeDetailOffsets,moveBreastMass,breastDistanceId} from '../detail-shapes.js';
 
 // Test the actual bundled canonical skin, sex/build shapes and HM08 edge plan
 // without a browser or Three.js dependency.
@@ -19,8 +20,12 @@ for(let i=0;i<length;i++){
 }
 function deltaValue(i){return -.35*high[i];}
 const peak=Math.max(...high);
-assert(peak>.016&&peak<.021);
-assert(pectoralSample(.08,.45,.13)>pectoralSample(.08,.35,.13));
+assert(peak>.011&&peak<.013);
+assert(pectoralSample(.08,.35,.13)>pectoralSample(.08,.45,.13));
+assert(pectoralSample(.08,.35,.13)>.95*peak);
+assert(pectoralSample(.05,.37,.13)>.95*peak);
+assert(pectoralSample(.115,.37,.13)>.90*peak);
+assert(pectoralSample(.08,.40,.13)>.90*peak);
 assert(pectoralSample(.08,.45,.13)>pectoralSample(.08,.53,.13));
 assert.equal(pectoralSample(0,.45,.13),0);
 assert.equal(pectoralSample(.08,.45,-.06),0);
@@ -92,3 +97,26 @@ for(const gender of [0,.5,1])for(const build of [0,.5,1]){
  }
 }
 console.log('Pectoral bulk: peak', (peak*1000).toFixed(1),'mm; mirrored chest support, helper following, midpoint refinement and',triangles.length,'detailed faces checked for nine gender/build combinations.');
+
+// Check the actual masculine medium-Build profile with the default breast
+// controls, full bulk and the optional muscle layer, not just rest-space
+// envelope values. The old crown was around y=.49 and much narrower.
+const raw=JSON.parse(gunzipSync(read('detail-shapes-v1.bin')));
+const fields=new Map(detailControls(raw.groups).flatMap(s=>[...s.primary,...s.separate]).map(f=>[f.id,f]));
+const details={fields,data:raw.data},maleRig={...rig,details};
+const maleTarget=new Int16Array(pack.buffer,pack.byteOffset+o+count*12+targets.indexOf('maleyoung')*length*2,length);
+const maleLayers=[[maleTarget,1/1e5]];
+const offsets=shapeDetailOffsets(details,{},length,breastDistanceId);
+function rows(path){const b=gunzipSync(read(path));return new Int16Array(b.buffer,b.byteOffset,b.length/2);}
+const bulk=rows('muscle-bulk-v1.bin'),relief=rows('muscle-layer-v1.bin');
+for(let i=0;i<bulk.length;i+=4)for(let k=0;k<3;k++)offsets[3*bulk[i]+k]+=bulk[i+k+1]/1e5;
+for(let i=0;i<relief.length;i+=13)for(let k=0;k<3;k++)offsets[3*relief[i]+k]+=.8*relief[i+7+k]/1e5;
+moveBreastMass(maleRig,maleLayers,offsets,0,1,true,0);
+addPectoralBulk(maleRig,offsets,1);
+const male=base.map((v,i)=>v+offsets[i]+maleTarget[i]/1e5);
+const band=skin.filter(i=>male[3*i]>.075&&male[3*i]<.105&&male[3*i+1]>.39&&male[3*i+1]<.53);
+const crown=band.reduce((a,b)=>male[3*a+2]>male[3*b+2]?a:b);
+assert(male[3*crown+1]>.425&&male[3*crown+1]<.47,'Masculine pectoral crown must remain low');
+const depths=[.425,.440,.455].map(y=>Math.max(...band.filter(i=>male[3*i+1]>=y&&male[3*i+1]<y+.015).map(i=>male[3*i+2])));
+assert(Math.max(...depths)-Math.min(...depths)<.004,'Broad chest profile, not a narrow point');
+console.log('Male chest crown at', (male[3*crown+1]*1000).toFixed(1),'mm; 45 mm vertical crown depth variation',((Math.max(...depths)-Math.min(...depths))*1000).toFixed(2),'mm.');

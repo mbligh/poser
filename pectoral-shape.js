@@ -7,18 +7,17 @@ function smooth(v,a,b){
 }
 export function pectoralSample(x,y,z){
  const u=Math.abs(x);
- // Two overlapping heads: broad sternocostal belly and the upper clavicular
- // portion narrowing toward the humeral insertion. The lower edge sweeps
- // upward into the anterior axillary fold; leave the sternum and armpit clear.
- const lower=.325+.065*smooth(u,.075,.168);
- const gate=smooth(u,.012,.043)*(1-smooth(u,.137,.183))
-  *smooth(y,lower,lower+.045)*(1-smooth(y,.505,.558))
-  *smooth(z,.042,.093);
- const sternal=.015*Math.exp(-(((u-.084)/.064)**2+((y-.421)/.078)**2));
- const clavicular=.009*Math.exp(-(((u-.096)/.069)**2+((y-(.472+.18*(u-.08)))/.046)**2));
- // Forward support only: existing breast tissue remains in front of the
- // chest wall instead of being flattened, widened or moved downward.
- return gate*(sternal+clavicular);
+ // A single broad, softly rounded fan instead of stacked Gaussian crowns.
+ // The lower sternocostal edge rises toward the humerus; the upper head
+ // tapers gradually to the clavicle without a second high point.
+ const lateral=smooth(u,.075,.170);
+ const lower=.288+.064*lateral;
+ const width=smooth(u,.009,.043)*(1-smooth(u,.122,.185));
+ const belly=smooth(y,lower,lower+.064)*(1-smooth(y,.378+.024*lateral,.528));
+ const front=smooth(z,.035,.090);
+ // A shallow forward translation across the broad belly keeps the existing
+ // breast tissue on top and avoids a concentrated, nipple-like peak.
+ return .012*width*belly*front;
 }
 export function pectoralStrength(muscle){
  const signed=2*muscle-1;

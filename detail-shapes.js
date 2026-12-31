@@ -72,6 +72,7 @@ export async function loadDetails(count,bones){
  const data=Object.fromEntries(Object.entries(pack.data).map(([key,offsets])=>[key,Int32Array.from(offsets)]));
  return {sections,fields,data};
 }
+const breastGrowthTurn=33*Math.PI/180;
 export function detailOffsets(details,values,length,exclude){
  const result=new Float32Array(length);
  for(const [id,value] of Object.entries(values)){
@@ -80,9 +81,9 @@ export function detailOffsets(details,values,length,exclude){
    const target=details.data[key],w=Math.abs(value)/10000000;
    // Rotate only positive breast-size displacement in the sagittal
    // plane: the stock mound's mean growth is about 48 degrees down,
-   // so 18 degrees of forward rotation targets about 30. The vector
+   // so 33 degrees of forward rotation targets about 15. The vector
    // lengths and lateral expansion are retained; shrinking is unchanged.
-   const grow=key==='breast/breast-size-incr',c=Math.cos(Math.PI/10),s=Math.sin(Math.PI/10);
+   const grow=key==='breast/breast-size-incr',c=Math.cos(breastGrowthTurn),s=Math.sin(breastGrowthTurn);
    for(let i=0;i<target.length;i+=4){
     const p=target[i]*3,dx=target[i+1],dy=target[i+2],dz=target[i+3];
     result[p]+=dx*w;
@@ -101,7 +102,7 @@ function smooth(x,a,b){
  const t=Math.max(0,Math.min(1,(x-a)/(b-a)));
  return t*t*(3-2*t);
 }
-export function moveBreastMass(rig,layers,details,value,gender,native=true,size=0){
+function breastDistanceAngle(value,gender,native,size){
  // The displayed -100…100 now spans the previous -150…+75,
  // so zero is the midpoint (-37.5 on the previous scale).
  // Registered shapes keep their imported zero unchanged.
@@ -112,8 +113,45 @@ export function moveBreastMass(rig,layers,details,value,gender,native=true,size=
  const inward=.112*(1-.60*smooth(size,0,100));
  const previous=1.125*value-37.5;
  const travel=previous/100*(previous<0?inward:.150);
- const angle=neutral+strength*(travel+(native?0:.375*inward));
- if(!angle)return;
+ return neutral+strength*(travel+(native?0:.375*inward));
+
+}
+// Cancel the stock size target's sideways translation at each breast peak,
+// including the lateral drift induced by projecting farther from the curved
+// chest wall. Blend the correction over the mound; do not remove its width.
+export function stabilizeBreastGrowth(rig,layers,details,value,gender,native=true,size=0){
+ if(size<=0)return;
+ const target=rig.details?.data['breast/breast-size-incr'];
+ if(!target)return;
+ const angle=breastDistanceAngle(value,gender,native,size);
+ const zeroAngle=breastDistanceAngle(value,gender,native,0);
+ // At the narrow extreme retain the existing size-dependent clearance.
+ const centerAngle=breastDistanceAngle(0,gender,native,0);
+ const closeAngle=breastDistanceAngle(-100,gender,native,size);
+ const referenceAngle=value<0?centerAngle+(closeAngle-centerAngle)*(-value/100):zeroAngle;
+ const c=Math.cos(angle),s=Math.sin(angle),c0=Math.cos(referenceAngle),s0=Math.sin(referenceAngle);
+ const growthC=Math.cos(breastGrowthTurn),growthS=Math.sin(breastGrowthTurn),shift={};
+ const {base,count}=rig;
+ for(let i=0;i<target.length;i+=4){
+  const id=target[i];if(id!==8454&&id!==1782)continue;
+  const j=id*3,side=Math.sign(base[j]),w=size/10000000;
+  let x=base[j]+details[j],z=base[j+2]+details[j+2]-.023;
+  for(const [d,k] of layers){x+=d[j]*k;z+=d[j+2]*k;}
+  const oldX=x-target[i+1]*w,oldZ=z-(target[i+3]*growthC-target[i+2]*growthS)*w;
+  const desired=oldX*c0+side*oldZ*s0;
+  shift[side]=(desired-side*z*s)/c-x;
+ }
+ for(let i=0;i<target.length;i+=4){
+  const id=target[i];if(id>=count)continue;
+  const j=3*id,x=Math.abs(base[j]),y=base[j+1],z=base[j+2],side=Math.sign(base[j]);
+  const weight=smooth(x,.005,.035)*(1-smooth(x,.119,.165))
+   *smooth(y,.265,.335)*(1-smooth(y,.421,.490))*smooth(z,.025,.090)
+   *smooth(Math.hypot(target[i+1],target[i+2],target[i+3]),0,3000);
+  details[j]+=(shift[side]||0)*weight;
+ }
+}
+export function moveBreastMass(rig,layers,details,value,gender,native=true,size=0){
+ const angle=breastDistanceAngle(value,gender,native,size); if(!angle)return;
  const {base,count}=rig;
  for(let i=0;i<count;i++){
   const j=3*i,y=base[j+1],z=base[j+2],x=Math.abs(base[j]);

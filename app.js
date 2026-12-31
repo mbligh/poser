@@ -13,7 +13,7 @@ import { detectRigAdapter, adaptedRotation, applyRigTwists } from './rig-adapter
 import { createShoulderAssist, createShoulderSurface } from './shoulder-assist.js';
 import { loadSkins, addSkinUV, smoothSkinNormals, skinMaterial, eyeMaterial, releaseSkin } from './appearance.js';
 import { catalog, itemsFor, restFrames, buildItem, oppositeBone, mirrorFrame, reflectGeometry, mirrorAttachment, mirrorGrip } from './equipment.js?v=20261226-mirror';
-import {loadDetails,detailOffsets,breastDistanceId,moveBreastMass} from './detail-shapes.js';
+import {loadDetails,detailOffsets,breastDistanceId,moveBreastMass,stabilizeBreastGrowth} from './detail-shapes.js';
 import { garment } from './clothing.js?v=20261226-assets';
 import { smoothBody, detailedGarment, foldSettings, hasFolds, supportsRelief, importedRelief } from './surface-detail.js';
 import * as T from 'three';
@@ -502,7 +502,9 @@ function shapeTransform(rig,values,detailValues=rig.detailValues){
   relaxFaceTransitions(rig,layers,details);
   relaxNasalBridge(rig,layers,details);
  }
- moveBreastMass(rig,layers,details,detailValues[breastDistanceId]||0,gender,!!rig.mesh,detailValues['breast/breast-size']||0);
+ const breastDistance=detailValues[breastDistanceId]||0,breastSize=detailValues['breast/breast-size']||0;
+ stabilizeBreastGrowth(rig,layers,details,breastDistance,gender,!!rig.mesh,breastSize);
+ moveBreastMass(rig,layers,details,breastDistance,gender,!!rig.mesh,breastSize);
  const height=2*stature-1;
  function deform(point,index){
   const i=index*3;

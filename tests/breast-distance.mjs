@@ -23,8 +23,9 @@ for(let i=0;i<pos.count;i++){
 const indices=await addSkinUV(mesh,ids),skinIndex=[];
 indices.forEach((id,i)=>skinIndex[id]=i);
 const base=Float32Array.from(keys,x=>x/100000),rig={mesh,count,base,points:base.slice(),skinIndex,nearest,indices,restIndex:mesh.geometry.index,restGroups:mesh.geometry.groups.map(g=>({...g}))};
-import {moveBreastMass,breastDistanceId,detailOffsets,detailControls} from '../detail-shapes.js';
+import {stabilizeBreastGrowth,moveBreastMass,breastDistanceId,detailOffsets,detailControls} from '../detail-shapes.js';
 const raw=JSON.parse(gunzipSync(read('detail-shapes-v1.bin'))),fields=new Map(detailControls(raw.groups).flatMap(s=>[...s.primary,...s.separate]).map(f=>[f.id,f])),details={fields,data:raw.data};
+rig.details=details;
 const length=(count+bones.length)*3;
 // Verify the positive size target rotates the growth vector, not its magnitude
 // or lateral component. Negative size and exact zero retain stock behavior.
@@ -43,9 +44,9 @@ assert(detailOffsets(details,{[sizeId]:0},length).every(v=>v===0));
 const angle=(a,b)=>Math.atan2(-a,b)*180/Math.PI;
 const meanGrowth=axis=>core.reduce((sum,id)=>sum+large[3*id+axis],0)/core.length;
 const direction=angle(meanGrowth(1),meanGrowth(2));
-assert(Math.abs(direction-30)<1);
+assert(Math.abs(direction-15)<1);
 console.log('Breast-size growth direction',direction.toFixed(2),'degrees below horizontal');
-let defaultSizeCore;
+const defaultSizeCore=new Map();
 const target=name=>new Int16Array(pack.buffer,pack.byteOffset+4+offset+count*12+targets.indexOf(name)*length*2,length);
 const rows=gunzipSync(read('hm08-detail-v1.bin')),plan=new Int16Array(rows.buffer,rows.byteOffset,rows.length/2);
 const detail=detailedTopology(rig,plan),dense=createTopology(rig,'hm08_detailed',plan),dg=dense.geometry;
@@ -55,7 +56,7 @@ const normal=(p,j)=>new T.Vector3().fromArray(p,idx[j+1]*3).sub(new T.Vector3().
 // Test the default, extremes, size/build interactions and full muscular relief.
 function loadRows(name){const b=gunzipSync(read(name));return new Int16Array(b.buffer,b.byteOffset,b.length/2);}
 const bulk=loadRows('muscle-bulk-v1.bin'),relief=loadRows('muscle-layer-v1.bin');
-for(const [gender,build,size,muscle=50] of [[0,50,0],[0,50,-100],[0,50,100],[0,0,0],[0,100,0],[50,50,0],[100,50,0],[0,50,0,100],[0,50,100,100],[0,100,100],[0,0,100]]){
+for(const [gender,build,size,muscle=50] of [[0,50,0],[0,50,-100],[0,50,50],[0,50,100],[0,0,0],[0,100,0],[50,50,0],[100,50,0],[0,50,0,100],[0,50,100,100],[0,100,100],[0,0,100]]){
  rig.values=[gender,build,muscle,50,0,0,0,0];rig.muscleLayer=muscle===100?100:0;
  const layers=[];
  for(const sex of ['female','male']){
@@ -74,21 +75,27 @@ for(const [gender,build,size,muscle=50] of [[0,50,0],[0,50,-100],[0,50,100],[0,0
   for(let i=0;i<relief.length;i+=13)for(let k=0;k<3;k++)d[3*relief[i]+k]+=weight*((1-g)*relief[i+1+k]+g*relief[i+7+k]);
   return d;
  }
- const initial=offsets(0),baseline=fit(initial),original=rig.points.slice(),vol=volume(baseline);
+ const initial=offsets(0);
  const imported=initial.slice();moveBreastMass(rig,layers,imported,0,gender/100,false,size);
  assert.deepEqual(imported,initial,'Registered mesh zero must be unchanged');
  let last=-Infinity;
  for(const distance of [-100,-25,0,100/3,100]){
   const d=offsets(distance);
+  stabilizeBreastGrowth(rig,layers,d,distance,gender/100,true,size);
+  const starting=d.slice(),baseline=fit(starting),original=rig.points.slice(),vol=volume(baseline);
   moveBreastMass(rig,layers,d,distance,gender/100,true,size);
   const p=fit(d),x=rig.points[8454*3],z=rig.points[8454*3+2];
-  if(gender===0&&build===50&&muscle===50&&distance===0){
-   if(size===0)defaultSizeCore=rig.points.slice();
-   if(size===100){
-    const mean=axis=>core.reduce((sum,id)=>sum+rig.points[3*id+axis]-defaultSizeCore[3*id+axis],0)/core.length;
+  if(gender===0&&build===50&&muscle===50&&distance>=0){
+   if(size===0)defaultSizeCore.set(distance,rig.points.slice());
+   if(size>0){
+    const zero=defaultSizeCore.get(distance);
+    for(const id of [8454,1782])assert(Math.abs(rig.points[id*3]-zero[id*3])<.0002,'No lateral peak drift at or above default distance');
+    const mean=axis=>core.reduce((sum,id)=>sum+rig.points[3*id+axis]-zero[3*id+axis],0)/core.length;
     const actual=angle(mean(1),mean(2));
-    assert(actual>23&&actual<37,'Actual shaped mound grows near 30 degrees');
-    console.log('Fitted feminine breast-size growth direction',actual.toFixed(2),'degrees below horizontal');
+    if(distance===0){
+     assert(actual>12&&actual<19,'Actual shaped mound grows near 15 degrees');
+     console.log('Fitted feminine breast-size growth direction',actual.toFixed(2),'degrees below horizontal; peak lateral drift mm',((x-zero[8454*3])*1000).toFixed(3));
+    }
    }
   }
   let flips=0;
@@ -100,10 +107,10 @@ for(const [gender,build,size,muscle=50] of [[0,50,0],[0,50,-100],[0,50,100],[0,0
   assert(Math.abs(change)<.005,'Whole-body volume should be almost unchanged');
   console.log(gender,build,size,muscle,distance,'breast peak X/Z mm',Math.round(x*1000),Math.round(z*1000),'volume delta %',(change*100).toFixed(2));
   assert(x>last);last=x;
-  const repeat=offsets(distance);moveBreastMass(rig,layers,repeat,distance,gender/100,true,size);assert.deepEqual(d,repeat);
+  const repeat=offsets(distance);stabilizeBreastGrowth(rig,layers,repeat,distance,gender/100,true,size);moveBreastMass(rig,layers,repeat,distance,gender/100,true,size);assert.deepEqual(d,repeat);
   for(let i=0;i<length;i+=3){
-   assert.equal(d[i+1],initial[i+1]);
-   if(d[i]===initial[i]&&d[i+2]===initial[i+2])continue;
+   assert.equal(d[i+1],starting[i+1]);
+   if(d[i]===starting[i]&&d[i+2]===starting[i+2])continue;
    assert(i<count*3&&Math.abs(base[i])<.174&&base[i+1]>.275&&base[i+1]<.490&&base[i+2]>.008);
    if(i===8454*3)assert(Math.abs(Math.hypot(x,z-.023)-Math.hypot(original[i],original[i+2]-.023))<1e-6);
   }
@@ -132,7 +139,7 @@ for(const [gender,build,size,muscle=50] of [[0,50,0],[0,50,-100],[0,50,100],[0,0
   for(let i=0;i<dg.attributes.position.count;i++){
    const ref=refs[i];if(ref>=detail.refs.length)continue;
    for(let k=0;k<3;k++){
-    const expected=detail.refs[ref].reduce((sum,j,n)=>sum+detail.weights[ref][n]*(d[3*j+k]-initial[3*j+k]),0);
+    const expected=detail.refs[ref].reduce((sum,j,n)=>sum+detail.weights[ref][n]*(d[3*j+k]-starting[3*j+k]),0);
     assert(Math.abs(p[3*i+k]-baseline[3*i+k]-expected)<2e-6);
    }
   }

@@ -35,6 +35,22 @@ y, x = np.indices((512, 512))
 r = np.hypot(x - 255.5, y - 255.5)
 ring = (r >= 65) & (r <= 100)
 protected = (r <= 34) | (r >= 112)
+# Pin the measured iris boundary used by the material's per-preset UV scale.
+# Median sRGB luminance on radial annuli, five-pixel smoothing, then peak
+# outward gradient (limbus to sclera) with subpixel parabolic interpolation.
+community_diameters = {'amber':223.6, 'blue-alt':223.9, 'grey-alt':224.3,
+                       'hazel':224.3, 'sea-breeze':226.7, 'brown-alt':220.1,
+                       'sapphire-blue':222.3}
+radial_bin = np.floor(r).astype(int)
+stock_diameters = []
+
+def iris_diameter(rgb):
+    luma = (rgb / 255.) @ [.2126, .7152, .0722]
+    profile = np.array([np.median(luma[radial_bin == i]) for i in range(180)])
+    gradient = np.gradient(np.convolve(profile, np.ones(5)/5, mode='same'))
+    i = np.argmax(gradient[90:133]) + 90
+    delta = .5 * (gradient[i-1] - gradient[i+1]) / (gradient[i-1] - 2*gradient[i] + gradient[i+1])
+    return 2 * (i + delta + .5)
 
 def luminance(rgb):
     srgb = rgb / 255.
@@ -53,7 +69,14 @@ for name, (before, digest) in original.items():
     assert abs(after / before - gain) < .025, (name, before, after, gain)
     with Image.open(assets / (name + '-thumb.webp')) as thumbnail:
         assert thumbnail.size == (96, 96)
-    print(f'{name:12} iris luminance {before:.3f} → {after:.3f} ({after/before:.3f}x)')
+    diameter = iris_diameter(pixels)
+    if name in community_diameters:
+        assert abs(diameter - community_diameters[name]) < .15, (name, diameter)
+    else:
+        stock_diameters.append(diameter)
+    print(f'{name:12} iris luminance {before:.3f} → {after:.3f} ({after/before:.3f}x), boundary {diameter:.1f} px')
+
+assert abs(np.mean(stock_diameters) - 238.84) < .15, stock_diameters
 
 # The mask is smooth and keeps the RGB proportions in linear space. A
 # synthetic non-clipping color exercises the full gain and both fades.

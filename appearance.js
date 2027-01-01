@@ -87,6 +87,15 @@ export const eyePresets=Object.freeze([
  ['hazel','Hazel'],['sea-breeze','Sea breeze'],['brown-alt','Brown (alternative)'],
  ['sapphire-blue','Sapphire blue']
 ]);
+// Measured iris-to-sclera boundary diameters in the 512 px diffuse crops.
+// Stock mean: 238.84 px. Community sources have smaller irises despite
+// using the same atlas layout. Normalize their projected diameter without
+// resampling the source texture or changing the existing stock materials.
+const communityIrisDiameter=Object.freeze({
+ 'amber':223.6,'blue-alt':223.9,'grey-alt':224.3,'hazel':224.3,
+ 'sea-breeze':226.7,'brown-alt':220.1,'sapphire-blue':222.3
+});
+const stockIrisDiameter=238.84;
 export const defaultEye='brown';
 export const validEye=value=>eyePresets.some(([id])=>id===value)||typeof value==='string'&&/^#[0-9a-f]{6}$/i.test(value);
 export const eyeThumbnail=id=>'./vendor/bundled/eyes/'+id+'-thumb.webp';
@@ -103,7 +112,7 @@ export async function eyeMaterial(value=defaultEye){
   // The globe now has a 24.2 mm width rather than 28.2 mm. Compensate
   // for the geometry correction so the previous 11.4 mm iris is unchanged.
   // Explicit offset (rather than Texture.center) also exports to glTF.
-  const zoom=24.2/(28.2*.88);
+  const zoom=24.2/(28.2*.88)*((communityIrisDiameter[value]??stockIrisDiameter)/stockIrisDiameter);
   map.repeat.setScalar(zoom);map.offset.setScalar((1-zoom)/2);
   return glossyEye(map);
  }

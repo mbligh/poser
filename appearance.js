@@ -97,6 +97,12 @@ export async function eyeMaterial(value=defaultEye){
  if(eyePresets.some(([id])=>id===value)){
   const map=await new T.TextureLoader().loadAsync('./vendor/bundled/eyes/'+value+'.webp');
   map.colorSpace=T.SRGBColorSpace;map.anisotropy=4;
+  // The HM08 planar eye UVs span the full eyeball width. Sample a 1/0.88
+  // larger area around the existing iris centre to reduce its diameter by
+  // 12%, retaining the original image, pupil ratio and glossy material.
+  // Explicit offset (rather than Texture.center) also exports to glTF.
+  const zoom=1/.88;
+  map.repeat.setScalar(zoom);map.offset.setScalar((1-zoom)/2);
   return glossyEye(map);
  }
  // Preserve custom procedural colours in old saved projects.

@@ -46,6 +46,9 @@ dialog [hidden]{display:none}
 #appearance summary{cursor:pointer;font-weight:600;color:var(--accent)}
 #appearance select{flex:1;min-width:0}
 #appearance input[type=color],#accessory-edit input[type=color]{width:46px;height:28px;background:transparent;border:1px solid var(--line);border-radius:4px;padding:2px;cursor:pointer}
+.facial-hair-color{display:flex;align-items:center;gap:6px}
+.facial-hair-color label{flex:1;min-width:0;margin:4px 0}
+.facial-hair-color button{font-size:11px;padding:5px 8px}
 #skin-preview:not([hidden]){display:flex;align-items:center;gap:8px;color:var(--muted);font-size:11px;overflow-wrap:anywhere}
 #skin-thumb{width:60px;height:60px;object-fit:contain;border-radius:4px;background:#252d38}
 

@@ -6,6 +6,18 @@ import {smoothSkinNormals} from './appearance.js';
 
 const directory='./vendor/bundled/facial-hair/';
 export const facialHairKinds=['eyebrows','eyelashes'];
+export const facialHairColorKeys=Object.freeze({eyebrows:'eyebrowColor',eyelashes:'eyelashColor'});
+export const defaultHairColor='#594536';
+export function facialHairColor(kind,appearance){
+ const valid=color=>typeof color==='string'&&/^#[0-9a-f]{6}$/i.test(color);
+ const override=appearance[facialHairColorKeys[kind]];
+ if(valid(override))return override.toLowerCase();
+ const hair=valid(appearance.hair)?appearance.hair.toLowerCase():defaultHairColor;
+ if(kind==='eyebrows')return hair;
+ // Darken display-space RGB by 25%, keeping the hair's hue, rather than
+ // modifying the physical material's lighting or specular response.
+ return '#'+hair.slice(1).match(/../g).map(v=>Math.round(parseInt(v,16)*.75).toString(16).padStart(2,'0')).join('');
+}
 export const facialHairPresets=Object.fromEntries(facialHairKinds.map((kind,k)=>[kind,
  [['','None'],...Array.from({length:k?5:14},(_,i)=>{
   const number=String(i+1).padStart(2,'0');return [kind+'-'+number,(k?'Lashes ':'Brows ')+number];

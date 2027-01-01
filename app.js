@@ -16,7 +16,7 @@ import { loadSkins, addSkinUV, smoothSkinNormals, skinMaterial, eyeMaterial, eye
 import { catalog, itemsFor, restFrames, buildItem, oppositeBone, mirrorFrame, reflectGeometry, mirrorAttachment, mirrorGrip } from './equipment.js?v=20261226-mirror';
 import {addPectoralBulk} from './pectoral-shape.js';
 import {fitEyeSize} from './eye-fit.js';
-import {facialHairKinds,facialHairPresets,validFacialHair,facialHairThumbnail,loadFacialHair,createFacialHair,disposeFacialHair} from './facial-hair.js';
+import {facialHairKinds,facialHairPresets,facialHairColorKeys,defaultHairColor,facialHairColor,validFacialHair,facialHairThumbnail,loadFacialHair,createFacialHair,disposeFacialHair} from './facial-hair.js';
 import {roundEarContours} from './ear-shape.js';
 import {loadDetails,shapeDetailOffsets,breastDistanceId,moveBreastMass,stabilizeBreastGrowth} from './detail-shapes.js';
 import { garment } from './clothing.js?v=20261226-assets';
@@ -432,7 +432,7 @@ async function loadShapeRig(scene){
  detailPack ||= await loadDetails(count,bones.length);
  const base=Float32Array.from(keys,x=>x/100000),skinIndex=[];
  indices.forEach((id,i)=>skinIndex[id]=i);
- const rig={mesh,skinSupported,appearance:{skin:'',clay:false,eye:defaultEye,hair:'#594536',eyebrows:'',eyelashes:''},facialHair:{},facialHairRequests:{},details:detailPack,detailValues:{},base,points:base.slice(),skinIndex,nearest,tights,original,indices,restIndex:mesh.geometry.index,restGroups:mesh.geometry.groups.map(g=>({...g})),pivots,deltas,count,baseHeight,heightRatio:1,values:[...bodyPresets.Human]};
+ const rig={mesh,skinSupported,appearance:{skin:'',clay:false,eye:defaultEye,hair:defaultHairColor,eyebrows:'',eyelashes:'',eyebrowColor:null,eyelashColor:null},facialHair:{},facialHairRequests:{},details:detailPack,detailValues:{},base,points:base.slice(),skinIndex,nearest,tights,original,indices,restIndex:mesh.geometry.index,restGroups:mesh.geometry.groups.map(g=>({...g})),pivots,deltas,count,baseHeight,heightRatio:1,values:[...bodyPresets.Human]};
  restFrames(rig);canonicalPoseFrames ||= new Map([...rig.frames].map(([id,m])=>[id,m.clone()]));rig.neutralHeadFrame=rig.frames.get('head').clone();return rig;
 }
 
@@ -914,6 +914,7 @@ async function renderAppearance(){
  menu.value=a.skin;$('clay-view').checked=a.clay;renderEyePicker();$('hair-color').value=a.hair;
  skinThumbnail(a.skin);
  for(const kind of facialHairKinds)renderFacialHairPicker(kind);
+ refreshFacialHairColors(rig);
 }
 function skinThumbnail(id){
  const spec=skinCatalog.find(s=>s.id===id);
@@ -938,6 +939,31 @@ function renderEyePicker(){
   const name=document.createElement('span');name.textContent=label;button.append(name);
   button.onclick=()=>chooseSkin($('skin-select').value,id);box.append(button);
  }
+}
+function refreshFacialHairColors(rig){
+ for(const kind of facialHairKinds){
+  const color=facialHairColor(kind,rig.appearance);
+  $(kind+'-color').value=color;
+  $(kind+'-color-auto').disabled=!validColor(rig.appearance[facialHairColorKeys[kind]]);
+  rig.facialHair[kind]?.material.color.set(color);
+ }
+}
+function setHairColor(rig,color){
+ rig.appearance.hair=color;
+ $('hair-color').value=color;
+ refreshFacialHairColors(rig);
+}
+for(const kind of facialHairKinds){
+ $(kind+'-color').oninput=()=>{
+  if(!bodyRig)return;
+  bodyRig.appearance[facialHairColorKeys[kind]]=$(kind+'-color').value;
+  refreshFacialHairColors(bodyRig);clearDetailPreview();
+ };
+ $(kind+'-color-auto').onclick=()=>{
+  if(!bodyRig)return;
+  bodyRig.appearance[facialHairColorKeys[kind]]=null;
+  refreshFacialHairColors(bodyRig);clearDetailPreview();
+ };
 }
 function renderFacialHairPicker(kind){
  const rig=bodyRig,box=$(kind+'-picker');
@@ -967,7 +993,7 @@ async function chooseFacialHair(kind,id){
    next=createFacialHair(rig,data,id);
   }
   disposeFacialHair(rig.facialHair[kind]);delete rig.facialHair[kind];
-  if(next){rig.mesh.add(next);rig.facialHair[kind]=next;}
+  if(next){rig.mesh.add(next);rig.facialHair[kind]=next;refreshFacialHairColors(rig);}
   rig.appearance[kind]=id;renderFacialHairPicker(kind);align();
   msg(id?facialHairPresets[kind].find(([key])=>key===id)[1]:kind+' removed');
  }catch(e){disposeFacialHair(next);if(rig===bodyRig&&request===rig.facialHairRequests[kind])msg(e.message);console.error(e);}
@@ -992,7 +1018,7 @@ async function chooseSkin(id,eye=bodyRig?.appearance.eye){
 $('skin-select').onchange=()=>chooseSkin($('skin-select').value);
 $('clay-view').onchange=()=>{if(bodyRig){bodyRig.appearance.clay=$('clay-view').checked;applyAppearance();}};
 $('hair-color').onchange=()=>{
- if(!bodyRig)return;const color=$('hair-color').value;bodyRig.appearance.hair=color;
+ if(!bodyRig)return;const color=$('hair-color').value;setHairColor(bodyRig,color);
  for(const a of accessories.filter(a=>catalog[a.source?.asset]?.hair))setEquipmentColor(a,parseInt(color.slice(1),16));
  align();
 };
@@ -1977,7 +2003,7 @@ function addClothing({name,slot:location,source,clearance=.012,thickness,folds,l
  }
  bodyRig.mesh.add(mesh);
  slot=location;activeAccessory={name,slot,source,clearance,thickness,mesh,libraryName,libraryFolder};
- if(spec?.hair){bodyRig.appearance.hair="#"+mesh.material.color.getHexString();$("hair-color").value=bodyRig.appearance.hair;}
+ if(spec?.hair)setHairColor(bodyRig,"#"+mesh.material.color.getHexString());
  if(hasFolds(source.cut))activeAccessory.folds=foldSettings(folds);
  accessories.push(activeAccessory);refreshBodyMasks();renderAccessories();renderAccessory();align();
 }
@@ -2302,7 +2328,7 @@ function renderAccessory(){
  }
  const colorLabel=document.createElement('label'),colorInput=document.createElement('input');
  colorLabel.textContent='Colour';colorInput.type='color';colorInput.value='#'+a.mesh.material.color.getHexString();
- colorInput.onchange=()=>{setEquipmentColor(a,parseInt(colorInput.value.slice(1),16));if(bodyRig&&catalog[a.source?.asset]?.hair){bodyRig.appearance.hair=colorInput.value;$('hair-color').value=colorInput.value;}align();};
+ colorInput.onchange=()=>{setEquipmentColor(a,parseInt(colorInput.value.slice(1),16));if(bodyRig&&catalog[a.source?.asset]?.hair)setHairColor(bodyRig,colorInput.value);align();};
  colorLabel.append(colorInput);box.append(colorLabel);
  if(a.source){
   if(a.source.bodyMask){
@@ -2644,6 +2670,7 @@ async function applyProject(p){if(p.version!==1||!Object.hasOwn(names,p.kind))th
   a.clay=p.appearance.clay===true;
   if(validEye(p.appearance.eye))a.eye=p.appearance.eye;
   if(validColor(p.appearance.hair))a.hair=p.appearance.hair;
+  for(const key of Object.values(facialHairColorKeys))a[key]=validColor(p.appearance[key])?p.appearance[key]:null;
   await renderAppearance();
   if(typeof p.appearance.skin==='string'&&skinCatalog.some(s=>s.id===p.appearance.skin))await chooseSkin(p.appearance.skin);
   for(const kind of facialHairKinds)if(validFacialHair(kind,p.appearance[kind]))await chooseFacialHair(kind,p.appearance[kind]);

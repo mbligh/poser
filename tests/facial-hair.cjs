@@ -32,6 +32,19 @@ const assert=require('node:assert/strict');
   await page.locator('#topology-select').selectOption('');
   await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Topology:'));
   assert.equal(Object.keys(await page.evaluate(()=>window.hairTest.state())).length,2);
+  // Use a skin without painted eyebrows and check that the fitted meshes
+  // survive the normal material selection and complete GLB export path.
+  await page.locator('#skin-select').selectOption('blindsaypatten_uniform_skin_texture');
+  await page.waitForFunction(()=>window.hairTest.project().appearance.skin==='blindsaypatten_uniform_skin_texture');
+  assert.equal(Object.keys(await page.evaluate(()=>window.hairTest.state())).length,2);
+  const downloadPromise=page.waitForEvent('download',{timeout:120000});
+  await page.locator('#export-glb').click();
+  const download=await downloadPromise;
+  const bytes=require('node:fs').readFileSync(await download.path());
+  assert.equal(bytes.readUInt32LE(0),0x46546c67);
+  const gltf=JSON.parse(bytes.subarray(20,20+bytes.readUInt32LE(12)).toString('utf8'));
+  for(const id of ['eyebrows-02','eyelashes-01'])
+   assert(gltf.nodes.some(n=>n.name==='MakeHuman · '+id));
   const project=await page.evaluate(()=>window.hairTest.project());
   assert.equal(project.appearance.eyebrows,'eyebrows-02');assert.equal(project.appearance.eyelashes,'eyelashes-01');
   await select('eyebrows','');assert.equal(Object.keys(await page.evaluate(()=>window.hairTest.state())).length,1);

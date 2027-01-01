@@ -75,13 +75,16 @@ export async function loadDetails(count,bones){
 export const breastVolumeVerticalId='breast/breast-volume-vert-down-up';
 // Keep the conventional centred UI while using only the stock Up target.
 // An absent setting (including reset) is the midpoint of the new range.
-const mouthCenters={
+const facialCenters={
  'mouth/mouth-lowerlip-height':-30,
  'mouth/mouth-lowerlip-volume':-20,
  'mouth/mouth-scale-horiz':-20,
  'mouth/mouth-scale-vert':-20,
  'mouth/mouth-upperlip-height':-10,
- 'mouth/mouth-upperlip-volume':-20
+ 'mouth/mouth-upperlip-volume':-20,
+ 'nose/nose-scale-horiz':-40,
+ 'nose/nose-flaring':10,
+ 'nose/nose-compression-compress-uncompress':-10
 };
 export function shapeDetailOffsets(details,values,length,exclude){
  const vertical=values[breastVolumeVerticalId]||0;
@@ -89,7 +92,7 @@ export function shapeDetailOffsets(details,values,length,exclude){
  // Retain the original endpoints and both signed targets. Recenter each
  // slider by piecewise interpolation so zero (including an absent saved
  // value or Reset) is the requested old shape, without changing its range.
- for(const [id,center] of Object.entries(mouthCenters)){
+ for(const [id,center] of Object.entries(facialCenters)){
   const value=values[id]||0;
   mapped[id]=center+value*(value<0?(100+center)/100:(100-center)/100);
  }

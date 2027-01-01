@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Check the bundled iris calibration against the original stock crops."""
+import hashlib
+from pathlib import Path
+import runpy
+
+import numpy as np
+from PIL import Image
+
+root = Path(__file__).resolve().parents[1]
+builder = runpy.run_path(str(root / 'build-eyes'))
+assets = root / 'vendor/bundled/eyes'
+# Original linear-luminance medians (r=65–100 px) and protected pixel
+# hashes (r<=34 or r>=112 px), measured on the pinned CC0 stock crops.
+original = {
+    'blue': (.1054, '6d89157f2762d3a82d8e4d7ae57081f610022ed9c1b9882ba122adc73f8e89e3'),
+    'bluegreen': (.4590, '483f5142696b640c2f4b8bf38d46bd607a4a0176e455e28f33930018879b6b07'),
+    'brown': (.0180, '018d4ffd07890a01074982ceb20def3d3d39c8cad2952962c13c5ddb85f28dc0'),
+    'brownlight': (.1233, '1695c12bc016de6ebcc34f1777dac6036998debe25be98cf21afa0ae42af8ac9'),
+    'deepblue': (.0595, '556cdff6780fc2344cee068774df0120294a7b81ced23bf2286bc7879cc95c3f'),
+    'green': (.0997, 'ee29d968e2f4602ad5f44671a4dbea1a24fb918d884ceffd12f819e819942cfa'),
+    'grey': (.3286, 'a9541c8a72ec21a6d56bc048f748faac8c1058a98501a940f4c144c80d9e47f7'),
+    'ice': (.3553, '87f3cde6712606098d3c2e1f706f1e4456a80bea10a021ae7e4ec3ec7e1ee55e'),
+    'lightblue': (.3968, '5e6107a6f8a9aa08eb35342ec26ebdf4826ad7fb2c8e8ec511873f2a80be3ca3'),
+}
+
+y, x = np.indices((512, 512))
+r = np.hypot(x - 255.5, y - 255.5)
+ring = (r >= 65) & (r <= 100)
+protected = (r <= 34) | (r >= 112)
+
+def luminance(rgb):
+    srgb = rgb / 255.
+    linear = np.where(srgb <= .04045, srgb / 12.92,
+                      ((srgb + .055) / 1.055) ** 2.4)
+    return linear @ [.2126, .7152, .0722]
+
+assert set(original) == set(builder['HASHES'])
+for name, (before, digest) in original.items():
+    with Image.open(assets / (name + '.webp')) as image:
+        assert image.size == (512, 512)
+        pixels = np.array(image.convert('RGB'))
+    assert hashlib.sha256(pixels[protected].tobytes()).hexdigest() == digest, name
+    after = np.median(luminance(pixels[ring]))
+    gain = builder['IRIS_GAIN'].get(name, 1.)
+    assert abs(after / before - gain) < .025, (name, before, after, gain)
+    with Image.open(assets / (name + '-thumb.webp')) as thumbnail:
+        assert thumbnail.size == (96, 96)
+    print(f'{name:12} iris luminance {before:.3f} → {after:.3f} ({after/before:.3f}x)')
+
+# The mask is smooth and keeps the RGB proportions in linear space. A
+# synthetic non-clipping color exercises the full gain and both fades.
+fixture = Image.new('RGB', (512, 512), (80, 100, 135))
+for name, gain in builder['IRIS_GAIN'].items():
+    changed = np.array(builder['calibrate_iris'](name, fixture))
+    source = np.array(fixture)
+    assert np.array_equal(changed[protected], source[protected])
+    factors = luminance(changed) / luminance(source)
+    assert np.max(np.abs(factors[ring] - gain)) < .02
+    assert 0 < abs(factors[256, 296] - 1) < abs(gain - 1)
+    assert 0 < abs(factors[256, 362] - 1) < abs(gain - 1)
+assert builder['calibrate_iris']('blue', fixture) is fixture
+print('Iris gains, smooth mask, thumbnails and unchanged pupil/rim/sclera verified.')

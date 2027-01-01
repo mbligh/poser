@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import io
+import math
 from pathlib import Path
 import urllib.request
 from PIL import Image
@@ -23,6 +24,53 @@ HASHES = {
     "lightblue": "687c8f6d95a8550bcd4a34158f415d6bb376c0bb32e67d127bbb51e5fa469eef",
 }
 
+# Linear-light multipliers, limited to the coloured iris. A factor of 2.25
+# brightens the very dark brown by 125%; the other four tones are softened.
+IRIS_GAIN = {
+    "bluegreen": .55,
+    "lightblue": .60,
+    "ice": .75,
+    "grey": .80,
+    "brown": 2.25,
+}
+
+
+def smoothstep(x, lo, hi):
+    t = max(0., min(1., (x - lo) / (hi - lo)))
+    return t * t * (3 - 2 * t)
+
+
+def srgb_to_linear(v):
+    v /= 255
+    return v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
+
+
+def linear_to_srgb(v):
+    v = min(1., max(0., v))
+    return round(255 * (12.92 * v if v <= .0031308 else 1.055 * v ** (1 / 2.4) - .055))
+
+
+def calibrate_iris(name, eye):
+    gain = IRIS_GAIN.get(name, 1.)
+    if gain == 1.:
+        return eye
+    # The pinned crop is 512 x 512 with a central pupil (radius ~30 px),
+    # iris details at 45–100 px and the limbal rim at ~112 px. Use a soft
+    # annular mask; preserve the pupil and outer rim/sclera pixel-for-pixel.
+    image = eye.copy()
+    pixels = image.load()
+    center = (image.width - 1) / 2
+    linear = [srgb_to_linear(v) for v in range(256)]
+    for y in range(math.floor(center - 112), math.ceil(center + 112) + 1):
+        for x in range(math.floor(center - 112), math.ceil(center + 112) + 1):
+            r = math.hypot(x - center, y - center)
+            mask = smoothstep(r, 34, 52) * (1 - smoothstep(r, 100, 112))
+            if mask:
+                factor = 1 + (gain - 1) * mask
+                pixels[x, y] = tuple(linear_to_srgb(linear[v] * factor) for v in pixels[x, y])
+    return image
+
+
 def build(name, data):
     if hashlib.sha256(data).hexdigest() != HASHES[name]:
         raise ValueError(f"Unexpected source bytes for {name}")
@@ -32,7 +80,7 @@ def build(name, data):
         # HM08 helper eyes have planar UVs covering the front of each eyeball,
         # not MakeHuman's high-poly eye atlas UVs. Crop the front-facing iris
         # centered at (724,304), preserving its roughly 12/26-mm diameter.
-        eye = atlas.convert("RGB").crop((468, 48, 980, 560))
+        eye = calibrate_iris(name, atlas.convert("RGB").crop((468, 48, 980, 560)))
         eye.save(OUT / (name + ".webp"), "WEBP", lossless=True, method=4)
         thumb = eye.crop((116, 116, 396, 396))
         thumb.thumbnail((96, 96), Image.Resampling.LANCZOS)

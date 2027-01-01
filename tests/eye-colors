@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the bundled iris calibration against the original stock crops."""
+"""Check the bundled iris calibration against the original stock and community crops."""
 import hashlib
 from pathlib import Path
 import runpy
@@ -11,7 +11,7 @@ root = Path(__file__).resolve().parents[1]
 builder = runpy.run_path(str(root / 'build-eyes'))
 assets = root / 'vendor/bundled/eyes'
 # Original linear-luminance medians (r=65–100 px) and protected pixel
-# hashes (r<=34 or r>=112 px), measured on the pinned CC0 stock crops.
+# hashes (r<=34 or r>=112 px), measured on the pinned CC0 source crops.
 original = {
     'blue': (.1054, '6d89157f2762d3a82d8e4d7ae57081f610022ed9c1b9882ba122adc73f8e89e3'),
     'bluegreen': (.4590, '483f5142696b640c2f4b8bf38d46bd607a4a0176e455e28f33930018879b6b07'),
@@ -22,6 +22,13 @@ original = {
     'grey': (.3286, 'a9541c8a72ec21a6d56bc048f748faac8c1058a98501a940f4c144c80d9e47f7'),
     'ice': (.3553, '87f3cde6712606098d3c2e1f706f1e4456a80bea10a021ae7e4ec3ec7e1ee55e'),
     'lightblue': (.3968, '5e6107a6f8a9aa08eb35342ec26ebdf4826ad7fb2c8e8ec511873f2a80be3ca3'),
+    'amber': (0.027059, 'bf454664884112e7d5a3298c77c8c1cb52ecea7e6cb066339dea31bb6fc42a24'),
+    'blue-alt': (0.028821, '547585747a70b934c023f91992c2ec3185ff94569b1ff341df11d04664641f26'),
+    'grey-alt': (0.031050, '0cdd4ec67d119c6d29f9c71da3f3c32407c03d7cc20196514b7572f4f37381fa'),
+    'hazel': (0.025514, '6e4a9e3689321a9ee8a71a48485dd3603e451665d67951c8fba43261ab804d4c'),
+    'sea-breeze': (0.041239, 'e9e2ac40152649e68fc7bba0da10245e1a9809674cca042e05b39c1e24136131'),
+    'brown-alt': (0.015949, '52d67b19de2d488ee924810d476675afdc2434fc4537f41e2cdc823deca59c51'),
+    'sapphire-blue': (0.082485, '982829b509bd13c5ce8aba90df7a3d1b9d6cc5013b07dc7707ced1dce3e4e2de'),
 }
 
 y, x = np.indices((512, 512))
@@ -35,7 +42,7 @@ def luminance(rgb):
                       ((srgb + .055) / 1.055) ** 2.4)
     return linear @ [.2126, .7152, .0722]
 
-assert set(original) == set(builder['HASHES'])
+assert set(original) == (set(builder['HASHES']) | set(builder['COMMUNITY']))
 for name, (before, digest) in original.items():
     with Image.open(assets / (name + '.webp')) as image:
         assert image.size == (512, 512)

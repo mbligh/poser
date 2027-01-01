@@ -82,7 +82,10 @@ export async function skinMaterial(spec){
 export const eyePresets=Object.freeze([
  ['blue','Blue'],['bluegreen','Blue green'],['brown','Brown'],
  ['brownlight','Light brown'],['deepblue','Deep blue'],['green','Green'],
- ['grey','Grey'],['ice','Ice'],['lightblue','Light blue']
+ ['grey','Grey'],['ice','Ice'],['lightblue','Light blue'],
+ ['amber','Amber'],['blue-alt','Blue (alternative)'],['grey-alt','Grey (alternative)'],
+ ['hazel','Hazel'],['sea-breeze','Sea breeze'],['brown-alt','Brown (alternative)'],
+ ['sapphire-blue','Sapphire blue']
 ]);
 export const defaultEye='brown';
 export const validEye=value=>eyePresets.some(([id])=>id===value)||typeof value==='string'&&/^#[0-9a-f]{6}$/i.test(value);

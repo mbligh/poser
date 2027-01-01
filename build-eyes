@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Build browser-ready CC0 MakeHuman stock eye images from verified original atlases."""
+"""Build browser-ready CC0 MakeHuman stock and community eye images from verified original atlases."""
 import argparse
 import hashlib
 import io
+import json
 import math
 from pathlib import Path
 import urllib.request
+import zipfile
 from PIL import Image
 
 OUT = Path(__file__).resolve().parent / "vendor/bundled/eyes"
@@ -24,6 +26,19 @@ HASHES = {
     "lightblue": "687c8f6d95a8550bcd4a34158f415d6bb376c0bb32e67d127bbb51e5fa469eef",
 }
 
+# Official System Eye Materials 01, with only the seven natural CC0 entries.
+PACK_URL = "https://files.makehumancommunity.org/asset_packs/system_eye_materials01/system_eye_materials01_cc0.zip"
+PACK_HASH = "acad4636c08ff96ac8a27775cfa071052c8cba9b21e0029b649bdd6ec7aeb332"
+COMMUNITY = {
+    "amber": ("bobby_03_diffuse_amber_eyes", "bobby_03"),
+    "blue-alt": ("bobby_03_diffuse_blue_eyes", "bobby_03"),
+    "grey-alt": ("bobby_03_diffuse_grey_eyes", "bobby_03"),
+    "hazel": ("bobby_03_diffuse_hazel_eyes", "bobby_03"),
+    "sea-breeze": ("bobby_03_diffuse_sea_breeze_eyes", "bobby_03"),
+    "brown-alt": ("mindfront_brown_eye_02", "Mindfront"),
+    "sapphire-blue": ("nyloseth_sapphire_blue_eyes", "Nyloseth"),
+}
+
 # Linear-light multipliers, limited to the coloured iris. A factor of 2.25
 # brightens the very dark brown by 125%; the other four tones are softened.
 IRIS_GAIN = {
@@ -32,6 +47,7 @@ IRIS_GAIN = {
     "ice": .60,
     "grey": .80,
     "brown": 2.25,
+    "brown-alt": 2.25,  # similarly dark source iris; keep the original sclera
 }
 
 
@@ -72,7 +88,7 @@ def calibrate_iris(name, eye):
 
 
 def build(name, data):
-    if hashlib.sha256(data).hexdigest() != HASHES[name]:
+    if name in HASHES and hashlib.sha256(data).hexdigest() != HASHES[name]:
         raise ValueError(f"Unexpected source bytes for {name}")
     with Image.open(io.BytesIO(data)) as atlas:
         if atlas.size != (1024, 1024):
@@ -86,13 +102,43 @@ def build(name, data):
         thumb.thumbnail((96, 96), Image.Resampling.LANCZOS)
         thumb.save(OUT / (name + "-thumb.webp"), "WEBP", quality=90)
 
+def build_community(names, pack):
+    if pack:
+        data = pack.read_bytes()
+    else:
+        with urllib.request.urlopen(PACK_URL, timeout=60) as response:
+            data = response.read(20_000_000)
+    if hashlib.sha256(data).hexdigest() != PACK_HASH:
+        raise ValueError("Unexpected community eye pack revision")
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        metadata = json.loads(archive.read("packs/system_eye_materials01.json"))
+        for name in names:
+            key, author = COMMUNITY[name]
+            if metadata[key]["license"] != "CC0" or metadata[key]["author"] != author:
+                raise ValueError(f"Unexpected community eye metadata: {key}")
+            folder = f"eyes/materials/{key}/"
+            fields = dict(line.split(maxsplit=1) for line in
+                          archive.read(folder + key + ".mhmat").decode().splitlines()
+                          if line.startswith("diffuseTexture "))
+            filename = fields["diffuseTexture"]
+            if Path(filename).name != filename:
+                raise ValueError(f"Unexpected diffuse path: {filename}")
+            build(name, archive.read(folder + filename))
+            print("Built", name, flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, help="Local MakeHuman data/eyes/materials directory; otherwise fetch pinned source textures")
-    parser.add_argument("--only", choices=HASHES, help="Rebuild a single eye")
+    parser.add_argument("--community-pack", type=Path, help="Local official System Eye Materials 01 CC0 ZIP; otherwise download")
+    parser.add_argument("--only", choices=[*HASHES, *COMMUNITY], help="Rebuild a single eye")
+    parser.add_argument("--community-only", action="store_true", help="Rebuild only the seven community eyes")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
-    for name in ([args.only] if args.only else HASHES):
+    if args.community_only and args.only:
+        parser.error("--community-only and --only are mutually exclusive")
+    names = [args.only] if args.only else list(COMMUNITY) if args.community_only else [*HASHES, *COMMUNITY]
+    for name in (n for n in names if n in HASHES):
         file = name + "_eye.png"
         if args.source:
             data = (args.source / file).read_bytes()
@@ -101,6 +147,9 @@ def main():
                 data = response.read(2_000_000)
         build(name, data)
         print("Built", name, flush=True)
+    community = [name for name in names if name in COMMUNITY]
+    if community:
+        build_community(community, args.community_pack)
 
 if __name__ == "__main__":
     main()

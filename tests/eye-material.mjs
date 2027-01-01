@@ -40,7 +40,11 @@ try{
   assert.deepEqual(map.center.toArray(),[0,0]);
   map.dispose();material.dispose();
  }
- assert.equal(paths.length,9);
+ assert.equal(paths.length,16);
+ for(const id of ["amber","blue-alt","grey-alt","hazel","sea-breeze","brown-alt","sapphire-blue"]){
+  assert(eyePresets.some(([preset])=>preset===id),id);
+  assert(existsSync(new URL("../vendor/bundled/eyes/"+id+"-thumb.webp",import.meta.url)),id);
+ }
  assert(paths.every((p,i)=>p.endsWith('/'+eyePresets[i][0]+'.webp')));
  const material=await eyeMaterial();assert(paths.at(-1).endsWith('/'+defaultEye+'.webp'));
  material.map.dispose();material.dispose();
@@ -53,7 +57,7 @@ try{
  assert.deepEqual(legacy.map.offset.toArray(),[0,0]);
  assert.equal(legacy.clearcoat,1);
  legacy.map.dispose();legacy.dispose();
- console.log('Nine stock eye presets: preserved physical iris diameter after globe correction, unchanged gloss, clamped sclera; legacy color unchanged.');
+ console.log('Sixteen eye presets: preserved physical iris diameter after globe correction, unchanged gloss, clamped sclera; legacy color unchanged.');
 }finally{
  T.TextureLoader.prototype.loadAsync=load;delete globalThis.document;
 }

@@ -2,11 +2,13 @@
 // The eye helpers are separate closed meshes; the surrounding lids retain
 // their native topology and facial morphs.
 import {Vector3,Triangle,MathUtils} from 'three';
+import {fitFacePatch} from './skin-elasticity.js';
 
 const {smoothstep,clamp}=MathUtils;
 const fits=new WeakMap();
 const target=[.0242,.0242,.0244]; // adult horizontal, vertical, AP dimensions
-const lidLimit=.002; // human-scale outer margin clearance to the globe
+const lidLimit=.002; // human-scale maximum outer margin clearance to the globe
+const upperLidLimit=.00115; // thinner visible upper lip (human scale)
 // Three paired canonical HM08 eyelid loops: anterior lip, middle of the
 // margin, and posterior lip. Each column follows the same cross-section.
 // The other eye is its exact rest-space mirror, not a spatial selection
@@ -32,17 +34,20 @@ function prepare(rig){
  if(fits.has(rig))return fits.get(rig);
  const {base,indices,restIndex,restGroups}=rig;
  if(!restIndex||!restGroups||!indices)return null;
- const skin=new Set(),adj=new Map(),groups=[[],[]],ids=[new Set(),new Set()];
+ const skin=new Set(),skinFaces=[],adj=new Map(),groups=[[],[]],ids=[new Set(),new Set()];
  const rest=id=>Array.from(base.subarray(3*id,3*id+3));
  for(const group of restGroups)for(let i=group.start;i<group.start+group.count;i+=3){
   const tri=[0,1,2].map(k=>indices[restIndex.getX(i+k)]);
   if(group.materialIndex===1){
    const side=base[3*tri[0]]>0?0:1;
    groups[side].push(tri);tri.forEach(id=>ids[side].add(id));
-  }else for(let k=0;k<3;k++){
-   const id=tri[k];skin.add(id);
-   if(!adj.has(id))adj.set(id,new Set());
-   adj.get(id).add(tri[(k+1)%3]);adj.get(id).add(tri[(k+2)%3]);
+  }else{
+   skinFaces.push(tri);
+   for(let k=0;k<3;k++){
+    const id=tri[k];skin.add(id);
+    if(!adj.has(id))adj.set(id,new Set());
+    adj.get(id).add(tri[(k+1)%3]);adj.get(id).add(tri[(k+2)%3]);
+   }
   }
  }
  if(ids.some(s=>s.size<3))return null;
@@ -80,7 +85,48 @@ function prepare(rig){
     for(const id of next)seen.add(id);last=next;
    }
   }
-  return {ids:vertexIds,triangles:groups[side],patch,lid:valid?lid:null,layers};
+  const upper=valid?lid.map(([id])=>smoothstep(2*(rest(id)[1]-box.center[1])/box.size[1],-.12,.22)):[];
+  const upperDepth=valid?lid.map(([id])=>smoothstep(2*(rest(id)[1]-box.center[1])/box.size[1],.075,.145)):[];
+  // Follow the skin graph outwards from the anterior rim, never through
+  // its middle/posterior wall. This isolates the visible lower lid/cheek
+  // transition from the interior of the socket.
+  const lowerFair=[],lowerPairs=[];let lowerSamples=[];
+  if(valid){
+   const blocked=new Set(lid.flatMap(([,b,c])=>[b,c])),distance=new Map(lid.map(([a])=>[a,0]));
+   const queue=lid.map(([a])=>[a,0]);
+   while(queue.length){
+    queue.sort((a,b)=>b[1]-a[1]);const [id,d]=queue.pop();
+    if(d!==distance.get(id))continue;
+    for(const j of adj.get(id)||[]){
+     if(blocked.has(j)||Math.sign(rest(j)[0])!==Math.sign(box.center[0]))continue;
+     const nd=d+Math.hypot(...rest(id).map((v,k)=>v-rest(j)[k]));
+     if(nd>.014||nd>=(distance.get(j)??Infinity))continue;
+     distance.set(j,nd);queue.push([j,nd]);
+    }
+   }
+   const samples=lowerSamples=[...distance.keys()].filter(id=>{
+    const p=rest(id);return p[1]<box.center[1]+.0015&&Math.abs(p[0]-box.center[0])<box.size[0]*.65;
+   });
+   for(const id of samples){
+    const p=rest(id),d=distance.get(id),u=2*Math.abs(p[0]-box.center[0])/box.size[0];
+    const lower=smoothstep(box.center[1]-p[1],.001,.003);
+    const weight=lower*smoothstep(d,.0004,.0014)*(1-smoothstep(d,.006,.011))*(1-smoothstep(u,.72,1.15));
+    if(weight>0)lowerFair.push([id,weight]);
+   }
+   // Compare candidate smoothing against the lower front surface only.
+   // The intentional sharp rim and posterior wall are excluded.
+   const edges=new Map(),sampleSet=new Set(samples);
+   for(const t of skinFaces){
+    if(!t.every(id=>{const p=rest(id);return sampleSet.has(id)&&
+     p[1]<box.center[1]-.002&&p[1]>box.center[1]-.013&&
+     Math.abs(p[0]-box.center[0])<.011&&p[2]>box.center[2]+.004;}))continue;
+    for(let k=0;k<3;k++){
+     const a=t[k],b=t[(k+1)%3],key=Math.min(a,b)+':'+Math.max(a,b);
+     if(edges.has(key))lowerPairs.push([t,edges.get(key)]);else edges.set(key,t);
+    }
+   }
+  }
+  return {ids:vertexIds,triangles:groups[side],patch,lid:valid?lid:null,layers,upper,upperDepth,lowerFair,lowerSamples,lowerPairs};
  });
  const prepared={skull,neutralSpread,eyes};fits.set(rig,prepared);return prepared;
 }
@@ -103,9 +149,10 @@ function frontDepth(triangles,x,y){
 function thinLid(eye,sample,offsets,affine,points,heightRatio,add){
  if(!eye.lid)return;
  const fitted=id=>new Vector3().fromArray(sample(id)).add(new Vector3().fromArray(offsets.get(id)||[0,0,0]));
- const triangles=eye.triangles.map(t=>new Triangle(...t.map(id=>new Vector3().fromArray(affine(points.get(id))))));
+ const surfaceTris=eye.triangles.map(t=>t.map(id=>affine(points.get(id))));
+ const triangles=surfaceTris.map(t=>new Triangle(...t.map(p=>new Vector3().fromArray(p))));
  const center=new Vector3().fromArray(bounds([...points.values()].map(affine)).center);
- const limit=(lidLimit-.000005)*heightRatio,nearest=new Vector3(),tmp=new Vector3(),deltas=new Map();
+ const nearest=new Vector3(),tmp=new Vector3(),deltas=new Map();
  function clearance(id){
   const p=fitted(id);let best=Infinity;
   for(const tri of triangles){
@@ -116,12 +163,30 @@ function thinLid(eye,sample,offsets,affine,points,heightRatio,add){
   const outside=direction.dot(nearest.clone().sub(center))>0;
   return {direction,distance:outside?Math.sqrt(best):0};
  }
- for(const [outer,mid,inner] of eye.lid){
+ for(let i=0;i<eye.lid.length;i++){
+  const [outer,mid,inner]=eye.lid[i];
+  const limit=(MathUtils.lerp(lidLimit,upperLidLimit,eye.upper[i])-.000005)*heightRatio;
   const front=clearance(outer),ratio=Math.min(1,limit/Math.max(limit,front.distance));
   for(const id of [outer,mid,inner]){
    const {direction,distance}=id===outer?front:clearance(id);
    const factor=distance>0?Math.min(ratio,limit/distance):1;
    deltas.set(id,direction.multiplyScalar(factor-1).toArray());
+  }
+  // Shortest clearance is not the visible front-to-back thickness on a
+  // curved globe. Also constrain the projected upper wall where the
+  // eyeball lies beneath the lid; preserve the posterior contact.
+  if(eye.upperDepth[i]>0){
+   const q=fitted(outer).add(new Vector3().fromArray(deltas.get(outer)));
+   const z=frontDepth(surfaceTris,q.x,q.y),gap=q.z-z;
+   const depthLimit=MathUtils.lerp(.003,.00145,eye.upperDepth[i])*heightRatio;
+   if(Number.isFinite(z)&&gap>depthLimit){
+    const ratio=1-Math.min(gap-depthLimit,.00035*heightRatio)/gap;
+    for(const id of [outer,mid,inner]){
+     const d=deltas.get(id),p=fitted(id).add(new Vector3().fromArray(d));
+     const z=frontDepth(surfaceTris,p.x,p.y);
+     if(Number.isFinite(z)&&p.z>z)d[2]-=(p.z-z)*(1-ratio);
+    }
+   }
   }
  }
  const falloff=[.65,.5,.4];
@@ -131,6 +196,40 @@ function thinLid(eye,sample,offsets,affine,points,heightRatio,add){
   if(sum)deltas.set(id,delta.map(v=>v/sum*falloff[i]));
  }
  for(const [id,delta] of deltas)add(id,delta);
+ // Fair only the outer lower-lid depth, keeping the rim and XY positions
+ // fixed. Local curved fits remove the narrow secondary ridge without
+ // flattening the entire cheek or tangent to the eye opening.
+ const {lowerSamples,lowerFair,lowerPairs}=eye;
+ if(!lowerFair.length||lowerPairs.length<10)return;
+ const input=new Float64Array(3*(Math.max(...lowerSamples)+1));
+ for(const id of lowerSamples)fitted(id).toArray(input,id*3);
+ const normals=(correction,weight)=>new Map([...new Set(lowerPairs.flat())].map(t=>{
+  const [a,b,c]=t.map(id=>new Vector3().fromArray(input,3*id).add(new Vector3(0,0,(correction.get(id)||0)*weight)));
+  return [t,b.sub(a).cross(c.sub(a)).normalize()];
+ }));
+ const reference=normals(new Map(),0);
+ function roughness(candidate){
+  let error=0;
+  for(const [a,b] of lowerPairs){
+   const u=candidate.get(a),v=candidate.get(b);
+   if(u.dot(reference.get(a))<=0||v.dot(reference.get(b))<=0)return Infinity;
+   error+=1-clamp(u.dot(v),-1,1);
+  }
+  return error;
+ }
+ let best=roughness(reference),selected=null,amount=0;
+ for(const radius of [.0045,.0055,.0065]){
+  const correction=new Map();
+  for(const [id,weight] of lowerFair){
+   const value=fitFacePatch(input,id,lowerSamples,radius*heightRatio,0,1);
+   if(value!==null)correction.set(id,weight*clamp(.9*value,-.00065*heightRatio,.00065*heightRatio));
+  }
+  for(const strength of [.5,1]){
+   const cost=roughness(normals(correction,strength));
+   if(cost<best){best=cost;selected=correction;amount=strength;}
+  }
+ }
+ if(selected)for(const [id,d] of selected)add(id,[0,0,amount*d]);
 }
 // Wrap the native morph evaluator, including canonical helper IDs and eye
 // bone pivots. Imported rigs deliberately have no HM08 eye mesh metadata.

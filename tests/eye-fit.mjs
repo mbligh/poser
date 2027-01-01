@@ -98,6 +98,40 @@ function marginClearance(points,side){
  }
  return max*bscale*1000;
 }
+// Independently sample the upper anterior rim and the lower exterior
+// transition, excluding the intentional sharp margin and socket wall.
+const outerPositive=[6785,6784,6802,6799,6796,6793,6790,6838,6853,6856,6837,6847,6886,6850,
+ 6814,6834,6831,6844,6828,6841,6825,6820,6817,6811,6808,6805,11695,11693];
+const mirrored=(id,side)=>{const p=v(base,id);if(side)p.x*=-1;return lookup.get(p.toArray().map(n=>Math.round(n*1e5)).join(','));};
+const skinAdj=new Map();
+for(const t of skinTris)for(let k=0;k<3;k++){
+ const id=t[k];if(!skinAdj.has(id))skinAdj.set(id,new Set());
+ skinAdj.get(id).add(t[(k+1)%3]);skinAdj.get(id).add(t[(k+2)%3]);
+}
+function lidProfile(points,side){
+ const upper=[6785,6784,6796,6793,6790,6838,6841].map(id=>v(points,mirrored(id,side)));
+ const depth=Math.max(...upper.map(p=>(p.z-surface(points,eyeTris[side],p.x,p.y))*bscale*1000));
+ assert(Number.isFinite(depth),'upper lid must project over the eyeball');
+ const outer=outerPositive.map(id=>mirrored(id,side)),region=new Set(outer);
+ const blocked=new Set([...(side?rimNegative:rimPositive)].filter(id=>!region.has(id)));
+ for(let i=0;i<5;i++)for(const id of [...region])for(const j of skinAdj.get(id))if(!blocked.has(j))region.add(j);
+ const c=bounds(base,eyeIds[side]).getCenter(new T.Vector3());
+ const lower=skinTris.filter(t=>t.every(id=>{const p=v(base,id).sub(c);return region.has(id)&&
+  p.y<-.002&&p.y>-.013&&Math.abs(p.x)<.011&&p.z>.004;}));
+ const pairs=[],edges=new Map();
+ for(const t of lower)for(let k=0;k<3;k++){
+  const key=[t[k],t[(k+1)%3]].sort((a,b)=>a-b).join(',');
+  if(edges.has(key))pairs.push([t,edges.get(key)]);else edges.set(key,t);
+ }
+ assert(pairs.length>=60);
+ const angles=pairs.map(([a,b])=>Math.acos(T.MathUtils.clamp(normal(points,a).dot(normal(points,b)),-1,1))*180/Math.PI);
+ const rms=Math.sqrt(angles.reduce((s,x)=>s+x*x,0)/angles.length);
+ const center=bounds(points,eyeIds[side]).getCenter(new T.Vector3()),profile=[];
+ for(let y=-5.5;y>=-11;y-=.5)profile.push(surface(points,localTriangles(side),center.x,center.y+y*.001/bscale)*bscale*1000);
+ assert(profile.every(Number.isFinite));
+ const rise=Math.max(...profile.slice(1).map((z,i)=>z-profile[i]));
+ return {depth,rms,rise};
+}
 function evaluate(name,delta=null,headScale=1,shift=0){
  const raw=(p,id)=>{
   if(delta)p.add(new T.Vector3(delta[3*id],delta[3*id+1],delta[3*id+2]).multiplyScalar(1e-5));
@@ -153,7 +187,17 @@ function detail(name,weight){
  return d;
 }
 const neutral=evaluate('neutral');
-evaluate('feminine',target('femaleyoung'));
+const feminine=evaluate('feminine',target('femaleyoung'));
+for(let side=0;side<2;side++){
+ const f=lidProfile(feminine,side),n=lidProfile(neutral,side);
+ console.log('lid profile',side,'feminine',f,'neutral',n);
+ // Previous implementation: female projected upper wall 2.69 mm,
+ // lower normal RMS 17.21 degrees, and a 0.175 mm secondary rise.
+ assert(f.depth<=1.55,'feminine upper margin remains too deep');
+ assert(f.rms<14,'feminine lower transition remains too angular');
+ assert(f.rise<=.03,'feminine lower lid has a secondary ridge');
+ assert(n.rms<16.5,'neutral lower transition remains too angular');
+}
 evaluate('masculine',target('maleyoung'));
 evaluate('larger skull',null,1.15);
 evaluate('smaller skull',null,.90);

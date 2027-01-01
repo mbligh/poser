@@ -210,7 +210,7 @@ export function relaxMedialScapula(rig,layers,details,strength){
 // Fit a quadratic surface in the tangent coordinates (u,y) with height
 // along the specified XZ direction. Pivot the small weighted least-squares
 // system; the frontal case (nx=0,nz=1) is ordinary depth fitting.
-function fitFacePatch(input,i,samples,radius,nx,nz){
+export function fitFacePatch(input,i,samples,radius,nx,nz){
  const k=3*i,m=Array.from({length:6},()=>new Float64Array(7));
  let n=0;
  for(const j of samples){

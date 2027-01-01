@@ -197,6 +197,17 @@ for(let side=0;side<2;side++){
  assert(f.rms<14,'feminine lower transition remains too angular');
  assert(f.rise<=.03,'feminine lower lid has a secondary ridge');
  assert(n.rms<16.5,'neutral lower transition remains too angular');
+ // Not just the lip: these five anterior upper skin rows extend to the
+ // crease. Prior female clearances were 2.15, 2.77, 3.46, 4.10, 5.28 mm.
+ const upperBand=[11465,6787,6789,11515,6874].map(id=>{
+  const p=v(feminine,mirrored(id,side));
+  return (p.z-surface(feminine,eyeTris[side],p.x,p.y))*bscale*1000;
+ });
+ console.log('upper mobile lid clearance mm',side,upperBand);
+ upperBand.forEach((d,i)=>assert(d>0&&d<[2.0,2.1,2.4,2.7,3.7][i],'upper mobile lid remains too puffy'));
+ // Keep the already corrected lower transition exactly as before.
+ assert(Math.abs(f.rms-12.5344091428)<.001);
+ assert(Math.abs(n.rms-14.3331346175)<.001);
 }
 evaluate('masculine',target('maleyoung'));
 evaluate('larger skull',null,1.15);

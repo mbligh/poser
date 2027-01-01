@@ -88,9 +88,9 @@ function prepare(rig){
   const upper=valid?lid.map(([id])=>smoothstep(2*(rest(id)[1]-box.center[1])/box.size[1],-.12,.22)):[];
   const upperDepth=valid?lid.map(([id])=>smoothstep(2*(rest(id)[1]-box.center[1])/box.size[1],.075,.145)):[];
   // Follow the skin graph outwards from the anterior rim, never through
-  // its middle/posterior wall. This isolates the visible lower lid/cheek
-  // transition from the interior of the socket.
-  const lowerFair=[],lowerPairs=[];let lowerSamples=[];
+  // its middle/posterior wall. This isolates the exterior mobile lids
+  // and their transitions from the interior of the socket.
+  const lowerFair=[],lowerPairs=[],upperSkin=[],upperFaces=[];let lowerSamples=[];
   if(valid){
    const blocked=new Set(lid.flatMap(([,b,c])=>[b,c])),distance=new Map(lid.map(([a])=>[a,0]));
    const queue=lid.map(([a])=>[a,0]);
@@ -104,6 +104,19 @@ function prepare(rig){
      distance.set(j,nd);queue.push([j,nd]);
     }
    }
+   // The upper mobile lid is several exterior rows, not just the rim.
+   // Select it in canonical space to avoid chasing the gender/eye morphs.
+   for(const [id,d] of distance){
+    const p=rest(id),u=2*Math.abs(p[0]-box.center[0])/box.size[0];
+    const weight=smoothstep(p[1]-box.center[1],.001,.003)
+     *(1-smoothstep(u,.68,1.04))*smoothstep(d,0,.0012)*(1-smoothstep(d,.0028,.0105));
+    if(weight>0){
+     const neighbors=[...adj.get(id)].map(j=>[j,1/Math.max(.0005,Math.hypot(...p.map((v,k)=>v-rest(j)[k])))]);
+     upperSkin.push([id,d,weight,neighbors]);
+    }
+   }
+   const upperIds=new Set(upperSkin.map(([id])=>id));
+   for(const t of skinFaces)if(t.some(id=>upperIds.has(id)))upperFaces.push(t);
    const samples=lowerSamples=[...distance.keys()].filter(id=>{
     const p=rest(id);return p[1]<box.center[1]+.0015&&Math.abs(p[0]-box.center[0])<box.size[0]*.65;
    });
@@ -126,7 +139,7 @@ function prepare(rig){
     }
    }
   }
-  return {ids:vertexIds,triangles:groups[side],patch,lid:valid?lid:null,layers,upper,upperDepth,lowerFair,lowerSamples,lowerPairs};
+  return {ids:vertexIds,triangles:groups[side],patch,lid:valid?lid:null,layers,upper,upperDepth,lowerFair,lowerSamples,lowerPairs,upperSkin,upperFaces};
  });
  const prepared={skull,neutralSpread,eyes};fits.set(rig,prepared);return prepared;
 }
@@ -230,6 +243,45 @@ function thinLid(eye,sample,offsets,affine,points,heightRatio,add){
   }
  }
  if(selected)for(const [id,d] of selected)add(id,[0,0,amount*d]);
+ // Bring the raised mobile upper lid back toward the globe, independently
+ // of lower-lid fairing. Keep the established rim and the lower skin fixed.
+ // A widening allowance and a gradual fade into the orbital skin avoid a
+ // step at the upper crease.
+ let upperCorrection=new Map();
+ for(const [id,d,weight] of eye.upperSkin){
+  const p=fitted(id),z=frontDepth(surfaceTris,p.x,p.y);
+  if(!Number.isFinite(z))continue;
+  const allowance=.00155*heightRatio+.22*d;
+  const excess=p.z-z-allowance;
+  if(excess>0)upperCorrection.set(id,-weight*Math.min(excess,.0024*heightRatio));
+ }
+ // Fair the displacement field along the mesh before applying it;
+ // the mobile lid and crease should not acquire a new hard ridge.
+ for(let pass=0;pass<2;pass++){
+  const next=new Map();
+  for(const [id,,,neighbors] of eye.upperSkin){
+   const d=upperCorrection.get(id)||0;
+   let sum=0,weight=0;
+   for(const [j,w] of neighbors){sum+=(upperCorrection.get(j)||0)*w;weight+=w;}
+   next.set(id,.65*d+.35*sum/weight);
+  }
+  upperCorrection=next;
+ }
+ // At large eye-opening morphs some upper-lid triangles are nearly edge-on.
+ // Back off the correction only as needed to preserve their orientation.
+ const cross=(a,b,c)=>b.clone().sub(a).cross(c.clone().sub(a)).normalize();
+ const faces=eye.upperFaces.map(t=>{
+  const p=t.map(fitted),rawNormal=cross(...t.map(id=>new Vector3().fromArray(sample(id))));
+  return {t,p,rawNormal,before:cross(...p)};
+ });
+ for(const amount of [1,.8,.6,.4,.2]){
+  if(faces.some(({t,p,rawNormal,before})=>{
+   const n=cross(...p.map((q,i)=>q.clone().add(new Vector3(0,0,amount*(upperCorrection.get(t[i])||0)))));
+   return n.dot(before)<=.1||n.dot(rawNormal)<Math.min(.12,before.dot(rawNormal));
+  }))continue;
+  for(const [id,d] of upperCorrection)add(id,[0,0,amount*d]);
+  break;
+ }
 }
 // Wrap the native morph evaluator, including canonical helper IDs and eye
 // bone pivots. Imported rigs deliberately have no HM08 eye mesh metadata.

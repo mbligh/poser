@@ -40,6 +40,7 @@ const target=name=>new Int16Array(pack.buffer,pack.byteOffset+4+offset+count*12+
 const bscale=1.7/baseHeight;
 const plan=gunzipSync(read('hm08-detail-v1.bin')),rows=new Int16Array(plan.buffer,plan.byteOffset,plan.length/2);
 const dense=createTopology(rig,'hm08_detailed',rows);
+const detailedCanonical=[...new Set(indices)];
 const nearSkin=skinTris.filter(tri=>tri.every(id=>base[3*id+1]>.68&&base[3*id+1]<.78&&base[3*id+2]>.08));
 const localTriangles=side=>nearSkin.filter(tri=>tri.every(id=>Math.sign(base[3*id])===(side===0?1:-1)));
 function normal(points,tri){const [a,b,c]=tri.map(id=>v(points,id));return b.sub(a).cross(c.sub(a)).normalize();}
@@ -66,6 +67,37 @@ function visibleWidth(points,side,box,range=box){
  }
  return max*bscale*1000;
 }
+// Canonical lip strips: measured independently of the fitter's cached
+// topology. Mirrored side uses the matching canonical skin coordinates.
+const rimPositive=new Set([6784,6785,6790,6793,6796,6799,6802,6805,6808,6811,6814,6817,
+ 6820,6825,6828,6831,6834,6837,6838,6841,6844,6847,6850,6853,6856,6886,11693,11695,
+ ...Array.from({length:28},(_,i)=>13352+i),...Array.from({length:26},(_,i)=>7747+i),11716,11717]);
+const rimNegative=new Set([...rimPositive].map(id=>{
+ const p=v(base,id);p.x*=-1;return lookup.get(p.toArray().map(n=>Math.round(n*1e5)).join(','));
+}));
+assert.equal(rimPositive.size,84);assert.equal(rimNegative.size,84);
+function marginClearance(points,side){
+ const rim=side===0?rimPositive:rimNegative,triangles=eyeTris[side].map(t=>new T.Triangle(...t.map(id=>v(points,id))));
+ const center=bounds(points,eyeIds[side]).getCenter(new T.Vector3()),tmp=new T.Vector3(),closest=new T.Vector3();
+ let max=0;
+ function check(p){
+  let dist=Infinity;
+  for(const tri of triangles){
+   tri.closestPointToPoint(p,tmp);const d=p.distanceToSquared(tmp);
+   if(d<dist){dist=d;closest.copy(tmp);}
+  }
+  if(p.clone().sub(closest).dot(closest.clone().sub(center))>0)max=Math.max(max,Math.sqrt(dist));
+ }
+ for(const id of rim)check(v(points,id));
+ // Also sample the lip faces, including edge midpoints and centroids,
+ // to verify the limit on the surface rather than just at control vertices.
+ for(const t of skinTris)if(t.every(id=>rim.has(id))){
+  const [a,b,c]=t.map(id=>v(points,id));
+  check(a.clone().lerp(b,.5));check(b.clone().lerp(c,.5));check(c.clone().lerp(a,.5));
+  check(a.clone().add(b).add(c).divideScalar(3));
+ }
+ return max*bscale*1000;
+}
 function evaluate(name,delta=null,headScale=1,shift=0){
  const raw=(p,id)=>{
   if(delta)p.add(new T.Vector3(delta[3*id],delta[3*id+1],delta[3*id+2]).multiplyScalar(1e-5));
@@ -73,8 +105,8 @@ function evaluate(name,delta=null,headScale=1,shift=0){
   if(shift&&p.y>.60)p.x+=shift;
   return p;
  };
- const correct=fitEyeSize(rig,raw),old=base.slice(),now=base.slice();
- for(let id=0;id<count;id++){raw(v(base,id),id).toArray(old,3*id);correct(v(base,id),id).toArray(now,3*id);}
+ const correct=fitEyeSize(rig,raw),unthinned=fitEyeSize(rig,raw,{thinLids:false}),old=base.slice(),now=base.slice(),beforeThin=base.slice();
+ for(let id=0;id<count;id++){raw(v(base,id),id).toArray(old,3*id);correct(v(base,id),id).toArray(now,3*id);unthinned(v(base,id),id).toArray(beforeThin,3*id);}
  const factor=1+.25*(spread(old)/neutralSpread-1);
  assert(now.every(Number.isFinite));
  for(let id=0;id<count;id++)if(base[3*id+1]<.68||base[3*id+1]>.78||base[3*id+2]<.08)assert(v(now,id).distanceTo(v(old,id))<1e-7,'non-eye region moved '+id);
@@ -85,10 +117,14 @@ function evaluate(name,delta=null,headScale=1,shift=0){
   assert(before.getCenter(new T.Vector3()).setZ(0).distanceTo(after.getCenter(new T.Vector3()).setZ(0))<1e-7);
   const normals=localTriangles(side).map(tri=>normal(old,tri).dot(normal(now,tri)));
   const flips=normals.filter(n=>n<0).length;
-  const w0=visibleWidth(old,side,before),w1=visibleWidth(now,side,after,before);
-  console.log(name,side,size.toArray().map(n=>n.toFixed(2)),'opening mm',w0.toFixed(2),'→',w1.toFixed(2),'flips',flips,'normal min',Math.min(...normals).toFixed(3));
+  const w0=visibleWidth(old,side,before),w1=visibleWidth(now,side,after,before),wFit=visibleWidth(beforeThin,side,after,before);
+  const oldClearance=marginClearance(beforeThin,side),newClearance=marginClearance(now,side);
+  console.log(name,side,size.toArray().map(n=>n.toFixed(2)),'opening mm',w0.toFixed(2),'→',w1.toFixed(2),'flips',flips,'normal min',Math.min(...normals).toFixed(3),'lid clearance mm',oldClearance.toFixed(2),'→',newClearance.toFixed(3));
   assert.equal(flips,0);
-  assert(w1>w0*.75&&w1<w0*1.25);
+  assert(wFit>w0*.75&&wFit<w0*1.25); // original globe-fit aperture guard
+  assert(w1>wFit*.90&&w1<wFit*1.10,'lid thinning changed the fitted opening too much');
+  assert(newClearance<=2.001,'eyelid margin exceeds 2 mm: '+newClearance);
+  assert(newClearance<=oldClearance+.001);
   const eyePivot=pivots.find(p=>/^eye[._][LR]$/i.test(p.bone.userData.name||p.bone.name)&&Math.sign(p.world.x)===(side===0?1:-1));
   const oldPivot=raw(eyePivot.world.clone(),count+eyePivot.index),newPivot=correct(eyePivot.world.clone(),count+eyePivot.index);
   assert(newPivot.z>oldPivot.z);
@@ -98,6 +134,16 @@ function evaluate(name,delta=null,headScale=1,shift=0){
  for(let i=eyeGroup.start;i<eyeGroup.start+eyeGroup.count;i++)rendered.add(dg.index.getX(i));
  const actual=new T.Box3().setFromPoints([...rendered].filter(i=>dg.attributes.position.getX(i)>0).map(i=>new T.Vector3().fromBufferAttribute(dg.attributes.position,i)));
  assert(actual.getSize(new T.Vector3()).distanceTo(bounds(now,eyeIds[0]).getSize(new T.Vector3()))<1e-7);
+ // The detailed head retains the same canonical eyelid vertices (including
+ // UV seam duplicates). Confirm both rim loops actually reach the rendered mesh.
+ const seen=new Set();
+ for(let i=0;i<dg.attributes.position.count;i++){
+  const canonical=detailedCanonical[dg.userData.skinRefs[i]];
+  if(!rimPositive.has(canonical)&&!rimNegative.has(canonical))continue;
+  assert(new T.Vector3().fromBufferAttribute(dg.attributes.position,i).distanceTo(v(now,canonical))<1e-7);
+  seen.add(canonical);
+ }
+ assert.equal(seen.size,rimPositive.size+rimNegative.size);
  return now;
 }
 const details=JSON.parse(gunzipSync(read('detail-shapes-v1.bin')));
@@ -116,4 +162,4 @@ evaluate('wider skull',detail('head/head-scale-horiz-incr',.5));
 evaluate('eye position',detail('eyes/l-eye-trans-in',.5));
 evaluate('eyelid size',detail('eyes/l-eye-scale-incr',.5));
 assert.deepEqual(evaluate('reset'),neutral);
-console.log('Eye size, skull-relative scale, lid geometry, pivots, topology and reset passed.');
+console.log('Eye size, skull-relative scale, 2 mm lid margin, lid geometry, pivots, topology and reset passed.');

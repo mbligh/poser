@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Bundle the original CC0 Mindfront HM08 brows and lashes, without decimation."""
+import argparse
+import gzip
+import hashlib
+import io
+import json
+from pathlib import Path
+import urllib.request
+import zipfile
+
+from PIL import Image
+
+OUT = Path(__file__).resolve().parent / "vendor/bundled/facial-hair"
+PACKS = {
+    "eyebrows": (14, "5425891dce613bef85c7117f7843cd49d57d1fb28127e76d77d2a2eaccb4fe78"),
+    "eyelashes": (5, "b7b5eb97cfb930d93e8c067885801443bcab2dcbbe6c2c2cfff7ad87992077e8"),
+}
+
+
+def build(kind, local=None):
+    count, digest = PACKS[kind]
+    url = f"https://files.makehumancommunity.org/asset_packs/{kind}01/{kind}01_cc0.zip"
+    if local:
+        data = local.read_bytes()
+    else:
+        with urllib.request.urlopen(url, timeout=90) as reply:
+            data = reply.read(30_000_000)
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f"Unexpected {kind} pack revision")
+    OUT.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        metadata = json.loads(archive.read(f"packs/{kind}01.json"))
+        assert len(metadata) == count
+        for number in range(1, count + 1):
+            name = f"mindfront_{kind}_{number:02}"
+            entry = metadata[name]
+            assert entry["author"] == "Mindfront" and entry["license"] == "CC0"
+            prefix = f"{kind}/{name}/"
+            mapping = archive.read(prefix + name + ".mhclo").decode()
+            fields = dict(line.split(maxsplit=1) for line in mapping.splitlines()
+                          if line.startswith(("basemesh ", "obj_file ", "material ")))
+            assert fields["basemesh"] == "hm08"
+            obj = archive.read(prefix + fields["obj_file"]).decode()
+            material = archive.read(prefix + fields["material"]).decode()
+            # These particular packs contain opaque, double-sided geometric
+            # hairs, not alpha textures. Fail instead of dropping new maps.
+            assert "diffuseColor  0 0 0" in material
+            assert "specularColor  0 0 0" in material
+            assert "opacity 1" in material and "backfaceCull False" in material
+            assert "Texture " not in material
+            asset = f"{kind}-{number:02}"
+            payload = dict(mapping=mapping, obj=obj, material=material,
+                           author=entry["author"], license=entry["license"], source=entry["source"])
+            (OUT / (asset + ".json.gz")).write_bytes(gzip.compress(
+                json.dumps(payload, separators=(",", ":")).encode(), mtime=0))
+            with Image.open(io.BytesIO(archive.read(prefix + name + ".thumb"))) as thumb:
+                thumb.thumbnail((128, 128), Image.Resampling.LANCZOS)
+                thumb.save(OUT / (asset + "-thumb.webp"), "WEBP", quality=90)
+            print("Bundled", asset, flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for kind in PACKS:
+        parser.add_argument("--" + kind, type=Path, help="Local official CC0 ZIP")
+    args = parser.parse_args()
+    for kind in PACKS:
+        build(kind, getattr(args, kind))

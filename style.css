@@ -114,8 +114,8 @@ dialog [hidden]{display:none}
 
 /* Stock eye presets are independent of the skin material. */
 .eye-label{margin:10px 0 5px;font-size:12px}
-#eye-picker{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin-bottom:8px}
-#eye-picker button{display:flex;flex-direction:column;align-items:center;gap:4px;padding:5px 2px;font-size:11px;min-width:0;white-space:normal}
-#eye-picker button[aria-pressed="true"]{outline:2px solid var(--accent);outline-offset:-2px;background:#35404d}
-#eye-picker img,#eye-picker .legacy-eye{width:48px;height:48px;object-fit:cover;border-radius:4px}
-#eye-picker .legacy-eye{border-radius:50%;box-shadow:inset 0 0 0 9px #e9e4df,inset 0 0 0 16px transparent}
+.appearance-picker{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin-bottom:8px}
+.appearance-picker button{display:flex;flex-direction:column;align-items:center;gap:4px;padding:5px 2px;font-size:11px;min-width:0;white-space:normal}
+.appearance-picker button[aria-pressed="true"]{outline:2px solid var(--accent);outline-offset:-2px;background:#35404d}
+.appearance-picker img,.appearance-picker .legacy-eye{width:48px;height:48px;object-fit:cover;border-radius:4px}
+.appearance-picker .legacy-eye{border-radius:50%;box-shadow:inset 0 0 0 9px #e9e4df,inset 0 0 0 16px transparent}

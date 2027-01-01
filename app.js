@@ -16,6 +16,7 @@ import { loadSkins, addSkinUV, smoothSkinNormals, skinMaterial, eyeMaterial, eye
 import { catalog, itemsFor, restFrames, buildItem, oppositeBone, mirrorFrame, reflectGeometry, mirrorAttachment, mirrorGrip } from './equipment.js?v=20261226-mirror';
 import {addPectoralBulk} from './pectoral-shape.js';
 import {fitEyeSize} from './eye-fit.js';
+import {facialHairKinds,facialHairPresets,validFacialHair,facialHairThumbnail,loadFacialHair,createFacialHair,disposeFacialHair} from './facial-hair.js';
 import {roundEarContours} from './ear-shape.js';
 import {loadDetails,shapeDetailOffsets,breastDistanceId,moveBreastMass,stabilizeBreastGrowth} from './detail-shapes.js';
 import { garment } from './clothing.js?v=20261226-assets';
@@ -111,7 +112,7 @@ function bound(){
  // Exclude unused masked vertices from bounds (and therefore framing).
  const box=new T.Box3(),point=new T.Vector3();
  root.traverse(o=>{
-  if(!o.isMesh||hiddenBody(o)||(o===bodyRig.topologyMesh&&!activeTopology()))return;
+  if(!o.isMesh||hiddenBody(o)||(o===bodyRig.topologyMesh&&!activeTopology())||(o.userData.facialHair&&!o.visible))return;
   const ids=o===bodyRig.mesh?(bodyRig.garmentMask||bodyRig.headMask)?.used:null;
   if(ids){for(const i of ids)box.expandByPoint(o.getVertexPosition(i,point).applyMatrix4(o.matrixWorld));}
   else for(let i=0;i<o.geometry.attributes.position.count;i++)box.expandByPoint(o.getVertexPosition(i,point).applyMatrix4(o.matrixWorld));
@@ -126,6 +127,7 @@ function isBodySurface(o){return o===(activeTopology()||bodyRig?.mesh);}
 function syncTopology(){
  const rig=bodyRig;if(!rig)return;
  const blocked=!!(rig.headMask||rig.garmentMask);
+ for(const mesh of Object.values(rig.facialHair))mesh.visible=!rig.headMask;
  if(rig.topologyMesh)rig.topologyMesh.visible=!blocked;
  if(activeTopology())rig.mesh.layers.disable(0);else rig.mesh.layers.enable(0);
  $('topology-note').textContent=rig.topologyMesh&&blocked?'Original HM08 is temporarily used for body masks / replacement heads.':'';
@@ -430,7 +432,7 @@ async function loadShapeRig(scene){
  detailPack ||= await loadDetails(count,bones.length);
  const base=Float32Array.from(keys,x=>x/100000),skinIndex=[];
  indices.forEach((id,i)=>skinIndex[id]=i);
- const rig={mesh,skinSupported,appearance:{skin:'',clay:false,eye:defaultEye,hair:'#594536'},details:detailPack,detailValues:{},base,points:base.slice(),skinIndex,nearest,tights,original,indices,restIndex:mesh.geometry.index,restGroups:mesh.geometry.groups.map(g=>({...g})),pivots,deltas,count,baseHeight,heightRatio:1,values:[...bodyPresets.Human]};
+ const rig={mesh,skinSupported,appearance:{skin:'',clay:false,eye:defaultEye,hair:'#594536',eyebrows:'',eyelashes:''},facialHair:{},facialHairRequests:{},details:detailPack,detailValues:{},base,points:base.slice(),skinIndex,nearest,tights,original,indices,restIndex:mesh.geometry.index,restGroups:mesh.geometry.groups.map(g=>({...g})),pivots,deltas,count,baseHeight,heightRatio:1,values:[...bodyPresets.Human]};
  restFrames(rig);canonicalPoseFrames ||= new Map([...rig.frames].map(([id,m])=>[id,m.clone()]));rig.neutralHeadFrame=rig.frames.get('head').clone();return rig;
 }
 
@@ -563,6 +565,7 @@ function shapeBody(values){
  for(const mesh of shoulderMeshes())shoulderSurface?.restore(mesh);
  const deform=deformShape(bodyRig,values),{mesh,pivots,count}=bodyRig;
  bodyRig.topologyMesh?.userData.fitTopology();
+ for(const hair of Object.values(bodyRig.facialHair))hair.userData.fitFacialHair();
  for(const a of accessories)if(a.source)a.mesh.userData.fit(a.clearance,a.thickness);
  // Move each pivot by its displacement relative to its parent's, then
  // rebind in the neutral pose before restoring the user's joint rotations.
@@ -910,6 +913,7 @@ async function renderAppearance(){
  }
  menu.value=a.skin;$('clay-view').checked=a.clay;renderEyePicker();$('hair-color').value=a.hair;
  skinThumbnail(a.skin);
+ for(const kind of facialHairKinds)renderFacialHairPicker(kind);
 }
 function skinThumbnail(id){
  const spec=skinCatalog.find(s=>s.id===id);
@@ -934,6 +938,39 @@ function renderEyePicker(){
   const name=document.createElement('span');name.textContent=label;button.append(name);
   button.onclick=()=>chooseSkin($('skin-select').value,id);box.append(button);
  }
+}
+function renderFacialHairPicker(kind){
+ const rig=bodyRig,box=$(kind+'-picker');
+ box.replaceChildren();
+ if(!rig)return;
+ for(const [id,label] of facialHairPresets[kind]){
+  const button=document.createElement('button');button.type='button';button.dataset.style=id;
+  button.title=id?label+' · Mindfront · CC0':label;
+  button.setAttribute('aria-pressed',String(rig.appearance[kind]===id));
+  if(id){
+   const image=document.createElement('img');image.src=facialHairThumbnail(id);image.alt='';image.loading='lazy';button.append(image);
+  }
+  const name=document.createElement('span');name.textContent=label;button.append(name);
+  button.onclick=()=>chooseFacialHair(kind,id);box.append(button);
+ }
+}
+async function chooseFacialHair(kind,id){
+ const rig=bodyRig;
+ if(!rig?.skinSupported||!validFacialHair(kind,id))return;
+ const request=rig.facialHairRequests[kind]=(rig.facialHairRequests[kind]||0)+1;
+ if(rig.appearance[kind]===id)return;
+ let next;
+ try{
+  if(id){
+   const data=await loadFacialHair(kind,id);
+   if(rig!==bodyRig||request!==rig.facialHairRequests[kind])return;
+   next=createFacialHair(rig,data,id);
+  }
+  disposeFacialHair(rig.facialHair[kind]);delete rig.facialHair[kind];
+  if(next){rig.mesh.add(next);rig.facialHair[kind]=next;}
+  rig.appearance[kind]=id;renderFacialHairPicker(kind);align();
+  msg(id?facialHairPresets[kind].find(([key])=>key===id)[1]:kind+' removed');
+ }catch(e){disposeFacialHair(next);if(rig===bodyRig&&request===rig.facialHairRequests[kind])msg(e.message);console.error(e);}
 }
 async function chooseSkin(id,eye=bodyRig?.appearance.eye){
  const rig=bodyRig,request=++skinRequest,spec=skinCatalog.find(s=>s.id===id);
@@ -980,7 +1017,7 @@ async function changeModel(type,data=null,adapterMode='auto',topology=defaultTop
   const rig=type==='makehuman'?await loadShapeRig(next):null;
   if(rig)try{await loadMuscleLayer(rig.count);rig.muscleLayer=muscleLayer;}catch(e){console.warn(e.message);}
   modelInspector.setModel(null);
-  if(model){stopExtraction();clearDetailPreview();registeredShape?.dispose();registeredShape=null;releaseSkin(bodyRig?.skinMaterials);root.remove(model);disposable(model);releaseGLBMaterials();}
+  if(model){stopExtraction();clearDetailPreview();registeredShape?.dispose();registeredShape=null;releaseSkin(bodyRig?.skinMaterials);for(const mesh of Object.values(bodyRig?.facialHair||{}))disposeFacialHair(mesh);root.remove(model);disposable(model);releaseGLBMaterials();}
   root.clear();model=next;kind=type;glbData=data;accessories=[];selected=null;currentProjectName=currentProjectFolder='';
   glbAppearance={clay:false,relief:.15};
   root.add(model);model.traverse(o=>{if(o.isMesh){if(kind==='glb')setupGLBMaterials(o);else o.material=clay;o.frustumCulled=false;}});
@@ -2609,6 +2646,7 @@ async function applyProject(p){if(p.version!==1||!Object.hasOwn(names,p.kind))th
   if(validColor(p.appearance.hair))a.hair=p.appearance.hair;
   await renderAppearance();
   if(typeof p.appearance.skin==='string'&&skinCatalog.some(s=>s.id===p.appearance.skin))await chooseSkin(p.appearance.skin);
+  for(const kind of facialHairKinds)if(validFacialHair(kind,p.appearance[kind]))await chooseFacialHair(kind,p.appearance[kind]);
  }
  if(p.mannequinPosture&&joints[0]?.mannequin){model.posture=p.mannequinPosture;joints.forEach(j=>{if(!constrainMannequinAngles(j))resetJoint(j);syncJoint(j);});}else for(const j of joints){const values=p.pose?.[j.id];if(Array.isArray(values)&&values.length===j.axes.length&&values.every(Number.isFinite)){j.values=values.map((value,i)=>angleLimit(j,i,value));apply(j);}}
  applyExtraPose(p.poseExtras,p.figureRotation);shoulderAssist?.applyAll($('shoulder-assist').checked);
@@ -2648,7 +2686,7 @@ function bakePose(level,preview=false){
    if(glb&&reliefStrength&&supportsRelief(o,glb.original)){
     g=importedRelief(o,points,reliefLevel,reliefStrength,glb.original,preview&&!glbAppearance.clay,glbHeightCache,glbAppearance.relief/.1);
     material=preview?(glbAppearance.clay?glb.detailNeutral:glb.detailOriginal):clay;
-   }else if(glb&&preview){
+   }else if(preview&&(glb||o.userData.facialHair)){
     g=posedGeometry(o,points);g.computeVertexNormals();g.deleteAttribute('tangent');
    }else if(!level&&preview&&isBodySurface(o)&&Array.isArray(material))g=posedGeometry(o,points);
    else if(level&&isBodySurface(o))g=smoothBody(o,points,level,preview&&Array.isArray(o.material)&&!blendHead(),shoulderSurface?.reference(o));

@@ -24,13 +24,13 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install Pillow==11.3.0
       - run: ./build-eyes
-      - name: Verify and commit all sixteen materials
+      - name: Verify and commit all twenty-five materials
         run: |
           python - <<'PY'
           from pathlib import Path
           from PIL import Image
           p = Path("vendor/bundled/eyes")
-          for name in "blue bluegreen brown brownlight deepblue green grey ice lightblue amber blue-alt grey-alt hazel sea-breeze brown-alt sapphire-blue".split():
+          for name in "blue bluegreen brown brownlight deepblue green grey ice lightblue amber blue-alt grey-alt hazel sea-breeze brown-alt sapphire-blue reptile cat-blue cat-brown cat-green cat-sapphire cat-yellow alien alien-2 dragon".split():
               for suffix, size in [(".webp", (512,512)), ("-thumb.webp", (96,96))]:
                   with Image.open(p / (name + suffix)) as im:
                       assert im.size == size

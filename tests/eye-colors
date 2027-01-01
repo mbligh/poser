@@ -91,3 +91,44 @@ for name, gain in builder['IRIS_GAIN'].items():
     assert 0 < abs(factors[256, 362] - 1) < abs(gain - 1)
 assert builder['calibrate_iris']('blue', fixture) is fixture
 print('Iris gains, smooth mask, thumbnails and unchanged pupil/rim/sclera verified.')
+
+# Fantasy assets use RGB edge contrast (not all irises are darker than the
+# sclera). For Alien 2 measure the horizontal major axis, not a circle.
+fantasy_diameters = {'reptile':266.1, 'cat-blue':296.9, 'cat-brown':296.4,
+                     'cat-green':297.5, 'cat-sapphire':296.9, 'cat-yellow':297.0,
+                     'alien':238.7, 'alien-2':229.9, 'dragon':238.4}
+assert set(fantasy_diameters) == set(builder['FANTASY'])
+
+def color_gradient(profile):
+    smoothed = np.stack([np.convolve(profile[:,c],np.ones(5)/5,mode='same')
+                         for c in range(3)],axis=1)
+    return np.linalg.norm(np.gradient(smoothed,axis=0),axis=1)
+
+def peak(gradient, lo, hi):
+    i = lo+np.argmax(gradient[lo:hi])
+    return i+.5*(gradient[i-1]-gradient[i+1])/(gradient[i-1]-2*gradient[i]+gradient[i+1])
+
+for name, expected in fantasy_diameters.items():
+    with Image.open(assets/(name+'.webp')) as image:
+        assert image.size == (512,512) and image.mode == 'RGB'
+        pixels = np.asarray(image)/255.
+    if name == 'alien-2':
+        profile = np.array([np.median(pixels[max(0,int(252+.09*(x-256))-4):
+                                              min(512,int(252+.09*(x-256))+5),x],axis=0)
+                            for x in range(512)])
+        gradient = color_gradient(profile)
+        measured = peak(gradient,360,390)-peak(gradient,125,160)
+    else:
+        profile = np.array([np.median(pixels[radial_bin == i],axis=0) for i in range(210)])
+        gradient = color_gradient(profile)
+        lo, hi = (105,130) if name in ('alien','dragon') else (120,165)
+        measured = 2*(peak(gradient,lo,hi)+.5)
+    assert abs(measured-expected)<.2, (name,measured,expected)
+    # The three adapted layouts have no patterned background outside the
+    # eyeball: radial extension reaches a single neutral color at r>=225.
+    if name in ('alien','alien-2','dragon'):
+        assert np.max(np.ptp(pixels[r>=225],axis=0)) < 1/255
+    with Image.open(assets/(name+'-thumb.webp')) as thumb:
+        assert thumb.size == (96,96)
+    print(f'{name:14} fantasy iris boundary {measured:.1f} px')
+print('Fantasy iris boundaries, adapted sclera and thumbnails verified.')

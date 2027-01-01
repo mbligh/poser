@@ -14,7 +14,9 @@ T.TextureLoader.prototype.loadAsync=async url=>{
 const close=(a,b)=>assert(Math.abs(a-b)<1e-10,[a,b]);
 // Measured original community diffuse diameters in pixels (see eye-colors).
 const communityDiameters={'amber':223.6,'blue-alt':223.9,'grey-alt':224.3,
- 'hazel':224.3,'sea-breeze':226.7,'brown-alt':220.1,'sapphire-blue':222.3};
+ 'hazel':224.3,'sea-breeze':226.7,'brown-alt':220.1,'sapphire-blue':222.3,
+ 'reptile':266.1,'cat-blue':296.9,'cat-brown':296.4,'cat-green':297.5,
+ 'cat-sapphire':296.9,'cat-yellow':297.0,'alien':238.7,'alien-2':229.9,'dragon':238.4};
 const stockMean=238.84,baseZoom=24.2/(28.2*.88);
 const targetMM=stockMean/512*24.2/baseZoom;
 try{
@@ -48,8 +50,8 @@ try{
   assert.deepEqual(map.center.toArray(),[0,0]);
   map.dispose();material.dispose();
  }
- assert.equal(paths.length,16);
- for(const id of ["amber","blue-alt","grey-alt","hazel","sea-breeze","brown-alt","sapphire-blue"]){
+ assert.equal(paths.length,25);
+ for(const id of Object.keys(communityDiameters)){
   assert(eyePresets.some(([preset])=>preset===id),id);
   assert(existsSync(new URL("../vendor/bundled/eyes/"+id+"-thumb.webp",import.meta.url)),id);
  }
@@ -65,7 +67,7 @@ try{
  assert.deepEqual(legacy.map.offset.toArray(),[0,0]);
  assert.equal(legacy.clearcoat,1);
  legacy.map.dispose();legacy.dispose();
- console.log('Sixteen eye presets: community iris diameters match stock mean; original UVs, unchanged gloss, clamped sclera and legacy colors verified.');
+ console.log('Twenty-five eye presets: community iris diameters match stock mean; original UVs, unchanged gloss, clamped sclera and legacy colors verified.');
 }finally{
  T.TextureLoader.prototype.loadAsync=load;delete globalThis.document;
 }

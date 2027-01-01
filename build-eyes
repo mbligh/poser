@@ -39,6 +39,33 @@ COMMUNITY = {
     "sapphire-blue": ("nyloseth_sapphire_blue_eyes", "Nyloseth"),
 }
 
+# Official System Eye Materials 02: only the nine requested fantasy entries.
+FANTASY_URL = "https://files.makehumancommunity.org/asset_packs/system_eye_materials02/system_eye_materials02_cc0.zip"
+FANTASY_HASH = "239e6565e56011da6298953a110e5cdca231ab98d96fda49616096df33112d11"
+FANTASY = {
+    "reptile": ("hatshj_reptile_eyes", "Hatshj"),
+    "cat-blue": ("nyloseth_bluecateyes", "Nyloseth"),
+    "cat-brown": ("nyloseth_brown_cat_eyes", "Nyloseth"),
+    "cat-green": ("nyloseth_green_cat_eyes", "Nyloseth"),
+    "cat-sapphire": ("nyloseth_sapphire_cat_eyes", "Nyloseth"),
+    "cat-yellow": ("nyloseth_yellow_cat_eyes", "Nyloseth"),
+    "alien": ("hatshj_alien_eyes", "Hatshj"),
+    "alien-2": ("hatshj_alien_eye_2", "Hatshj"),
+    "dragon": ("bobby_03_daz_dragon_eyes", "bobby_03"),
+}
+# Measured front-eye centres and iris widths in the original 1024 px atlas.
+# Alien 2 deliberately retains its non-circular (horizontal) iris.
+FANTASY_CROPS = {
+    "reptile": (730, 306, 266.1),
+    "cat-blue": (728, 308, 296.9),
+    "cat-brown": (728, 308, 296.4),
+    "cat-green": (728, 308, 297.5),
+    "cat-sapphire": (728, 308, 296.9),
+    "cat-yellow": (728, 308, 297.0),
+    "alien-2": (706, 313, 229.9),
+}
+STOCK_IRIS_DIAMETER = 238.84
+
 # Linear-light multipliers, limited to the coloured iris. A factor of 2.25
 # brightens the very dark brown by 125%; the other four tones are softened.
 IRIS_GAIN = {
@@ -97,47 +124,148 @@ def build(name, data):
         # not MakeHuman's high-poly eye atlas UVs. Crop the front-facing iris
         # centered at (724,304), preserving its roughly 12/26-mm diameter.
         eye = calibrate_iris(name, atlas.convert("RGB").crop((468, 48, 980, 560)))
-        eye.save(OUT / (name + ".webp"), "WEBP", lossless=True, method=4)
-        thumb = eye.crop((116, 116, 396, 396))
-        thumb.thumbnail((96, 96), Image.Resampling.LANCZOS)
-        thumb.save(OUT / (name + "-thumb.webp"), "WEBP", quality=90)
+        save_eye(name, eye)
 
-def build_community(names, pack):
+
+def save_eye(name, eye, diameter=STOCK_IRIS_DIAMETER):
+    eye.save(OUT / (name + ".webp"), "WEBP", lossless=True, method=4)
+    # Keep the iris entirely within the thumbnail, at the standard relative
+    # diameter even when the original fantasy crop has a larger iris.
+    half = round(140 * diameter / STOCK_IRIS_DIAMETER)
+    thumb = eye.crop((256-half, 256-half, 256+half, 256+half))
+    thumb.thumbnail((96, 96), Image.Resampling.LANCZOS)
+    thumb.save(OUT / (name + "-thumb.webp"), "WEBP", quality=90)
+
+
+def front_crop(atlas, cx, cy):
+    return atlas.crop((cx-256, cy-256, cx+256, cy+256))
+
+
+def extend_eye_edge(eye, radius):
+    """Extend sclera from inside its outer boundary, not the decorative atlas."""
+    image = eye.copy()
+    pixels, source = image.load(), eye.load()
+    center = (eye.width - 1) / 2
+    # Fade angular variations to the mean sclera colour beyond the source
+    # edge so an extended radial sample cannot turn veins into long streaks.
+    ring = [source[round(center+radius*math.cos(i*math.tau/180)),
+                   round(center+radius*math.sin(i*math.tau/180))]
+            for i in range(180)]
+    average = [sum(pixel[c] for pixel in ring)/len(ring) for c in range(3)]
+    for y in range(eye.height):
+        for x in range(eye.width):
+            r = math.hypot(x-center, y-center)
+            if r <= radius:
+                continue
+            # Bilinear sampling along the same radial direction is continuous
+            # at the inner boundary and avoids visible nearest-pixel streaks.
+            sx = center + (x-center)*radius/r
+            sy = center + (y-center)*radius/r
+            ix, iy = math.floor(sx), math.floor(sy)
+            dx, dy = sx-ix, sy-iy
+            fade = smoothstep(r,radius,radius+40)
+            pixels[x,y] = tuple(round((1-fade)*(
+                (source[ix,iy][c]*(1-dx)+source[ix+1,iy][c]*dx)*(1-dy)
+                + (source[ix,iy+1][c]*(1-dx)+source[ix+1,iy+1][c]*dx)*dy
+            )+fade*average[c]) for c in range(3))
+    return image
+
+
+def isolated_iris(atlas, cx, cy, diameter, sclera):
+    """Fit a source iris-only disc onto the standard-sized reptile sclera."""
+    # Sample just inside the disc boundary to exclude the decorative atlas
+    # and the bright cutout edge. Preserve the complete pupil and iris shape.
+    scale = diameter / STOCK_IRIS_DIAMETER
+    iris = atlas.transform((512,512), Image.Transform.AFFINE,
+                           (scale,0,cx-256*scale,0,scale,cy-256*scale),
+                           Image.Resampling.BICUBIC)
+    radius = STOCK_IRIS_DIAMETER/2
+    mask = Image.new("L",(512,512))
+    mask.putdata([round(255*(1-smoothstep(math.hypot(x-255.5,y-255.5),
+                                         radius-1.5,radius+1.5)))
+                  for y in range(512) for x in range(512)])
+    return Image.composite(iris, sclera, mask)
+
+
+def read_material(archive, metadata, key, author):
+    if metadata[key]["license"] != "CC0" or metadata[key]["author"] != author:
+        raise ValueError(f"Unexpected community eye metadata: {key}")
+    folder = f"eyes/materials/{key}/"
+    fields = dict(line.split(maxsplit=1) for line in
+                  archive.read(folder + key + ".mhmat").decode().splitlines()
+                  if line.startswith("diffuseTexture "))
+    filename = fields["diffuseTexture"]
+    if Path(filename).name != filename:
+        raise ValueError(f"Unexpected diffuse path: {filename}")
+    return archive.read(folder + filename)
+
+
+def build_community(names, pack, fantasy=False):
+    url, digest, entries, number = ((FANTASY_URL, FANTASY_HASH, FANTASY, 2)
+                                    if fantasy else (PACK_URL, PACK_HASH, COMMUNITY, 1))
     if pack:
         data = pack.read_bytes()
     else:
-        with urllib.request.urlopen(PACK_URL, timeout=60) as response:
-            data = response.read(20_000_000)
-    if hashlib.sha256(data).hexdigest() != PACK_HASH:
+        with urllib.request.urlopen(url, timeout=60) as response:
+            data = response.read(40_000_000)
+    if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("Unexpected community eye pack revision")
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        metadata = json.loads(archive.read("packs/system_eye_materials01.json"))
+        metadata = json.loads(archive.read(f"packs/system_eye_materials{number:02}.json"))
+
+        def atlas_for(name):
+            with Image.open(io.BytesIO(read_material(archive, metadata, *entries[name]))) as atlas:
+                if atlas.size != (1024,1024):
+                    raise ValueError(f"Unexpected atlas dimensions for {name}")
+                return atlas.convert("RGB")
+
+        sclera = None
+        if fantasy and any(name in ("alien", "dragon") for name in names):
+            # These are iris-only discs with no sclera of their own. Reuse
+            # the neutral sclera of the requested CC0 reptile material,
+            # reducing its original iris enough that the replacement
+            # completely covers it.
+            base = front_crop(atlas_for("reptile"),730,306)
+            sclera = Image.new("RGB",(512,512))
+            sclera.paste(base.resize((400,400),Image.Resampling.LANCZOS),(56,56))
+            sclera = extend_eye_edge(sclera,185)
+
         for name in names:
-            key, author = COMMUNITY[name]
-            if metadata[key]["license"] != "CC0" or metadata[key]["author"] != author:
-                raise ValueError(f"Unexpected community eye metadata: {key}")
-            folder = f"eyes/materials/{key}/"
-            fields = dict(line.split(maxsplit=1) for line in
-                          archive.read(folder + key + ".mhmat").decode().splitlines()
-                          if line.startswith("diffuseTexture "))
-            filename = fields["diffuseTexture"]
-            if Path(filename).name != filename:
-                raise ValueError(f"Unexpected diffuse path: {filename}")
-            build(name, archive.read(folder + filename))
-            print("Built", name, flush=True)
+            if not fantasy:
+                build(name, read_material(archive, metadata, *entries[name]))
+            else:
+                atlas = atlas_for(name)
+                if name in FANTASY_CROPS:
+                    cx, cy, diameter = FANTASY_CROPS[name]
+                    eye = front_crop(atlas,cx,cy)
+                    if name == "alien-2":
+                        # The source eyeball ends at ~198 px; the stone
+                        # outside it is not part of the eyeball.
+                        eye = extend_eye_edge(eye,185)
+                else:
+                    # Both discs are larger than the standard crop.
+                    # Fit the whole iris from the original full atlas.
+                    cx, cy, diameter = (722,300,390) if name == "alien" else (728,296,578)
+                    eye = isolated_iris(atlas,cx,cy,diameter,sclera)
+                    diameter = STOCK_IRIS_DIAMETER
+                save_eye(name,eye,diameter)
+            print("Built",name,flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, help="Local MakeHuman data/eyes/materials directory; otherwise fetch pinned source textures")
     parser.add_argument("--community-pack", type=Path, help="Local official System Eye Materials 01 CC0 ZIP; otherwise download")
-    parser.add_argument("--only", choices=[*HASHES, *COMMUNITY], help="Rebuild a single eye")
-    parser.add_argument("--community-only", action="store_true", help="Rebuild only the seven community eyes")
+    parser.add_argument("--fantasy-pack", type=Path, help="Local official System Eye Materials 02 CC0 ZIP; otherwise download")
+    parser.add_argument("--only", choices=[*HASHES, *COMMUNITY, *FANTASY], help="Rebuild a single eye")
+    parser.add_argument("--community-only", action="store_true", help="Rebuild only the seven natural community eyes")
+    parser.add_argument("--fantasy-only", action="store_true", help="Rebuild only the nine fantasy eyes")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
-    if args.community_only and args.only:
-        parser.error("--community-only and --only are mutually exclusive")
-    names = [args.only] if args.only else list(COMMUNITY) if args.community_only else [*HASHES, *COMMUNITY]
+    if sum(bool(v) for v in (args.only,args.community_only,args.fantasy_only)) > 1:
+        parser.error("--only, --community-only and --fantasy-only are mutually exclusive")
+    names = ([args.only] if args.only else list(FANTASY) if args.fantasy_only
+             else list(COMMUNITY) if args.community_only else [*HASHES,*COMMUNITY,*FANTASY])
     for name in (n for n in names if n in HASHES):
         file = name + "_eye.png"
         if args.source:
@@ -150,6 +278,9 @@ def main():
     community = [name for name in names if name in COMMUNITY]
     if community:
         build_community(community, args.community_pack)
+    fantasy = [name for name in names if name in FANTASY]
+    if fantasy:
+        build_community(fantasy, args.fantasy_pack, fantasy=True)
 
 if __name__ == "__main__":
     main()

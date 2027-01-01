@@ -14,6 +14,7 @@ import { createShoulderAssist, createShoulderSurface } from './shoulder-assist.j
 import { loadSkins, addSkinUV, smoothSkinNormals, skinMaterial, eyeMaterial, eyePresets, defaultEye, validEye, eyeThumbnail, releaseSkin } from './appearance.js';
 import { catalog, itemsFor, restFrames, buildItem, oppositeBone, mirrorFrame, reflectGeometry, mirrorAttachment, mirrorGrip } from './equipment.js?v=20261226-mirror';
 import {addPectoralBulk} from './pectoral-shape.js';
+import {fitEyeSize} from './eye-fit.js';
 import {loadDetails,shapeDetailOffsets,breastDistanceId,moveBreastMass,stabilizeBreastGrowth} from './detail-shapes.js';
 import { garment } from './clothing.js?v=20261226-assets';
 import { smoothBody, detailedGarment, foldSettings, hasFolds, supportsRelief, importedRelief } from './surface-detail.js';
@@ -127,12 +128,11 @@ async function chooseTopology(id){
  try{
   const data=id?await loadTopology(id):null;
   if(rig!==bodyRig||request!==topologyRequest)return;
-  const previous=rig.topologyId;
   const next=data?createTopology(rig,id,data):null;
   if(rig.topologyMesh){rig.topologyMesh.removeFromParent();rig.topologyMesh.geometry.dispose();}
   rig.topologyMesh=next;rig.topologyId=id;
   if(next)rig.mesh.add(next);
-  if(rig.muscleLayer||rig.values[2]>50||((id===defaultTopology||previous===defaultTopology)&&rig.values[2]!==50))shapeBody(rig.values);
+  shapeBody(rig.values);
   $('topology-select').value=id;applyAppearance();align();
   msg('Topology: '+topologies[id]);
  }catch(e){
@@ -525,7 +525,7 @@ function shapeTransform(rig,values,detailValues=rig.detailValues){
   point.z*=1+hero*.10*shoulders;
   return point;
  }
- return deform;
+ return fitEyeSize(rig,deform);
 }
 function deformShape(rig,values){
  const {mesh,original,indices,pivots,count}=rig;
@@ -973,7 +973,7 @@ async function changeModel(type,data=null,adapterMode='auto',topology=defaultTop
   const bounds=new T.Box3().setFromObject(model,true),sz=bounds.getSize(new T.Vector3()),center=bounds.getCenter(new T.Vector3());
   if(!Number.isFinite(sz.y)||sz.y<=0)throw Error('Invalid character dimensions.');
   const scale=1.7/sz.y;model.scale.multiplyScalar(scale);model.position.sub(center.multiplyScalar(scale));
-  bodyRig=rig;importedShapes=createImportedShapes(kind==='glb'?model:null);modelInspector.setModel(kind==='glb'?model:null);setupJoints(adapter);$('reference-extraction').hidden=!adapter;renderShape();renderTopology();await renderAppearance();if(rig&&topology)await chooseTopology(topology);if(rig?.muscleLayer&&!rig.topologyMesh)shapeBody(rig.values);align();frame();
+  bodyRig=rig;importedShapes=createImportedShapes(kind==='glb'?model:null);modelInspector.setModel(kind==='glb'?model:null);setupJoints(adapter);$('reference-extraction').hidden=!adapter;renderShape();renderTopology();await renderAppearance();if(rig&&topology)await chooseTopology(topology);if(rig&&!rig.topologyMesh)shapeBody(rig.values);align();frame();
   $('figure-name').textContent=names[kind];document.querySelectorAll('[data-model]').forEach(b=>b.classList.toggle('active',b.dataset.model===kind));
   renderPoseLibrary();
   renderAccessories();msg((kind==='glb'?viewJoints().length+' of '+joints.length:joints.length)+' pose controls'+(rigAdapter?' · '+rigAdapter.label+' anatomical mapping':'')+(kind==='glb'&&![...glbMaterials.keys()].some(o=>o.isSkinnedMesh)?' · No skinned meshes; open Model Inspector':''));

@@ -25,16 +25,18 @@ try{
   assert.equal(map.wrapS,T.ClampToEdgeWrapping);
   assert.equal(map.wrapT,T.ClampToEdgeWrapping);
   map.updateMatrix();
-  // A feature at texture coordinate c has a new mesh UV of
-  // .5 + .88 * (c - .5), so its full diameter shrinks exactly 12%.
+  // Compensate the anatomically smaller globe so the previous corrected
+  // physical iris diameter is maintained.
+  const zoom=24.2/(28.2*.88);
   for(const [u,v] of [[.5,.5],[.25,.5],[.75,.5],[.5,.25],[.5,.75]]){
-   const uv=new T.Vector2(.5+.88*(u-.5),.5+.88*(v-.5));
+   const uv=new T.Vector2(.5+(u-.5)/zoom,.5+(v-.5)/zoom);
    uv.applyMatrix3(map.matrix);
    close(uv.x,u);close(uv.y,v);
   }
   // Offset/repeat are exported directly by GLTFExporter.
-  close(map.repeat.x,1/.88);close(map.repeat.y,1/.88);
-  close(map.offset.x,(1-1/.88)/2);close(map.offset.y,map.offset.x);
+  close(map.repeat.x,zoom);close(map.repeat.y,zoom);
+  close(24.2/map.repeat.x,28.2*.88);
+  close(map.offset.x,(1-zoom)/2);close(map.offset.y,map.offset.x);
   assert.deepEqual(map.center.toArray(),[0,0]);
   map.dispose();material.dispose();
  }
@@ -51,7 +53,7 @@ try{
  assert.deepEqual(legacy.map.offset.toArray(),[0,0]);
  assert.equal(legacy.clearcoat,1);
  legacy.map.dispose();legacy.dispose();
- console.log('Nine stock eye presets: centered 12% iris reduction, unchanged gloss, clamped sclera; legacy color unchanged.');
+ console.log('Nine stock eye presets: preserved physical iris diameter after globe correction, unchanged gloss, clamped sclera; legacy color unchanged.');
 }finally{
  T.TextureLoader.prototype.loadAsync=load;delete globalThis.document;
 }

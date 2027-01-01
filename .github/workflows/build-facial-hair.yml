@@ -29,7 +29,9 @@ jobs:
         run: |
           mkdir -p node_modules
           ln -s ../vendor/three node_modules/three
-          node --experimental-default-type=module tests/facial-hair.mjs
+          printf '{"type":"module"}\n' > package.json
+          node tests/facial-hair.mjs
+          rm package.json
       - name: Commit verified assets
         run: |
           git config user.name 'github-actions[bot]'
@@ -40,9 +42,13 @@ jobs:
             git pull --rebase origin main
             git push origin HEAD:main
           fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Browser rendering and project roundtrip
         run: |
           npm install --no-save playwright
           npx playwright install --with-deps chromium
           ./serve &
+          sleep 1
           node tests/facial-hair.cjs

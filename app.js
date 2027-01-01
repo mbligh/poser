@@ -16,6 +16,7 @@ import { loadSkins, addSkinUV, smoothSkinNormals, skinMaterial, eyeMaterial, eye
 import { catalog, itemsFor, restFrames, buildItem, oppositeBone, mirrorFrame, reflectGeometry, mirrorAttachment, mirrorGrip } from './equipment.js?v=20261226-mirror';
 import {addPectoralBulk} from './pectoral-shape.js';
 import {fitEyeSize} from './eye-fit.js';
+import {roundEarContours} from './ear-shape.js';
 import {loadDetails,shapeDetailOffsets,breastDistanceId,moveBreastMass,stabilizeBreastGrowth} from './detail-shapes.js';
 import { garment } from './clothing.js?v=20261226-assets';
 import { smoothBody, detailedGarment, foldSettings, hasFolds, supportsRelief, importedRelief } from './surface-detail.js';
@@ -540,7 +541,7 @@ function shapeTransform(rig,values,detailValues=rig.detailValues){
   point.z*=1+hero*.10*shoulders;
   return point;
  }
- return fitEyeSize(rig,deform);
+ return roundEarContours(rig,fitEyeSize(rig,deform),ears);
 }
 function deformShape(rig,values){
  const {mesh,original,indices,pivots,count}=rig;

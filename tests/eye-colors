@@ -96,7 +96,7 @@ print('Iris gains, smooth mask, thumbnails and unchanged pupil/rim/sclera verifi
 # sclera). For Alien 2 measure the horizontal major axis, not a circle.
 fantasy_diameters = {'reptile':266.1, 'cat-blue':296.9, 'cat-brown':296.4,
                      'cat-green':297.5, 'cat-sapphire':296.9, 'cat-yellow':297.0,
-                     'alien':238.7, 'alien-2':229.9, 'dragon':238.4}
+                     'alien':238.7, 'alien-2':231.7, 'dragon':238.4}
 assert set(fantasy_diameters) == set(builder['FANTASY'])
 
 def color_gradient(profile):
@@ -113,9 +113,7 @@ for name, expected in fantasy_diameters.items():
         assert image.size == (512,512) and image.mode == 'RGB'
         pixels = np.asarray(image)/255.
     if name == 'alien-2':
-        profile = np.array([np.median(pixels[max(0,int(252+.09*(x-256))-4):
-                                              min(512,int(252+.09*(x-256))+5),x],axis=0)
-                            for x in range(512)])
+        profile = np.median(pixels[251:260],axis=0)
         gradient = color_gradient(profile)
         measured = peak(gradient,360,390)-peak(gradient,125,160)
     else:
@@ -130,5 +128,26 @@ for name, expected in fantasy_diameters.items():
         assert np.max(np.ptp(pixels[r>=225],axis=0)) < 1/255
     with Image.open(assets/(name+'-thumb.webp')) as thumb:
         assert thumb.size == (96,96)
+    # Verify the straightened pupil/iris axes directly on the RGB crop.
+    if name in ('reptile','alien','alien-2'):
+        rgb = pixels*255
+        if name == 'reptile':
+            # Dark core of the narrow pupil; the red iris has other dark
+            # markings but falls outside this central mask.
+            mask = ((rgb @ [.2126,.7152,.0722]) < 10) & (r<85) & (abs(x-255.5)<30)
+        elif name == 'alien':
+            # Neutral black/grey pupil against the yellow-green iris.
+            mask = (rgb[:,:,1]-rgb[:,:,2]<15) & (r<85) & (abs(x-255.5)<45)
+        else:
+            # Orange iris against its yellow sclera, not the oblique
+            # central pupil which is a distinct source texture feature.
+            mask = (rgb[:,:,0]-rgb[:,:,1]>30) & (abs(x-255.5)<120) & (abs(y-255.5)<70)
+        yy, xx = np.where(mask)
+        assert len(xx)>300
+        _, axes = np.linalg.eigh(np.cov([xx,yy]))
+        angle = (np.degrees(np.arctan2(axes[1,-1],axes[0,-1]))+90)%180-90
+        error = abs(angle) if name=='alien-2' else 90-abs(angle)
+        assert error<2, (name,angle,error)
+        print(f'{name:14} axis {angle:.2f} degrees, alignment error {error:.2f} degrees')
     print(f'{name:14} fantasy iris boundary {measured:.1f} px')
 print('Fantasy iris boundaries, adapted sclera and thumbnails verified.')

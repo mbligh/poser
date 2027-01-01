@@ -62,9 +62,11 @@ FANTASY_CROPS = {
     "cat-green": (728, 308, 297.5),
     "cat-sapphire": (728, 308, 296.9),
     "cat-yellow": (728, 308, 297.0),
-    "alien-2": (706, 313, 229.9),
+    "alien-2": (706, 313, 231.7),
 }
 STOCK_IRIS_DIAMETER = 238.84
+# Counterclockwise degrees, measured from the source pupil/iris major axes.
+FANTASY_ROTATION = {"reptile": 8.4, "alien": 7.8, "alien-2": 8.0}
 
 # Linear-light multipliers, limited to the coloured iris. A factor of 2.25
 # brightens the very dark brown by 125%; the other four tones are softened.
@@ -137,8 +139,20 @@ def save_eye(name, eye, diameter=STOCK_IRIS_DIAMETER):
     thumb.save(OUT / (name + "-thumb.webp"), "WEBP", quality=90)
 
 
+def rotated_crop(atlas, cx, cy, scale=1., angle=0.):
+    """Sample a centered front-eye crop, rotating without black corner fill."""
+    if scale == 1. and angle == 0.:
+        return atlas.crop((cx-256, cy-256, cx+256, cy+256))
+    theta = math.radians(angle)
+    a, b = scale*math.cos(theta), -scale*math.sin(theta)
+    d, e = -b, a
+    return atlas.transform((512,512), Image.Transform.AFFINE,
+                           (a,b,cx-256*(a+b),d,e,cy-256*(d+e)),
+                           Image.Resampling.BICUBIC)
+
+
 def front_crop(atlas, cx, cy):
-    return atlas.crop((cx-256, cy-256, cx+256, cy+256))
+    return rotated_crop(atlas,cx,cy)
 
 
 def extend_eye_edge(eye, radius):
@@ -171,14 +185,12 @@ def extend_eye_edge(eye, radius):
     return image
 
 
-def isolated_iris(atlas, cx, cy, diameter, sclera):
+def isolated_iris(atlas, cx, cy, diameter, sclera, angle=0.):
     """Fit a source iris-only disc onto the standard-sized reptile sclera."""
     # Sample just inside the disc boundary to exclude the decorative atlas
     # and the bright cutout edge. Preserve the complete pupil and iris shape.
     scale = diameter / STOCK_IRIS_DIAMETER
-    iris = atlas.transform((512,512), Image.Transform.AFFINE,
-                           (scale,0,cx-256*scale,0,scale,cy-256*scale),
-                           Image.Resampling.BICUBIC)
+    iris = rotated_crop(atlas,cx,cy,scale,angle)
     radius = STOCK_IRIS_DIAMETER/2
     mask = Image.new("L",(512,512))
     mask.putdata([round(255*(1-smoothstep(math.hypot(x-255.5,y-255.5),
@@ -237,7 +249,7 @@ def build_community(names, pack, fantasy=False):
                 atlas = atlas_for(name)
                 if name in FANTASY_CROPS:
                     cx, cy, diameter = FANTASY_CROPS[name]
-                    eye = front_crop(atlas,cx,cy)
+                    eye = rotated_crop(atlas,cx,cy,angle=FANTASY_ROTATION.get(name,0.))
                     if name == "alien-2":
                         # The source eyeball ends at ~198 px; the stone
                         # outside it is not part of the eyeball.
@@ -246,7 +258,7 @@ def build_community(names, pack, fantasy=False):
                     # Both discs are larger than the standard crop.
                     # Fit the whole iris from the original full atlas.
                     cx, cy, diameter = (722,300,390) if name == "alien" else (728,296,578)
-                    eye = isolated_iris(atlas,cx,cy,diameter,sclera)
+                    eye = isolated_iris(atlas,cx,cy,diameter,sclera,FANTASY_ROTATION.get(name,0.))
                     diameter = STOCK_IRIS_DIAMETER
                 save_eye(name,eye,diameter)
             print("Built",name,flush=True)

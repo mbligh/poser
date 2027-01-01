@@ -16,7 +16,7 @@ const close=(a,b)=>assert(Math.abs(a-b)<1e-10,[a,b]);
 const communityDiameters={'amber':223.6,'blue-alt':223.9,'grey-alt':224.3,
  'hazel':224.3,'sea-breeze':226.7,'brown-alt':220.1,'sapphire-blue':222.3,
  'reptile':266.1,'cat-blue':296.9,'cat-brown':296.4,'cat-green':297.5,
- 'cat-sapphire':296.9,'cat-yellow':297.0,'alien':238.7,'alien-2':229.9,'dragon':238.4};
+ 'cat-sapphire':296.9,'cat-yellow':297.0,'alien':238.7,'alien-2':231.7,'dragon':238.4};
 const stockMean=238.84,baseZoom=24.2/(28.2*.88);
 const targetMM=stockMean/512*24.2/baseZoom;
 try{

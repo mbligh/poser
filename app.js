@@ -3,6 +3,7 @@ import { buildMeshTree, renderMeshTree } from './mesh-tree.js';
 import { setupBlenderImport } from './blender-import.js';
 import { createModelInspector } from './model-inspector.js';
 import { createImportedMaterialEditor } from './material-editor.js';
+import { createViewportMaterials } from './viewport-materials.js';
 import { createImportedShapes, morphSections } from './imported-shapes.js';
 import { abdominalProfiles, abdominalWeights, commonShapeKeys, registrationCandidates, referenceSurface, fitReference, alignedDeltas, transferShapeFields, createRegisteredShape } from './anatomical-shape.js';
 import { readGzipJSON, bindPoseBVH, poseRootRotation, poseRootRecord, referenceHandPose, retargetHandDelta, referenceBranchDelta } from './poses.js';
@@ -73,6 +74,20 @@ let model,kind='makehuman',joints=[],selected=null,accessories=[],activeAccessor
 let importedInfluencingBones=new Set();
 const rad=T.MathUtils.degToRad, v=new T.Vector3();
 const msg=x=>$('status').textContent=x;
+const viewportMaterials=createViewportMaterials();
+const viewportOptions={normalMaps:true,bumpMaps:true,lighting:true};
+const diagnosticInputs=[...document.querySelectorAll('[data-viewport-material]')];
+for(const input of diagnosticInputs)input.onchange=()=>{
+ const key=input.dataset.viewportMaterial;
+ viewportOptions[key]=input.checked;
+ for(const other of diagnosticInputs)if(other.dataset.viewportMaterial===key)other.checked=input.checked;
+};
+function renderViewport(afterRender){
+ return viewportMaterials.render([root,detailPreview],viewportOptions,()=>{
+  renderer.render(scene,camera);
+  return afterRender?.();
+ });
+}
 const modelInspector=createModelInspector({
  panel:$('model-inspector'),scene,materialFor:o=>glbMaterials.get(o)?.original||o.material,
  onViewChange:()=>clearDetailPreview(),
@@ -80,11 +95,11 @@ const modelInspector=createModelInspector({
  onMaterialChange:()=>{clearDetailPreview();if(extraction)refreshReferenceMaterials();},
  onSelectBone:bone=>{const j=joints.find(j=>j.object===bone);if(j){if(!jointInView(j)){$('pose-bone-filter').value=importedInfluencingBones.has(j.object)?'influencing':'all';}select(j);}},
  onDownload:downloadInspectedMeshes,
- captureFrame:()=>{
-  renderer.render(scene,camera);
-  return {list:renderer.renderLists.get(scene,0),sortObjects:renderer.sortObjects,
-   camera:{position:camera.getWorldPosition(new T.Vector3()).toArray(),quaternion:camera.getWorldQuaternion(new T.Quaternion()).toArray(),near:camera.near,far:camera.far}};
- },
+ captureFrame:()=>renderViewport(()=>({
+  list:renderer.renderLists.get(scene,0),sortObjects:renderer.sortObjects,
+  viewportMaterials:new Map([...glbMaterials.keys()].map(mesh=>[mesh,mesh.material])),
+  camera:{position:camera.getWorldPosition(new T.Vector3()).toArray(),quaternion:camera.getWorldQuaternion(new T.Quaternion()).toArray(),near:camera.near,far:camera.far}
+ })),
  onDownloadReport:report=>download(JSON.stringify(report,null,2),'poser-render-report.json','application/json')
 });
 function disposable(o){o.traverse(n=>{if(n.isMesh)n.geometry.dispose()});}
@@ -170,7 +185,7 @@ function frame(){
  camera.position.copy(center).add(new T.Vector3(d*.45,d*.2,d));orbit.update();
 }
 new ResizeObserver(()=>{const w=vp.clientWidth,h=vp.clientHeight;if(!w||!h)return;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix();}).observe(vp);
-renderer.setAnimationLoop(()=>{orbit.update();if(drag?.moved)solveDrag();renderer.render(scene,camera);});
+renderer.setAnimationLoop(()=>{orbit.update();if(drag?.moved)solveDrag();renderViewport();});
 // A joint is the pivot at one end of a body part. Select and highlight the
 // part controlled by that pivot, rather than using the pivot itself as a target.
 const limbParts={shoulder:'upper arm',elbow:'forearm',wrist:'hand',hip:'upper leg',knee:'lower leg',ankle:'foot'};

@@ -25,6 +25,9 @@
 <label>Skin <select id="skin-select"><option value="">Clay (untextured)</option></select></label>
 <div id="skin-preview" hidden><img id="skin-thumb" alt=""><span id="skin-credit"></span></div>
 <label class="toggle"><input type="checkbox" id="clay-view"> Clay view</label>
+<label class="toggle"><input type="checkbox" data-viewport-material="normalMaps" checked> Normal maps</label>
+<label class="toggle"><input type="checkbox" data-viewport-material="bumpMaps" checked> Bump maps</label>
+<label class="toggle"><input type="checkbox" data-viewport-material="lighting" checked> Lighting</label>
 <div class="eye-label">Eye material</div>
 <div id="eye-picker" role="group" aria-label="Eye material"></div>
 <label>Hair colour <input type="color" id="hair-color" value="#594536"></label>
@@ -32,6 +35,9 @@
 <details id="glb-appearance" hidden open>
 <summary>Imported GLB appearance</summary>
 <label class="toggle"><input type="checkbox" id="glb-clay"> Clay view (retain normal maps)</label>
+<label class="toggle"><input type="checkbox" data-viewport-material="normalMaps" checked> Normal maps</label>
+<label class="toggle"><input type="checkbox" data-viewport-material="bumpMaps" checked> Bump maps</label>
+<label class="toggle"><input type="checkbox" data-viewport-material="lighting" checked> Lighting</label>
 <div id="glb-relief-control" hidden>
 <div class="joint-row"><span>Surface relief (print mm)</span><output id="glb-relief-value">0.15</output></div>
 <input aria-label="Surface relief (print mm)" type="range" id="glb-relief" min="0" max="0.5" step="0.01" value="0.15">

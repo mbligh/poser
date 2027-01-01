@@ -164,8 +164,8 @@ function scenePath(o,root){
  const parts=[];for(let n=o;n;n=n.parent){parts.unshift(name(n));if(n===root)break;}
  return parts.join(' / ');
 }
-function meshRendering(r,info,materialFor){
- const o=r.object,active=materialList(o.material),project=materialList(materialFor(o));
+function meshRendering(r,info,materialFor,viewportMaterials){
+ const o=r.object,active=materialList(viewportMaterials?.get(o)||o.material),project=materialList(materialFor(o));
  let visible=true;for(let n=o;n;n=n.parent)visible=visible&&n.visible;
  return {meshId:info.meshes.indexOf(r)+1,name:r.name,path:scenePath(o,info.root),objectId:o.id,
   renderOrder:o.renderOrder,objectVisible:o.visible,ancestorsVisible:visible,layersMask:o.layers.mask,
@@ -173,7 +173,7 @@ function meshRendering(r,info,materialFor){
   projectMaterials:project.map(renderingParameters),viewportMaterials:active.map(renderingParameters)};
 }
 export function renderingReport(info,materialFor,frame,subset=new Set()){
- const meshes=info.meshes.map(r=>({...meshRendering(r,info,materialFor),exportChecked:subset.has(r)}));
+ const meshes=info.meshes.map(r=>({...meshRendering(r,info,materialFor,frame.viewportMaterials),exportChecked:subset.has(r)}));
  const ids=new Map(info.meshes.map((r,i)=>[r.object,i+1]));
  const queue=[];
  let position=0;

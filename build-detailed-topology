@@ -40,9 +40,10 @@ for kind,*pairs in uv_data['faces']:
         eye.update(pairs[::2])
 x,y,z = base[triangles].mean(1).T
 x = abs(x)
-# Select the face, neck/shoulders, chest, abdomen, arms, and leg
-# contours. Larger faces get priority; avoid spending density on already
-# fine lips, eyelids and fingers.
+# Select neck/shoulders, chest, abdomen, arms and leg contours.
+# Leave the original HM08 head untouched: subdividing facial triangles
+# changes their smooth normals and interpolated skinning, even in regions
+# with no new analytic sculpting.
 area = np.linalg.norm(np.cross(base[triangles[:,1]]-base[triangles[:,0]],
                               base[triangles[:,2]]-base[triangles[:,0]]),axis=1)/2
 # Cover the whole forearm, including the gap between the earlier upper-arm
@@ -55,11 +56,13 @@ axis = wrist-elbow
 along = (centres-elbow)@axis/(axis@axis)
 radius = np.linalg.norm(centres-elbow-along[:,None]*axis,axis=1)
 forearm = (along>-.02)&(along<1.02)&(radius<.075)&(x>.265)
-region = (forearm | ((y>.64)&(z>.06))
+region = (forearm
           | ((y>.07)&(y<.55)&(x<.23))
           | ((y>.33)&(y<.56)&(x<.33))
           | ((y<-.03)&(y>-.73)) | ((x>.37)&(y>.12)&(y<.31)))
 selected = region & (area > 5e-6) & ~np.isin(triangles,list(eye)).any(1)
+# No edge above the upper neck may be split, including conforming neighbors.
+selected &= (base[triangles,1] < .60).all(1)
 edges = np.unique(np.sort(np.concatenate([triangles[selected][:,[0,1]],triangles[selected][:,[1,2]],triangles[selected][:,[2,0]]]),axis=1),axis=0)
 edge_set = set(map(tuple,edges))
 counts = np.array([sum(tuple(sorted((int(t[k]),int(t[(k+1)%3])))) in edge_set for k in range(3)) for t in triangles])

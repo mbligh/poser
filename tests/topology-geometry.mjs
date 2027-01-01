@@ -61,6 +61,24 @@ const detail=detailedTopology(rig,rows);
 const dense=createTopology(rig,'hm08_detailed',rows),dg=dense.geometry;
 assert.equal(dg.index.count/3,rig.restIndex.count/3+2*rows.length/8);
 assert(dg.index.count/3>=50000&&dg.index.count/3<=70000);
+// Every original skin triangle incident to the head/upper neck must survive
+// with identical winding, vertex IDs and UV corners, not a subdivided copy.
+const headFaces=[];
+for(const group of rig.restGroups.filter(g=>g.materialIndex!==1))for(let i=group.start;i<group.start+group.count;i+=3){
+ const corners=[0,1,2].map(k=>rig.restIndex.getX(i+k));
+ if(corners.some(c=>rig.base[3*rig.indices[c]+1]>=.60))headFaces.push(corners);
+}
+const denseHeadFaces=[];
+for(let i=0;i<detail.faces.length;i++){
+ const f=detail.faces[i],corners=detail.faceUV[i];
+ if(!f.some(id=>detail.refs[id].some(j=>rig.base[3*j+1]>=.60)))continue;
+ assert(f.every((id,k)=>detail.weights[id][0]===1&&detail.refs[id][0]===rig.indices[corners[k]]));
+ denseHeadFaces.push(corners);
+}
+assert(headFaces.length>1000);
+assert.deepEqual(denseHeadFaces,headFaces);
+assert.equal(dg.index.count/3,59732);
+console.log('Original HM08 head:',headFaces.length,'skin triangles with identical winding and UV corners');
 function edgeValence(index,refs){
  const edges=new Map();
  for(let i=0;i<index.count;i+=3)for(let k=0;k<3;k++){
@@ -310,7 +328,7 @@ function faceNormals(points){
 }
 function facialRoughness(normals,region){
  const values=faceEdges[region].map(([a,b])=>normals[a].angleTo(normals[b])*180/Math.PI).sort((a,b)=>a-b);
- assert(values.length>100);return values[Math.floor(.95*(values.length-1))];
+ assert(values.length>20, `${region}: ${values.length} original HM08 edges`);return values[Math.floor(.95*(values.length-1))];
 }
 for(const gender of [0,50,100]){
  const target=gender===50?new Int16Array(length):new Int16Array(pack.buffer,pack.byteOffset+4+offset+count*12+targets.indexOf(gender?'maleyoung':'femaleyoung')*length*2,length);
@@ -341,7 +359,7 @@ for(const gender of [0,50,100]){
  for(const region of ['cheek','forehead']){
   const a=facialRoughness(A,region),b=facialRoughness(B,region);
   console.log('Face',gender,region,'95th percentile',a.toFixed(2),'→',b.toFixed(2),'cheekbone max mm',(boneMax*1000).toFixed(2));
-  if(gender===50)assert(b<a*.93);
+  if(gender===50&&region==='cheek')assert(b<a*.93);
   else if(gender===0&&region==='forehead')assert(b<=a+1e-6);
   else assert(b<a);
  }

@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import zipfile
 from PIL import Image
+from skin_seams import SeamPlan
 
 OUT = Path(__file__).resolve().parent / 'vendor/bundled/skins'
 PACKS = ('Natural female', 'Natural male', 'Fantasy and other')
@@ -52,7 +53,7 @@ def build_uv(path):
     data = json.dumps({'uv':uv,'faces':faces},separators=(',',':')).encode()
     (OUT/'hm08-uv.json.gz').write_bytes(gzip.compress(data,mtime=0))
 
-def build_pack(path, number):
+def build_pack(path, number, seam_plans):
     verify(path, DIGESTS[number-1])
     records = []
     with zipfile.ZipFile(path) as z:
@@ -72,11 +73,18 @@ def build_pack(path, number):
                 if source not in fields:
                     continue
                 encoded = image(z.read(folder+fields[source]), args.size, 78 if target=='map' else 83)
+                if target == 'map':
+                    with Image.open(io.BytesIO(encoded)) as im:
+                        size = im.size
+                    if size not in seam_plans:
+                        seam_plans[size] = SeamPlan(OUT/'hm08-uv.json.gz',size)
+                    encoded = seam_plans[size].encode(encoded)
                 record[target] = [len(data),len(encoded)]
                 data.extend(encoded)
             if 'map' not in record:
                 raise ValueError(f'No diffuse texture for {key}')
             (OUT/(key+'.bin')).write_bytes(data)
+            record['seamBlend'] = 1
             record['thumbnail'] = 'data:image/webp;base64,'+base64.b64encode(image(z.read(folder+key+'.thumb'),120,70)).decode()
             records.append(record)
     return records
@@ -89,6 +97,7 @@ if __name__ == '__main__':
     args=parser.parse_args()
     OUT.mkdir(parents=True,exist_ok=True)
     build_uv(args.base)
-    records=[r for n,path in enumerate(args.packs,1) for r in build_pack(path,n)]
+    seam_plans = {}
+    records=[r for n,path in enumerate(args.packs,1) for r in build_pack(path,n,seam_plans)]
     (OUT/'catalog.json').write_text(json.dumps(records,separators=(',',':'))+'\n')
     print(f'{len(records)} skins, {sum(p.stat().st_size for p in OUT.iterdir())} bytes')

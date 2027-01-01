@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Apply the HM08 seam correction to an uncorrected Poser skin bundle directory."""
+import argparse
+import io
+import json
+from pathlib import Path
+from PIL import Image
+from skin_seams import SeamPlan
+
+
+def stitch(source, output):
+    output.mkdir(parents=True, exist_ok=True)
+    catalog = json.loads((source/'catalog.json').read_text())
+    if any(r.get('seamBlend') for r in catalog):
+        raise ValueError('Use the original, unstitched bundles; do not apply seam correction twice.')
+    plans = {}
+    for record in catalog:
+        path = record['id']+'.bin'
+        data = (source/path).read_bytes()
+        result = bytearray()
+        for key in ('map','normalMap','bumpMap'):
+            if key not in record:
+                continue
+            offset,length = record[key]
+            encoded = data[offset:offset+length]
+            if key == 'map':
+                with Image.open(io.BytesIO(encoded)) as im:
+                    size = im.size
+                if size not in plans:
+                    plans[size] = SeamPlan(source/'hm08-uv.json.gz',size)
+                encoded = plans[size].encode(encoded)
+            record[key] = [len(result),len(encoded)]
+            result.extend(encoded)
+        record['seamBlend'] = 1
+        (output/path).write_bytes(result)
+    (output/'catalog.json').write_text(json.dumps(catalog,separators=(',',':'))+'\n')
+    if source.resolve() != output.resolve():
+        (output/'hm08-uv.json.gz').write_bytes((source/'hm08-uv.json.gz').read_bytes())
+    print(f'Corrected {len(catalog)} skin bundles')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('source', type=Path)
+    parser.add_argument('output', type=Path)
+    args = parser.parse_args()
+    if args.source.resolve() == args.output.resolve():
+        parser.error('Choose a separate output directory to retain the originals.')
+    stitch(args.source,args.output)

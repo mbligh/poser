@@ -11,10 +11,12 @@ The HM08 face-corner UV mapping is compressed from the original CC0 MakeHuman ba
 
 ## Rebuild
 
-Maintainers need Python with Pillow. Download the three official CC0 ZIPs from the linked pages and the same base.obj pinned in the Poser setup script. Run:
+Maintainers need Python with Pillow and NumPy. Download the three official CC0 ZIPs from the linked pages and the same base.obj pinned in the Poser setup script. Run:
 
 ```sh
 ./build-skins base.obj skins01_cc0.zip skins02_cc0.zip skins03_cc0.zip
 ```
 
 The script verifies the four source SHA256 hashes. Git includes the generated assets, and browsers fetch only the selected skin from Poser's own server.
+
+The diffuse maps are seam-corrected in linear light using the canonical HM08 UV edge correspondence, a 6-texel feather and 8-texel padding at 1024 px. Diffuse WebP is now lossless after correction; normal/bump maps are unchanged. The original ZIP assets remain untouched. For unstitched pre-existing Poser bundles, use `./stitch-skins original-directory output-directory` and `./tests/skin-seams --original original-directory --output output-directory` before replacing the bundled files. The catalog marks corrected maps with `seamBlend: 1`.

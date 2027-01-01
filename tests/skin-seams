@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Regression for the compiled HM08 seam plan and corrected skin bundles."""
+import argparse
+import io
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from skin_seams import SeamPlan
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--output', type=Path, default=ROOT/'vendor/bundled/skins')
+parser.add_argument('--original', type=Path, help='Optional original unstitched bundle directory')
+args = parser.parse_args()
+plan = SeamPlan(args.output/'hm08-uv.json.gz',(1024,1024))
+assert len(plan.seams) == 1133
+outside = np.ones((1024,1024),bool)
+outside[plan.y,plan.x] = False
+assert 0 < (~plan.padding).sum() < 65000
+assert 0 < plan.padding.sum() < 90000
+a,b = np.asarray(plan.seams).transpose(1,0,2,3)
+t = np.linspace(.15,.85,5)[None,:,None]
+a = (a[:,0,None,:]*(1-t)+a[:,1,None,:]*t).reshape(-1,2)
+b = (b[:,0,None,:]*(1-t)+b[:,1,None,:]*t).reshape(-1,2)
+
+
+def score(rgb):
+    rgb = rgb.astype(float)
+    return np.linalg.norm(plan.sample(rgb,a)-plan.sample(rgb,b),axis=1).mean()
+
+
+# Independent synthetic color discontinuities: correct strictly within the
+# plan and preserve the rest of the texture, including exact RGB values.
+y,x = np.mgrid[:1024,:1024]
+synthetic = np.stack([x//4,y//4,((x//32+y//32)%2)*120+50],axis=-1).astype(np.uint8)
+fixed = np.array(plan.apply(Image.fromarray(synthetic)))
+assert np.array_equal(synthetic[outside],fixed[outside])
+assert score(fixed) < .15*score(synthetic)
+
+records = json.loads((args.output/'catalog.json').read_text())
+assert len(records) == 56
+old_records = {r['id']:r for r in json.loads((args.original/'catalog.json').read_text())} if args.original else {}
+before, after = [], []
+
+
+def channel(data,record,key):
+    offset,length = record[key]
+    assert 0 <= offset < offset+length <= len(data)
+    return data[offset:offset+length]
+
+
+def rgb(data,record):
+    with Image.open(io.BytesIO(channel(data,record,'map'))) as im:
+        assert im.size == (1024,1024)
+        return np.array(im.convert('RGB'))
+
+
+for r in records:
+    assert r['seamBlend'] == 1
+    filename = r['id']+'.bin'
+    data = (args.output/filename).read_bytes()
+    assert sum(r[k][1] for k in ('map','normalMap','bumpMap') if k in r) == len(data)
+    corrected = rgb(data,r)
+    new_score = score(corrected)
+    assert new_score < 3, (r['id'],new_score)
+    after.append(new_score)
+    if args.original:
+        old = old_records[r['id']]
+        source = (args.original/filename).read_bytes()
+        original = rgb(source,old)
+        assert np.array_equal(original[outside],corrected[outside]), r['id']
+        for key in ('normalMap','bumpMap'):
+            assert (key in r) == (key in old)
+            if key in r:
+                assert channel(data,r,key) == channel(source,old,key), (r['id'],key)
+        for key in ('name','author','pack','license','source','thumbnail'):
+            assert r[key] == old[key]
+        old_score = score(original)
+        assert new_score < .15*old_score, (r['id'],old_score,new_score)
+        before.append(old_score)
+if before:
+    print(f'Mean seam RGB distance {np.mean(before):.3f} → {np.mean(after):.3f}; exact pixels outside band and other maps verified for all skins.')
+else:
+    print(f'All 56 corrected skins: mean seam RGB distance {np.mean(after):.3f}.')

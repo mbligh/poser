@@ -3,6 +3,7 @@
 import * as T from 'three';
 import {smoothSkinNormals} from './appearance.js';
 import {detailedTopology,refineMuscles} from './detailed-topology.js';
+import {curveBodyEdges} from './body-fairing.js';
 
 export const topologies={
  '':'None (original HM08)',hm08_detailed:'HM08 detailed (experimental)',
@@ -82,7 +83,7 @@ export function createTopology(rig,id,data){
   const xyz=rig.points,scale=scales.map(([a,b,d],axis)=>Math.abs(xyz[3*a+axis]-xyz[3*b+axis])/d);
   for(let i=0;i<n;i++)for(let axis=0;axis<3;axis++)
    coords[i*3+axis]=refs[i].reduce((sum,j,k)=>sum+xyz[j*3+axis]*weights[i][k],0)+offsets[i][axis]*scale[axis];
-  if(refined)refineMuscles(coords,rig,refined);
+  if(refined){refineMuscles(coords,rig,refined);curveBodyEdges(coords,rig,data);}
   for(let i=0;i<proxyCount;i++)pos.setXYZ(i,...coords.subarray(source[i]*3,source[i]*3+3));
   for(let i=0;i<eyeSource.length;i++)pos.setXYZ(proxyCount+i,...xyz.subarray(eyeSource[i]*3,eyeSource[i]*3+3));
   pos.needsUpdate=true;smoothSkinNormals(g);g.computeBoundingBox();g.computeBoundingSphere();

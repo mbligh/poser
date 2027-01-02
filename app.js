@@ -1,3 +1,4 @@
+import {fairBody} from './body-fairing.js';
 import {softenShape,relaxPosteriorShoulder,relaxShoulderContours,relaxMedialScapula,relaxFace,relaxFaceTransitions,relaxNasalBridge} from './skin-elasticity.js';
 import { buildMeshTree, renderMeshTree } from './mesh-tree.js';
 import { setupBlenderImport } from './blender-import.js';
@@ -552,13 +553,16 @@ function deformShape(rig,values){
  rig.values=values.slice();
  const deform=shapeTransform(rig,values);
  const point=new T.Vector3(),g=mesh.geometry,pos=g.attributes.position;
+ for(let i=0;i<count;i++)deform(point.fromArray(rig.base,i*3),i).toArray(rig.points,i*3);
+ const fair=rig===bodyRig&&(!rig.topologyId||rig.topologyId===defaultTopology);
+ if(fair)fairBody(rig);else rig.bodyFairNormals=null;
  for(let i=0;i<indices.length;i++){
-  deform(point.fromArray(original,i*3),indices[i]);
+  if(fair)point.fromArray(rig.points,indices[i]*3);
+  else deform(point.fromArray(original,i*3),indices[i]);
   pos.setXYZ(i,point.x,point.y,point.z);
  }
  updateNeckExtension(rig);
  pos.needsUpdate=true;smoothSkinNormals(g);g.computeBoundingBox();g.computeBoundingSphere();
- for(let i=0;i<count;i++)deform(point.fromArray(rig.base,i*3),i).toArray(rig.points,i*3);
  rig.heightRatio=g.boundingBox.getSize(point).y/rig.baseHeight;
  for(const p of pivots)p.morphed=deform(p.world.clone(),count+p.index);
  return deform;

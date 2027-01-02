@@ -554,6 +554,7 @@ function deformShape(rig,values){
  const deform=shapeTransform(rig,values);
  const point=new T.Vector3(),g=mesh.geometry,pos=g.attributes.position;
  for(let i=0;i<count;i++)deform(point.fromArray(rig.base,i*3),i).toArray(rig.points,i*3);
+ for(const p of pivots)p.morphed=deform(p.world.clone(),count+p.index);
  const fair=rig===bodyRig&&(!rig.topologyId||rig.topologyId===defaultTopology);
  if(fair)fairBody(rig);else rig.bodyFairNormals=null;
  for(let i=0;i<indices.length;i++){
@@ -564,7 +565,6 @@ function deformShape(rig,values){
  updateNeckExtension(rig);
  pos.needsUpdate=true;smoothSkinNormals(g);g.computeBoundingBox();g.computeBoundingSphere();
  rig.heightRatio=g.boundingBox.getSize(point).y/rig.baseHeight;
- for(const p of pivots)p.morphed=deform(p.world.clone(),count+p.index);
  return deform;
 }
 function shapeBody(values){

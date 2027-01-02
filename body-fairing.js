@@ -98,10 +98,161 @@ function safeOffsets(p,faces,d){
  // A pathological combination must not introduce an inverted face.
  return p.slice();
 }
+// Directional fairing: work in the cylindrical frame of each actual limb,
+// after the general quadratic pass. Longitudinal muscle contours and taper
+// are kept; remove only short angular wavelengths from closed cross-sections.
+const armJoints=[
+ [.167713,.524580,.014605],[.312936,.349319,.013201],[.431185,.245181,.175655]
+];
+const armNames=['upperarm01','lowerarm01','wrist'];
+const sampleCount=64,ringCount=37,harmonics=16,firstHarmonic=5;
+const angles=Array.from({length:sampleCount},(_,i)=>2*Math.PI*i/sampleCount);
+const rays=angles.map(a=>[Math.cos(a),Math.sin(a)]);
+const harmonicTable=Array.from({length:harmonics+1},(_,k)=>angles.map(a=>[Math.cos(k*a),Math.sin(k*a)]));
+function armFrame(sign,segment,rig=null){
+ const ends=[segment,segment+1].map(i=>{
+  const pivot=rig?.pivots?.find(p=>(p.bone.userData.name||p.bone.name)===armNames[i]+(sign>0?'.L':'.R'));
+  return pivot?.morphed?.toArray()||armJoints[i].map((v,k)=>k===0?v*sign:v);
+ });
+ const a=ends[0],delta=ends[1].map((v,k)=>v-a[k]),length=Math.hypot(...delta),axis=unit(delta);
+ // The mirrored X/Y vector is perpendicular to the projected bone axis.
+ const u=unit([-axis[1]*sign,axis[0]*sign,0]),v=cross(axis,u);
+ return {a,axis,u,v,length};
+}
+function cylinder(p,i,frame){
+ const {a,axis,u,v,length}=frame,d=[p[3*i]-a[0],p[3*i+1]-a[1],p[3*i+2]-a[2]];
+ return [dot(d,u),dot(d,v),dot(d,axis)/length];
+}
+function prepareArms(rig,faces,masks){
+ const {base,mesh,skinIndex}=rig,{skinIndex:si,skinWeight:sw}=mesh.geometry.attributes;
+ const arms=[];
+ for(const sign of [1,-1])for(let segment=0;segment<2;segment++){
+  const rest=armFrame(sign,segment),suffix=sign>0?'.L':'.R';
+  const armBones=mesh.skeleton.bones.map(b=>{
+   const name=b.userData.name||b.name;
+   return name.endsWith(suffix)&&/^(upperarm|lowerarm|wrist|finger|metacarpal)/.test(name);
+  });
+  const eligible=new Set(),active=[];
+  for(let i=0;i<rig.count;i++){
+   const vertex=skinIndex[i];if(vertex===undefined)continue;
+   const [x,y,t]=cylinder(base,i,rest);
+   if(t<-.15||t>1.15||Math.hypot(x,y)>.115)continue;
+   let influence=0;
+   for(let k=0;k<4;k++)if(armBones[si.getComponent(vertex,k)])influence+=sw.getComponent(vertex,k);
+   if(influence<.20)continue;
+   eligible.add(i);
+   const w=fade(t,.11,.27)*(1-fade(t,segment===0?.79:.73,segment===0?.94:.92))*masks[i];
+   if(w>0)active.push({i,w});
+  }
+  const patch=faces.filter(f=>f.every(i=>eligible.has(i)));
+  arms.push({sign,segment,ids:[...eligible],active,faces:patch});
+ }
+ return arms;
+}
+// Exact plane/triangle intersection, followed by radial ray/segment
+// intersections. Reject open, double-valued or non-arm cross-sections.
+export function armSection(projected,faces,t){
+ const lines=[];
+ for(const face of faces){
+  const points=[];
+  for(let k=0;k<3;k++){
+   const a=3*face[k],b=3*face[(k+1)%3],h=projected[a+2]-t,j=projected[b+2]-t;
+   if((h<=0)===(j<=0))continue;
+   const f=h/(h-j);
+   points.push([projected[a]+f*(projected[b]-projected[a]),projected[a+1]+f*(projected[b+1]-projected[a+1])]);
+  }
+  if(points.length===2)lines.push([points[0],points[1][0]-points[0][0],points[1][1]-points[0][1]]);
+ }
+ const radii=new Float64Array(sampleCount);
+ for(let i=0;i<sampleCount;i++){
+  const [dx,dy]=rays[i];let lo=Infinity,hi=-Infinity;
+  for(const [[x,y],sx,sy] of lines){
+   const det=dx*sy-dy*sx;if(Math.abs(det)<1e-12)continue;
+   const u=(x*dy-y*dx)/det,r=(x*sy-y*sx)/det;
+   if(u>=-1e-7&&u<=1+1e-7&&r>0){lo=Math.min(lo,r);hi=Math.max(hi,r);}
+  }
+  if(lo<.008||lo>.13||hi-lo>.00005||!Number.isFinite(lo))return null;
+  radii[i]=lo;
+ }
+ return radii;
+}
+export function angularSpectrum(radii){
+ const coeff=Array.from({length:harmonics+1},()=>[0,0]);
+ for(let k=0;k<=harmonics;k++)for(let i=0;i<sampleCount;i++){
+  const [c,s]=harmonicTable[k][i],w=radii[i]*(k===0?1:2)/sampleCount;
+  coeff[k][0]+=w*c;coeff[k][1]+=w*s;
+ }
+ return coeff;
+}
+function highAngular(coeff,theta){
+ let h=0;
+ for(let k=firstHarmonic;k<=harmonics;k++){
+  const [c,s]=coeff[k];
+  // Fully retain broad low-order elliptical and muscle-belly components.
+  // Ease into the filter at harmonics 5/6 instead of a hard spectral cutoff.
+  h+=(c*Math.cos(k*theta)+s*Math.sin(k*theta))*Math.min(1,(k-4)/3);
+ }
+ return h;
+}
+// Return complete spectra for measurable regression and the same sections
+// used by the correction. The per-rig cache never depends on a deformed pose.
+export function armProfiles(p,rig,cache){
+ return cache.map(arm=>{
+  const frame=armFrame(arm.sign,arm.segment,rig),projected=new Float64Array(p.length);
+  for(const i of arm.ids)projected.set(cylinder(p,i,frame),3*i);
+  const rings=Array.from({length:ringCount},(_,i)=>{
+   const radii=armSection(projected,arm.faces,.09+i*.82/(ringCount-1));
+   return radii?angularSpectrum(radii):null;
+  });
+  return {arm,frame,projected,rings};
+ });
+}
+function detailArms(detail,arms){
+ return arms.map(arm=>{
+  const original=new Set(arm.ids),weights=new Map(arm.active.map(a=>[a.i,a.w])),ids=[],active=[];
+  for(let i=0;i<detail.refs.length;i++){
+   const refs=detail.refs[i],mix=detail.weights[i];
+   if(!refs.every((j,k)=>!mix[k]||original.has(j)))continue;
+   ids.push(i);
+   const w=refs.reduce((sum,j,k)=>sum+(weights.get(j)||0)*mix[k],0);
+   if(w>0)active.push({i,w});
+  }
+  const eligible=new Set(ids),faces=detail.faces.filter(f=>f.every(i=>eligible.has(i)));
+  return {sign:arm.sign,segment:arm.segment,ids,active,faces};
+ });
+}
+function fairArmSurface(p,rig,arms,faces,cap,strength){
+ const d=new Float64Array(p.length);
+ for(const {arm,frame,projected,rings} of armProfiles(p,rig,arms)){
+  // Suppress axial jitter of the high-frequency signal, not the limb's
+  // axial radii. Smoothly fade at an incomplete cross-section.
+  const sample=(j,theta)=>{
+   if(!rings[j])return 0;
+   const a=rings[j-1],b=rings[j+1];
+   return .5*highAngular(rings[j],theta)+(a? .25*highAngular(a,theta):0)+(b? .25*highAngular(b,theta):0);
+  };
+  for(const {i,w} of arm.active){
+   const [x,y,t]=projected.subarray(3*i,3*i+3),r=Math.hypot(x,y);
+   const k=(t-.09)/.82*(ringCount-1),j=Math.floor(k);
+   if(r<.008||j<0||j>=ringCount-1)continue;
+   const theta=Math.atan2(y,x),h=sample(j,theta)*(1-k+j)+sample(j+1,theta)*(k-j);
+   const shift=clamp(-strength*h,-cap,cap)*w;
+   for(let l=0;l<3;l++)d[3*i+l]+=shift*(x*frame.u[l]+y*frame.v[l])/r;
+  }
+ }
+ // The two limb patches can overlap near the elbow; cap their combined
+ // correction as well as each individual contribution.
+ for(let i=0;i<d.length;i+=3){
+  const length=Math.hypot(d[i],d[i+1],d[i+2]);
+  if(length>cap)for(let k=0;k<3;k++)d[i+k]*=cap/length;
+ }
+ return safeOffsets(p,faces,d);
+}
+
 // Evaluate the same rest-coordinate quadratic stencil on the *morphed*
 // canonical skin. Move only along the current geometric normal so the
 // underlying silhouette and anatomy are not uniformly contracted.
-export function fairBody(rig){
+export function fairBody(rig,radial=true){
  const cache=rig.bodyFairing ||= build(rig),{faces,stencils}=cache;
  const start=rig.points.slice();let p=start;
  for(let pass=0;pass<2;pass++){
@@ -119,6 +270,11 @@ export function fairBody(rig){
    if(length>cap)for(let j=0;j<3;j++)d[k+j]=start[k+j]+sum[j]*cap/length-p[k+j];
   }
   p=safeOffsets(p,faces,d);
+ }
+ rig.armFairingEnabled=radial;
+ if(radial){
+  cache.arms ||= prepareArms(rig,cache.faces,cache.masks);
+  p=fairArmSurface(p,rig,cache.arms,cache.faces,.0012,.85);
  }
  rig.points.set(p);
  // Fitted helpers follow the nearest canonical skin's small correction,
@@ -148,4 +304,11 @@ export function curveBodyEdges(coords,rig,detail){
   if(length>1e-12)for(let j=0;j<3;j++)d[k+j]=shift[j]*w*Math.min(1,cap/length);
  }
  coords.set(safeOffsets(coords,faces,d));
+ // The finer mesh resolves additional angular structure in its own right.
+ // Apply a weaker second pass, after all analytic midpoint residuals and
+ // curvature refinement, so the preview and STL inherit the same surface.
+ if(rig.armFairingEnabled&&rig.bodyFairing.arms){
+  detail.armSections ||= detailArms(detail,rig.bodyFairing.arms);
+  coords.set(fairArmSurface(coords,rig,detail.armSections,faces,.0006,.75));
+ }
 }

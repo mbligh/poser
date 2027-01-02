@@ -198,9 +198,10 @@ export function createShoulderSurface(rig,smoothBodyNormals=g=>g.computeVertexNo
    const relax=shoulderOffsets(mesh,fields,frame,lifts,rig.elasticity,p);
    const toMesh=new T.Matrix3().setFromMatrix4(frame.clone().invert());
    for(let i=0;i<pos.count;i++){
-    const lift=lifts[i%samples];
+    const ref=(g.userData.hairRefs?.[i]??i)%samples;
+    const lift=lifts[ref];
     if(relax){
-     relax(i%samples,delta).applyMatrix3(toMesh).addScaledVector(vertical,lift);
+     relax(ref,delta).applyMatrix3(toMesh).addScaledVector(vertical,lift);
      if(delta.lengthSq()<1e-12)continue;
     }else{
      if(lift<1e-6)continue;

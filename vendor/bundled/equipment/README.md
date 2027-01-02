@@ -24,7 +24,7 @@ Sixteen community hairstyles are bundled. Short cropped and Long straight retain
   - 1950s updo — Elvaerwyn, [50s updo](http://www.makehumancommunity.org/node/2001).
   - Braided bun — Elvaerwyn, [Braid bun](http://www.makehumancommunity.org/node/2177).
 
-The Hair 02 assets are distributed under their upstream [Creative Commons Attribution (CC-BY)](https://creativecommons.org/licenses/by/4.0/) terms (the pack does not specify a version). The Poser conversion removes UVs, texture and material references, compresses the geometry and fitting map, assigns a plain material and adds a printable lining at runtime. Original names, mapping and attribution headers are retained. Rebuild the selected styles with `./build-equipment --hair01 hair01_cc0.zip --hair02 hair02_ccby.zip --hair03 hair03_ccby.zip`.
+The Hair 02 assets are distributed under their upstream [Creative Commons Attribution (CC-BY)](https://creativecommons.org/licenses/by/4.0/) terms (the pack does not specify a version). The Poser print conversion retains the geometry and fitting map and adds a printable lining at runtime. Separate `vendor/bundled/hair-materials` bundles restore original UVs, source alpha, diffuse strand detail and available normal/specular maps for visual rendering. Diffuse textures are normalized to grayscale to preserve the hair colour picker; source shader settings are approximated with Three.js PBR materials. Original names, mapping and attribution headers are retained. Rebuild the selected styles with `./build-equipment --hair01 hair01_cc0.zip --hair02 hair02_ccby.zip --hair03 hair03_ccby.zip`.
 
 ### Selected community hair assets
 
@@ -47,7 +47,7 @@ The Hair 02 assets are distributed under their upstream [Creative Commons Attrib
 | `punkduck_alpha7_curly` | punkduck | CC-BY | [Original](http://www.makehumancommunity.org/node/480) |
 | `punkduck_alpha7_long` | punkduck | CC-BY | [Original](http://www.makehumancommunity.org/node/482) |
 
-The punkduck Alpha 7 styles credit the original MakeHuman team as identified by the upstream descriptions, with adaptation by punkduck. Hair 03 is available as [CC-BY ZIP](https://files.makehumancommunity.org/asset_packs/hair03/hair03_ccby.zip). Hair 02/03 are published by the pack under CC-BY; source material/texture detail is not included in the geometry-only conversion.
+The punkduck Alpha 7 styles credit the original MakeHuman team as identified by the upstream descriptions, with adaptation by punkduck. Hair 03 is available as [CC-BY ZIP](https://files.makehumancommunity.org/asset_packs/hair03/hair03_ccby.zip). Hair 02/03 are published by the pack under CC-BY; source UV and texture data are available in the separate visual bundles. Rebuild using `./build-hair-materials --hair01 hair01_cc0.zip --hair02 hair02_ccby.zip --hair03 hair03_ccby.zip` (Pillow).
 
 The gzip JSON contains the original HM08 mapping and geometry-only OBJ (vertex positions and face topology; unused texture coordinates/materials are omitted). Rebuild with `./build-equipment suits02_cc0.zip hats02_cc0.zip`.
 

@@ -19,7 +19,7 @@ import {fitEyeSize} from './eye-fit.js';
 import {facialHairKinds,facialHairPresets,facialHairColorKeys,defaultHairColor,facialHairColor,validFacialHair,facialHairThumbnail,loadFacialHair,createFacialHair,disposeFacialHair} from './facial-hair.js';
 import {roundEarContours} from './ear-shape.js';
 import {loadDetails,shapeDetailOffsets,breastDistanceId,moveBreastMass,stabilizeBreastGrowth} from './detail-shapes.js';
-import { garment } from './clothing.js?v=20261226-assets';
+import { garment, loadHairMaterial, installHairSurface, disposeHairSurface } from './clothing.js?v=20270101-hair-materials';
 import { smoothBody, detailedGarment, foldSettings, hasFolds, supportsRelief, importedRelief } from './surface-detail.js';
 import * as T from 'three';
 import { Male, Female, Child, getStage } from 'mannequin';
@@ -1043,7 +1043,7 @@ async function changeModel(type,data=null,adapterMode='auto',topology=defaultTop
   const rig=type==='makehuman'?await loadShapeRig(next):null;
   if(rig)try{await loadMuscleLayer(rig.count);rig.muscleLayer=muscleLayer;}catch(e){console.warn(e.message);}
   modelInspector.setModel(null);
-  if(model){stopExtraction();clearDetailPreview();registeredShape?.dispose();registeredShape=null;releaseSkin(bodyRig?.skinMaterials);for(const mesh of Object.values(bodyRig?.facialHair||{}))disposeFacialHair(mesh);root.remove(model);disposable(model);releaseGLBMaterials();}
+  if(model){stopExtraction();clearDetailPreview();registeredShape?.dispose();registeredShape=null;releaseSkin(bodyRig?.skinMaterials);for(const mesh of Object.values(bodyRig?.facialHair||{}))disposeFacialHair(mesh);for(const a of accessories)disposeHairSurface(a.mesh);root.remove(model);disposable(model);releaseGLBMaterials();}
   root.clear();model=next;kind=type;glbData=data;accessories=[];selected=null;currentProjectName=currentProjectFolder='';
   glbAppearance={clay:false,relief:.15};
   root.add(model);model.traverse(o=>{if(o.isMesh){if(kind==='glb')setupGLBMaterials(o);else o.material=clay;o.frustumCulled=false;}});
@@ -1997,15 +1997,39 @@ function addClothing({name,slot:location,source,clearance=.012,thickness,folds,l
  // imported accessories. Replace only after the new mesh has fitted.
  if(spec?.hair){
   for(const previous of accessories.filter(a=>a.slot===location&&catalog[a.source?.asset]?.hair)){
-   previous.mesh.removeFromParent();previous.mesh.geometry.dispose();previous.mesh.material.dispose();
+   previous.mesh.removeFromParent();previous.mesh.geometry.dispose();if(!disposeHairSurface(previous.mesh))previous.mesh.material.dispose();
    accessories=accessories.filter(a=>a!==previous);
   }
  }
  bodyRig.mesh.add(mesh);
  slot=location;activeAccessory={name,slot,source,clearance,thickness,mesh,libraryName,libraryFolder};
+ if(spec?.hair)mesh.userData.equipmentColor=true;
  if(spec?.hair)setHairColor(bodyRig,"#"+mesh.material.color.getHexString());
  if(hasFolds(source.cut))activeAccessory.folds=foldSettings(folds);
- accessories.push(activeAccessory);refreshBodyMasks();renderAccessories();renderAccessory();align();
+ const a=activeAccessory;
+ accessories.push(a);refreshBodyMasks();renderAccessories();renderAccessory();align();
+ if(spec?.hair&&!spec.stock&&!spec.retired){
+  a.hairMaterialReady=(async()=>{
+   let loaded;
+   try{
+    loaded=await loadHairMaterial(source.asset);
+    if(!accessories.includes(a)){
+     for(const t of Object.values(loaded.material))if(t?.isTexture)t.dispose();
+     loaded.material.dispose();return;
+    }
+    shoulderSurface?.restore(mesh);
+    installHairSurface(mesh,loaded.data,loaded.material);align();
+   }catch(error){
+    if(loaded&&!mesh.userData.printHairGeometry){
+     for(const t of Object.values(loaded.material))if(t?.isTexture)t.dispose();
+     loaded.material.dispose();
+    }
+    console.warn('Hair material:',error.message);
+    a.hairMaterialError=error.message;
+   }
+  })();
+ }
+ return a;
 }
 $('clothes-file').onchange=async e=>{
  const files=[...e.target.files],rig=bodyRig,location=slot;
@@ -2282,8 +2306,9 @@ $('equip-catalog').onclick=async()=>{
    fittedAssetCache.set(id,await new Response(stream).json());
   }
   if(rig!==bodyRig)return;
-  addClothing({name:spec.name,slot:location,source:{...fittedAssetCache.get(id),asset:id,color:spec.hair?parseInt(rig.appearance.hair.slice(1),16):spec.color},clearance:spec.clearance,thickness:spec.thickness});
-  msg('Equipped '+spec.name);
+  const equipped=addClothing({name:spec.name,slot:location,source:{...fittedAssetCache.get(id),asset:id,color:spec.hair?parseInt(rig.appearance.hair.slice(1),16):spec.color},clearance:spec.clearance,thickness:spec.thickness});
+  await equipped.hairMaterialReady;
+  if(accessories.includes(equipped))msg('Equipped '+spec.name+(equipped.hairMaterialError?' · texture unavailable (solid preview)':''));
  }catch(err){msg(err.message);console.error(err);}finally{button.disabled=false;}
 };
 $('anchor').onchange=()=>{
@@ -2300,6 +2325,7 @@ function setEquipmentColor(a,color){
  if(!Number.isInteger(color)||color<0||color>0xffffff)return;
  if(!a.mesh.userData.equipmentColor){a.mesh.material=a.mesh.material.clone();a.mesh.userData.equipmentColor=true;}
  a.mesh.material.color.setHex(color);
+ a.mesh.userData.printHairMaterial?.color.setHex(color);
  if(a.source){a.source={...a.source,color};}else a.color=color;
 }
 function reportNeckPreview(text,error=false){
@@ -2372,7 +2398,7 @@ function renderAccessory(){
   move.onclick=()=>mirrorActiveEquipment(a,false);copy.onclick=()=>mirrorActiveEquipment(a,true);box.append(move,copy);
  }
  const save=document.createElement('button');save.className='wide';save.textContent='Save to equipment library';save.onclick=()=>openEquipmentSave(a);box.append(save);
- const remove=document.createElement('button');remove.className='wide danger';remove.textContent='Remove item';remove.onclick=()=>{a.mesh.removeFromParent();a.mesh.geometry.dispose();accessories=accessories.filter(x=>x!==a);if(a.mesh.userData.equipmentColor)a.mesh.material.dispose();activeAccessory=null;refreshBodyMasks();align();renderAccessories();renderAccessory();};box.append(remove);
+ const remove=document.createElement('button');remove.className='wide danger';remove.textContent='Remove item';remove.onclick=()=>{a.mesh.removeFromParent();a.mesh.geometry.dispose();accessories=accessories.filter(x=>x!==a);if(!disposeHairSurface(a.mesh)&&a.mesh.userData.equipmentColor)a.mesh.material.dispose();activeAccessory=null;refreshBodyMasks();align();renderAccessories();renderAccessory();};box.append(remove);
 }
 // Server-persistent, portable equipment records. The user's current pose is
 // never baked into the rigid mesh: keep the attachment transform in bone space.
@@ -2533,6 +2559,7 @@ $('equip-library').onclick=async()=>{
   if(mirror)record=mirroredRecord(record);
   if(record.item.slot!==location)throw Error('Item is not compatible with this slot.');
   const equipped=equipEquipmentRecord(record);
+  await equipped.hairMaterialReady;
   equipped.libraryFolder=libraryItems.find(e=>e.id===id)?.folder||'';
   msg('Equipped '+record.item.name+(mirror?' (mirrored)':''));
  }catch(e){msg(e.message);}finally{renderLibrary();}
@@ -2572,7 +2599,7 @@ function referenceRecord(){
   ...Object.fromEntries(['waist','hem','minimum','relief','opacity'].map(id=>[id,num('reference-'+id)]))};
 }
 function projectRecord(){
- if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,rigAdapter:kind==='glb'?(rigAdapter?.id||'native-v1'):undefined,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,elasticity:bodyRig?.elasticity||undefined,muscleLayer:bodyRig?.muscleLayer||undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,topology:bodyRig?bodyRig.topologyId||'':undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,glbMaterialOverrides:kind==='glb'?glbMaterialEditor.snapshot():undefined,glbMorphs:kind==='glb'?importedShapes.snapshot():undefined,anatomicalShape:kind==='glb'?registeredShape?.snapshot():undefined,extractionReference:referenceRecord(),mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),poseExtras:canUseStockPoses()?extraPose():undefined,figureRotation:wholeControl.values.slice(),print:printSettings(),accessories:accessories.map(({mesh,data,...a})=>data?{...a,data:b64(data)}:a)};
+ if(!model||loading)throw Error('No project ready to save.');joints.forEach(syncJoint);return {version:1,kind,rigAdapter:kind==='glb'?(rigAdapter?.id||'native-v1'):undefined,shoulderAssist:bodyRig?$('shoulder-assist').checked:undefined,shape:bodyRig?Object.fromEntries(shapeFields.map(([key],i)=>[key,bodyRig.values[i]])):undefined,elasticity:bodyRig?.elasticity||undefined,muscleLayer:bodyRig?.muscleLayer||undefined,detailShape:bodyRig?bodyRig.detailValues:undefined,topology:bodyRig?bodyRig.topologyId||'':undefined,appearance:bodyRig?bodyRig.appearance:undefined,glbAppearance:kind==='glb'?{...glbAppearance}:undefined,glbMaterialOverrides:kind==='glb'?glbMaterialEditor.snapshot():undefined,glbMorphs:kind==='glb'?importedShapes.snapshot():undefined,anatomicalShape:kind==='glb'?registeredShape?.snapshot():undefined,extractionReference:referenceRecord(),mannequinPosture:joints[0]?.mannequin?model.posture:null,glb:glbData?b64(glbData):null,pose:Object.fromEntries(joints.map(j=>[j.id,j.values])),poseExtras:canUseStockPoses()?extraPose():undefined,figureRotation:wholeControl.values.slice(),print:printSettings(),accessories:accessories.map(({mesh,data,hairMaterialReady,hairMaterialError,...a})=>data?{...a,data:b64(data)}:a)};
 }
 let currentProjectName='',currentProjectFolder='';
 function saveProject(){
@@ -2680,7 +2707,7 @@ async function applyProject(p){if(p.version!==1||!Object.hasOwn(names,p.kind))th
  for(const id of ['height','diameter','thickness','voxel'])if(Number.isFinite(p.print?.[id]))$(id).value=p.print[id];
  for(const id of ['base','repair'])if(typeof p.print?.[id]==='boolean')$(id).checked=p.print[id];
  $('quality').value=[0,1,2].includes(p.print?.quality)?String(p.print.quality):'1';
- for(const a of p.accessories||[]){if(a.catalog){addCatalog(a.catalog,a.slot,a);continue;}if(a.source){addClothing(a);continue;}const j=joints.find(j=>j.id===a.joint);if(j){const {data,name,...transform}=a;addAccessory(unb64(data),name,j,transform);}}
+ for(const a of p.accessories||[]){if(a.catalog){addCatalog(a.catalog,a.slot,a);continue;}if(a.source){await addClothing(a).hairMaterialReady;continue;}const j=joints.find(j=>j.id===a.joint);if(j){const {data,name,...transform}=a;addAccessory(unb64(data),name,j,transform);}}
  for(const a of accessories)if(a.catalog&&!a.savedGrip&&catalog[a.catalog]?.hands)migrateGrip(a);
  align();frame();renderSliders();
  if(p.extractionReference&&rigAdapter)await startExtraction(p.extractionReference);
@@ -2707,9 +2734,9 @@ function bakePose(level,preview=false){
  try{
   root.traverseVisible(o=>{
    if(!o.isMesh||hiddenBody(o))return;
-   const count=o.geometry.attributes.position.count,points=new Float32Array(count*3);
+   const printHair=o.userData.printHairGeometry, count=(printHair||o.geometry).attributes.position.count,points=new Float32Array(count*3);
    for(let i=0;i<count;i++){o.getVertexPosition(i,v);v.applyMatrix4(o.matrixWorld).toArray(points,i*3);}
-   const a=accessories.find(a=>a.mesh===o&&a.source),glb=glbMaterials.get(o);let g,material=o.material;
+   const a=accessories.find(a=>a.mesh===o&&a.source),glb=glbMaterials.get(o);let g,material=o.userData.printHairMaterial||o.material;
    if(glb&&reliefStrength&&supportsRelief(o,glb.original)){
     g=importedRelief(o,points,reliefLevel,reliefStrength,glb.original,preview&&!glbAppearance.clay,glbHeightCache,glbAppearance.relief/.1);
     material=preview?(glbAppearance.clay?glb.detailNeutral:glb.detailOriginal):clay;
@@ -2720,7 +2747,7 @@ function bakePose(level,preview=false){
    else if(level&&a&&!a.source.preserveDetail&&o.userData.detailSurface)g=detailedGarment(o,points,level,a.source.cut,a.folds,pose,o.getWorldScale(new T.Vector3()).x);
    else{
     g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(points,3));
-    if(o.geometry.index)g.setIndex(o.geometry.index.clone());g.computeVertexNormals();
+    if((printHair||o.geometry).index)g.setIndex((printHair||o.geometry).index.clone());g.computeVertexNormals();
    }
    const baked=new T.Mesh(g,Array.isArray(material)&&(!preview||(o===bodyRig?.mesh&&blendHead()))?clay:material);
    baked.userData.sourceMesh=o;group.add(baked);
@@ -2829,6 +2856,7 @@ async function exportGLB(){
  finishDrag();busy=true;$('export').disabled=$('export-glb').disabled=true;msg('Baking GLB…');
  let group;
  try{
+  await Promise.all(accessories.map(a=>a.hairMaterialReady));
   const s=printSettings(),pose=Object.fromEntries(joints.map(j=>[j.id,j.values]));
   const bottom=bound().min.y,wasVisible=root.visible;
   // The editable root is hidden only while the orbitable preview is open.
@@ -2841,6 +2869,7 @@ async function exportGLB(){
    geometryFor:o=>{
     const points=posedPoints(o),a=accessories.find(a=>a.mesh===o&&a.source);
     if(s.quality&&isBodySurface(o))return smoothBody(o,points,s.quality,!!o.geometry.attributes.uv,shoulderSurface?.reference(o));
+    if(o.userData.printHairGeometry)return posedGeometry(o,points);
     if(s.quality&&a&&!a.source.preserveDetail&&o.userData.detailSurface)return detailedGarment(o,points,s.quality,a.source.cut,a.folds,pose,o.getWorldScale(new T.Vector3()).x);
     return posedGeometry(o,points);
    }

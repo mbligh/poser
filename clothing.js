@@ -202,3 +202,80 @@ export function garment(rig,source){
  };
  return mesh;
 }
+
+// The render surface uses the original per-corner UV mapping. The first
+// printVertexCount vertices remain in their original order (including the
+// lining), so posing and printing still use the exact welded geometry.
+export function hairUVGeometry(mesh,data){
+ const print=mesh.geometry,{triangles,n}=mesh.userData.detailSurface;
+ if(data.triangles.length!==triangles.length||data.corners.length!==triangles.length||
+    !triangles.every((v,i)=>v===data.triangles[i]))throw Error('Hair UVs do not match the fitted mesh');
+ const count=print.attributes.position.count,refs=Array.from({length:count},(_,i)=>i),uv=Array(count*2).fill(0),seen=new Map(),first=new Set(),indices=[];
+ for(let i=0;i<triangles.length;i++){
+  const v=triangles[i],t=data.corners[i],coord=data.uv[t],key=v+':'+t;
+  if(v<0||v>=n||!coord||coord.length!==2||!coord.every(Number.isFinite))throw Error('Invalid hair UV corner');
+  if(!seen.has(key)){
+   let id=v;
+   if(first.has(v)){id=refs.length;refs.push(v);}else first.add(v);
+   seen.set(key,id);uv[id*2]=coord[0];uv[id*2+1]=coord[1];
+  }
+  indices.push(seen.get(key));
+ }
+ const render=new T.BufferGeometry();
+ for(const [name,a] of Object.entries(print.attributes)){
+  const out=new a.array.constructor(refs.length*a.itemSize);
+  for(let i=0;i<refs.length;i++)out.set(a.array.subarray(refs[i]*a.itemSize,(refs[i]+1)*a.itemSize),i*a.itemSize);
+  render.setAttribute(name,new T.BufferAttribute(out,a.itemSize,a.normalized));
+ }
+ render.setAttribute('uv',new T.Float32BufferAttribute(uv,2));render.setIndex(indices);
+ render.userData.skinRefs=refs;render.userData.skinOriginalCount=count;
+ render.userData.hairRefs=refs;
+ return render;
+}
+export function installHairSurface(mesh,data,material){
+ const print=mesh.geometry,render=hairUVGeometry(mesh,data),plain=mesh.material,fit=mesh.userData.fit;
+ const sync=()=>{
+  // Normals are computed on the original connectivity, then shared across
+  // UV seams. Do not let UV duplication change the morphed surface.
+  for(const name of ['position','normal']){
+   const src=print.attributes[name],dst=render.attributes[name];
+   for(let i=0;i<render.userData.hairRefs.length;i++){
+    const k=render.userData.hairRefs[i]*src.itemSize;
+    dst.array.set(src.array.subarray(k,k+src.itemSize),i*src.itemSize);
+   }
+   dst.needsUpdate=true;
+  }
+  render.computeBoundingBox();render.computeBoundingSphere();
+  mesh.boundingBox=null;mesh.boundingSphere=null;
+ };
+ mesh.userData.printHairGeometry=print;
+ mesh.userData.printHairMaterial=plain;
+ mesh.userData.fit=(...args)=>{fit(...args);sync();};
+ material.color.copy(plain.color);
+ mesh.geometry=render;mesh.material=material;mesh.userData.equipmentColor=true;sync();
+}
+export function disposeHairSurface(mesh){
+ const print=mesh.userData.printHairGeometry;
+ if(!print)return false;
+ print.dispose();mesh.userData.printHairMaterial.dispose();
+ for(const t of Object.values(mesh.material))if(t?.isTexture)t.dispose();
+ mesh.material.dispose();
+ return true;
+}
+
+export async function loadHairMaterial(id){
+ const r=await fetch('./vendor/bundled/hair-materials/'+id+'.json.gz');
+ if(!r.ok)throw Error('Hair material bundle missing: '+id);
+ const data=await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).json(),maps={};
+ try{
+  for(const [key,value] of Object.entries(data.maps)){
+   if(!['map','normalMap','bumpMap','specularIntensityMap'].includes(key))continue;
+   const tex=await new T.TextureLoader().loadAsync('data:image/webp;base64,'+value);
+   tex.colorSpace=key==='map'?T.SRGBColorSpace:T.NoColorSpace;tex.anisotropy=4;maps[key]=tex;
+  }
+  const material=new T.MeshPhysicalMaterial({...maps,color:0xffffff,side:T.DoubleSide,roughness:.72,
+   specularIntensity:.35,normalScale:new T.Vector2(data.normalScale,data.normalScale),
+   bumpScale:.002,alphaTest:data.alpha ? .3 : 0,alphaToCoverage:!!data.alpha});
+  return {data,material};
+ }catch(error){for(const t of Object.values(maps))t.dispose();throw error;}
+}

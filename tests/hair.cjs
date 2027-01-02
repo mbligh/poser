@@ -16,7 +16,8 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await page.uncheck('#markers');await page.uncheck('#repair');await page.uncheck('#base');
   await page.click('[data-slot="Head"]');
   const ids=await page.locator('#catalog-items option').evaluateAll(opts=>opts.map(o=>o.value).filter(id=>id.startsWith('hair-')));
-  assert.equal(ids.length,12);
+  assert.equal(ids.length,26);
+  for(const id of ['hair-long', 'hair-elvs_double_mh_braid', 'hair-elvs_french_braid_variation', 'hair-elvs_unkempt_french_braid', 'hair-rehmanpolanski_hair_bun_brown', 'hair-toigo_blunt_bob', 'hair-toigo_curled_under_bob', 'hair-elvs_adrienne_hair', 'hair-elvs_hazel_hair', 'hair-elvs_keylth_hair', 'hair-elvs_lara_hair', 'hair-elvs_that_80s_babe_hair', 'hair-elvs_short_daisy_hair', 'hair-punkduck_alpha7_curly', 'hair-punkduck_alpha7_long'])assert(ids.includes(id),id);
   const get=()=>page.evaluate(()=>window.hairState());
   const equip=async id=>{
    await page.selectOption('#catalog-items',id);await page.click('#equip-catalog');

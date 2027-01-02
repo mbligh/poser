@@ -36,6 +36,22 @@ export const catalog={
   ['hair-updo','1950s updo'],['hair-braided-bun','Braided bun']
  ].map(([id,name])=>[id,{name:'Hair · '+name,slots:['Head'],asset:true,hair:true,color:0x594536,clearance:0,thickness:.009,retired:!['hair-short','hair-long'].includes(id)}])),
  ...Object.fromEntries([
+  ['elvs_double_mh_braid','Double braid'],
+  ['elvs_french_braid_variation','French braid'],
+  ['elvs_unkempt_french_braid','Unkempt French braid'],
+  ['rehmanpolanski_hair_bun_brown','Hair bun'],
+  ['toigo_blunt_bob','Blunt bob'],
+  ['toigo_curled_under_bob','Curled-under bob'],
+  ['elvs_adrienne_hair','Adrienne'],
+  ['elvs_hazel_hair','Hazel'],
+  ['elvs_keylth_hair','Keylth'],
+  ['elvs_lara_hair','Lara braid'],
+  ['elvs_that_80s_babe_hair','That 80s babe'],
+  ['elvs_short_daisy_hair','Short Daisy'],
+  ['punkduck_alpha7_curly','Alpha 7 curly'],
+  ['punkduck_alpha7_long','Alpha 7 long']
+ ].map(([id,name])=>['hair-'+id,{name:'Hair · '+name,slots:['Head'],asset:true,hair:true,color:0x594536,clearance:0,thickness:.009}])),
+ ...Object.fromEntries([
   ['afro01','Afro 01'],['bob01','Bob 01'],['bob02','Bob 02'],['braid01','Braid 01'],
   ['long01','Long 01'],['ponytail01','Ponytail 01'],['short01','Short 01'],['short02','Short 02'],
   ['short03','Short 03'],['short04','Short 04']

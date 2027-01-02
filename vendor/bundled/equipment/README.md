@@ -12,7 +12,7 @@ The official CC0 packs list these assets as CC0. Some legacy MakeClothes-generat
 
 ## Retained community hair and historical credits
 
-Only Short cropped and Long straight are still bundled from these community packs. Former styles are documented for older projects that embed their geometry.
+Sixteen community hairstyles are bundled. Short cropped and Long straight retain their original IDs; the fourteen new assets use their upstream names prefixed with `hair-`. Former styles are documented for older projects that embed their geometry.
 
 - [Hair 01 (CC0)](https://static.makehumancommunity.org/assets/assetpacks/hair01.html), [ZIP](https://files.makehumancommunity.org/asset_packs/hair01/hair01_cc0.zip)
   - Short cropped, long straight — culturalibre (culturalibre_hair_02, culturalibre_hair_01).
@@ -24,7 +24,30 @@ Only Short cropped and Long straight are still bundled from these community pack
   - 1950s updo — Elvaerwyn, [50s updo](http://www.makehumancommunity.org/node/2001).
   - Braided bun — Elvaerwyn, [Braid bun](http://www.makehumancommunity.org/node/2177).
 
-The Hair 02 assets are distributed under their upstream [Creative Commons Attribution (CC-BY)](https://creativecommons.org/licenses/by/4.0/) terms (the pack does not specify a version). The Poser conversion removes UVs, texture and material references, compresses the geometry and fitting map, assigns a plain material and adds a printable lining at runtime. Original names, mapping and attribution headers are retained. Rebuild the two retained styles with `./build-equipment --hair01 hair01_cc0.zip`.
+The Hair 02 assets are distributed under their upstream [Creative Commons Attribution (CC-BY)](https://creativecommons.org/licenses/by/4.0/) terms (the pack does not specify a version). The Poser conversion removes UVs, texture and material references, compresses the geometry and fitting map, assigns a plain material and adds a printable lining at runtime. Original names, mapping and attribution headers are retained. Rebuild the selected styles with `./build-equipment --hair01 hair01_cc0.zip --hair02 hair02_ccby.zip --hair03 hair03_ccby.zip`.
+
+### Selected community hair assets
+
+| Upstream asset | Author | License | Source |
+|---|---|---|---|
+| `culturalibre_hair_01` | culturalibre | CC0 | [Original](http://www.makehumancommunity.org/node/2893) |
+| `culturalibre_hair_02` | culturalibre | CC0 | [Original](http://www.makehumancommunity.org/node/2892) |
+| `elvs_double_mh_braid` | Elvaerwyn | CC0 | [Original](http://www.makehumancommunity.org/node/1336) |
+| `elvs_french_braid_variation` | Elvaerwyn | CC0 | [Original](http://www.makehumancommunity.org/node/1335) |
+| `elvs_unkempt_french_braid` | Elvaerwyn | CC0 | [Original](http://www.makehumancommunity.org/node/1334) |
+| `rehmanpolanski_hair_bun_brown` | RehmanPolanski | CC0 | [Original](http://www.makehumancommunity.org/node/2477) |
+| `toigo_blunt_bob` | MargaretToigo | CC0 | [Original](http://www.makehumancommunity.org/node/1669) |
+| `toigo_curled_under_bob` | MargaretToigo | CC0 | [Original](http://www.makehumancommunity.org/node/1677) |
+| `elvs_adrienne_hair` | Elvaerwyn | CC-BY | [Original](http://www.makehumancommunity.org/node/1862) |
+| `elvs_hazel_hair` | Elvaerwyn | CC-BY | [Original](http://www.makehumancommunity.org/node/2816) |
+| `elvs_keylth_hair` | Elvaerwyn | CC-BY | [Original](http://www.makehumancommunity.org/node/2173) |
+| `elvs_lara_hair` | Elvaerwyn | CC-BY | [Original](http://www.makehumancommunity.org/node/2634) |
+| `elvs_short_daisy_hair` | Elvaerwyn | CC-BY | [Original](http://www.makehumancommunity.org/node/1860) |
+| `elvs_that_80s_babe_hair` | Elvaerwyn | CC-BY | [Original](http://www.makehumancommunity.org/node/2174) |
+| `punkduck_alpha7_curly` | punkduck | CC-BY | [Original](http://www.makehumancommunity.org/node/480) |
+| `punkduck_alpha7_long` | punkduck | CC-BY | [Original](http://www.makehumancommunity.org/node/482) |
+
+The punkduck Alpha 7 styles credit the original MakeHuman team as identified by the upstream descriptions, with adaptation by punkduck. Hair 03 is available as [CC-BY ZIP](https://files.makehumancommunity.org/asset_packs/hair03/hair03_ccby.zip). Hair 02/03 are published by the pack under CC-BY; source material/texture detail is not included in the geometry-only conversion.
 
 The gzip JSON contains the original HM08 mapping and geometry-only OBJ (vertex positions and face topology; unused texture coordinates/materials are omitted). Rebuild with `./build-equipment suits02_cc0.zip hats02_cc0.zip`.
 

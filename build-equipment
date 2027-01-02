@@ -19,9 +19,23 @@ ASSETS = {
     'warrior-helmet': ('hats', 'culturalibre_warrior_helmet'),
     'hair-short': ('hair01', 'culturalibre_hair_02'),
     'hair-long': ('hair01', 'culturalibre_hair_01'),
+    'hair-elvs_double_mh_braid': ('hair01', 'elvs_double_mh_braid'),
+    'hair-elvs_french_braid_variation': ('hair01', 'elvs_french_braid_variation'),
+    'hair-elvs_unkempt_french_braid': ('hair01', 'elvs_unkempt_french_braid'),
+    'hair-rehmanpolanski_hair_bun_brown': ('hair01', 'rehmanpolanski_hair_bun_brown'),
+    'hair-toigo_blunt_bob': ('hair01', 'toigo_blunt_bob'),
+    'hair-toigo_curled_under_bob': ('hair01', 'toigo_curled_under_bob'),
+    'hair-elvs_adrienne_hair': ('hair02', 'elvs_adrienne_hair'),
+    'hair-elvs_hazel_hair': ('hair02', 'elvs_hazel_hair'),
+    'hair-elvs_keylth_hair': ('hair02', 'elvs_keylth_hair'),
+    'hair-elvs_lara_hair': ('hair02', 'elvs_lara_hair'),
+    'hair-elvs_that_80s_babe_hair': ('hair02', 'elvs_that_80s_babe_hair'),
+    'hair-elvs_short_daisy_hair': ('hair02', 'elvs_short_daisy_hair'),
+    'hair-punkduck_alpha7_curly': ('hair03', 'punkduck_alpha7_curly'),
+    'hair-punkduck_alpha7_long': ('hair03', 'punkduck_alpha7_long'),
 }
 
-def pack(z, folder, directory='clothes'):
+def pack(z, folder, directory='clothes', attribution=None):
     prefix = f'{directory}/{folder}/'
     mapping = z.read(prefix + folder + '.mhclo').decode()
     match = re.search(r'^obj_file\s+([^\r\n]+)', mapping, re.M)
@@ -39,13 +53,18 @@ def pack(z, folder, directory='clothes'):
             lines.append(line)
         elif fields[0] == 'f':
             lines.append('f ' + ' '.join(v.split('/')[0] for v in fields[1:]))
-    return json.dumps({'mapping': mapping, 'obj': '\n'.join(lines)+'\n'}, separators=(',', ':')).encode()
+    payload = {'mapping': mapping, 'obj': '\n'.join(lines)+'\n'}
+    if attribution:
+        payload['attribution'] = attribution
+    return json.dumps(payload, separators=(',', ':')).encode()
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('suits', nargs='?', type=pathlib.Path, help='Official suits02_cc0.zip')
     p.add_argument('hats', nargs='?', type=pathlib.Path, help='Official hats02_cc0.zip')
     p.add_argument('--hair01', type=pathlib.Path, help='Official hair01 CC0 ZIP')
+    p.add_argument('--hair02', type=pathlib.Path, help='Official hair02 CC-BY ZIP')
+    p.add_argument('--hair03', type=pathlib.Path, help='Official hair03 CC-BY ZIP')
     args = p.parse_args()
     if not any(vars(args).values()):
         p.error('Supply at least one asset pack')
@@ -57,7 +76,18 @@ def main():
             for key, (kind, folder) in ASSETS.items():
                 if kind != archive:
                     continue
-                data = pack(z, folder, 'hair' if kind.startswith('hair') else 'clothes')
+                is_hair = kind.startswith('hair')
+                attribution = None
+                if is_hair:
+                    entry = json.loads(z.read(f'packs/{kind}.json'))[folder]
+                    expected = 'CC0' if kind == 'hair01' else 'CC-BY'
+                    if entry['license'] != expected or not entry['author'] or not entry['source']:
+                        raise ValueError(f'Unexpected attribution for {folder}')
+                    attribution = dict(name=folder, **{field: entry[field] for field in
+                        ('author', 'license', 'source', 'original_author', 'original_source')},
+                        pack=f'https://static.makehumancommunity.org/assets/assetpacks/{kind}.html',
+                        changes='Geometry-only conversion: UVs/materials removed; printable lining added at runtime.')
+                data = pack(z, folder, 'hair' if is_hair else 'clothes', attribution)
                 target = OUT / (key + '.json.gz')
                 target.write_bytes(gzip.compress(data, mtime=0))
                 print(target.name, target.stat().st_size)

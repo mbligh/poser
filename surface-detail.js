@@ -159,17 +159,48 @@ function foldValue(cut,x,y,z,f,pose){
  return (f.depth*.001*amount*(1-.35*stiff)+f.texture*.001*fine);
 }
 
-export function detailedGarment(mesh,posed,level,cut,settings,pose,worldScale){
+export function detailedGarment(mesh,posed,level,cut,settings,pose,worldScale,hair=null){
  const {n,triangles:source,shell,reference}=mesh.userData.detailSurface;
  const layers=[posed.slice(0,n*3),reference];
- if(shell)layers.push(posed.slice(n*3));
- const sub=subdivide(layers,Uint32Array.from(source),level);
+ if(shell)layers.push(posed.slice(n*3,n*6));
+ let map=null,cornerUV=null;
+ if(hair?.strength>0&&mesh.userData.printHairGeometry){
+  map=hairReliefMap(mesh.material,hair.cache);
+  if(map){
+   const render=mesh.geometry,uv=render.attributes.uv;
+   cornerUV=new Float32Array(source.length*2);
+   for(let i=0;i<source.length;i++){
+    const v=render.index.getX(i);cornerUV[2*i]=uv.getX(v);cornerUV[2*i+1]=uv.getY(v);
+   }
+   // One extra Loop level for strand grooves, budgeted on the outer
+   // surface, because the printable lining roughly doubles triangle count.
+   // Never reduce the user's existing Smooth/Fine mesh resolution.
+   level=Math.max(level,Math.min(level+1,Math.floor(Math.log(240000/(source.length/3))/Math.log(4))));
+  }
+ }
+ const sub=subdivide(layers,Uint32Array.from(source),level,cornerUV);
  const [outside,ref,inside]=sub.layers,triangles=sub.triangles,count=outside.length/3;
  const g=geometry(outside,triangles);
  if(hasFolds(cut)){
   const normal=g.attributes.normal.array,fold=foldSettings(settings);
   for(let i=0;i<count;i++){
    const k=3*i,d=foldValue(cut,ref[k],ref[k+1],ref[k+2],fold,pose)*worldScale;
+   for(let j=0;j<3;j++){const delta=normal[k+j]*d;outside[k+j]+=delta;if(inside)inside[k+j]+=delta;}
+  }
+ }
+ if(map){
+  const normal=g.attributes.normal.array;
+  const heights=surfaceHeights(outside,triangles,sub.cornerUV,[{start:0,count:triangles.length,materialIndex:0}],[map],level,null);
+  // Apply the same displacement to both parallel layers, preserving the
+  // wall thickness and shared closed rim. No alpha-shaped holes are cut.
+  // The user is embossing a miniature, not reproducing life-size optical
+  // bumps. Use a robust percentile of integrated local heights so the
+  // strength slider remains meaningful even for very subtle source maps.
+  // Cap exaggeration and displacement to avoid growing broad artifacts.
+  const magnitude=Float32Array.from(heights,Math.abs).sort(),p95=magnitude[Math.floor((magnitude.length-1)*.95)];
+  const gain=p95>1e-8?Math.min(18,hair.strength*.45/p95):0;
+  for(let i=0;i<count;i++){
+   const k=i*3,d=T.MathUtils.clamp(heights[i]*gain,-hair.strength,hair.strength);
    for(let j=0;j<3;j++){const delta=normal[k+j]*d;outside[k+j]+=delta;if(inside)inside[k+j]+=delta;}
   }
  }
@@ -192,6 +223,62 @@ export function detailedGarment(mesh,posed,level,cut,settings,pose,worldScale){
 export function supportsRelief(mesh,material=mesh.material){
  return !!mesh.geometry.attributes.uv&&(Array.isArray(material)?material:[material]).some(m=>m?.normalMap?.image&&m.normalMap.channel===0&&m.normalMapType===T.TangentSpaceNormalMap);
 }
+// Hair styles without a normal map still have directional strand detail
+// in their diffuse texture. Estimate a local gradient from the high-pass
+// luminance only; broad colours and alpha boundaries are not physical height.
+function texturePixels(image,maxSize=1024){
+ const ratio=Math.min(1,maxSize/Math.max(image.width,image.height)),w=Math.max(1,Math.round(image.width*ratio)),h=Math.max(1,Math.round(image.height*ratio));
+ if(image.data&&image.data.length===w*h*4&&image.width===w&&image.height===h)return {w,h,pixels:image.data};
+ const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
+ const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(image,0,0,w,h);
+ return {w,h,pixels:ctx.getImageData(0,0,w,h).data};
+}
+export function hairReliefMap(material,cache){
+ const normal=normalTexture(material,cache);
+ if(normal){
+  const mask=material?.map;
+  if(!material.alphaTest||!mask?.image)return normal;
+  const entries=cache.get(normal.tex),key='hair-normal-mask:'+mask.uuid+':'+material.normalScale.x+','+material.normalScale.y;
+  if(entries.has(key))return entries.get(key);
+  const {w,h,pixels}=texturePixels(mask.image);
+  const slopes=normal.slopes.slice();
+  for(let y=0;y<normal.h;y++)for(let x=0;x<normal.w;x++){
+   const mx=Math.min(w-1,Math.floor((x+.5)*w/normal.w)),my=Math.min(h-1,Math.floor((y+.5)*h/normal.h));
+   const alpha=pixels[4*(my*w+mx)+3]/255;
+   const weight=T.MathUtils.smoothstep(alpha,material.alphaTest,.95);
+   const i=2*(y*normal.w+x);slopes[i]*=weight;slopes[i+1]*=weight;
+  }
+  const result={...normal,slopes};entries.set(key,result);return result;
+ }
+ const tex=material?.bumpMap||material?.map;
+ if(!tex?.image||tex.channel!==0)return null;
+ let entries=cache.get(tex);if(!entries){entries=new Map();cache.set(tex,entries);}
+ const key='hair-diffuse-gradient';if(entries.has(key))return entries.get(key);
+ const {w,h,pixels}=texturePixels(tex.image),n=w*h,lum=new Float32Array(n),high=new Float32Array(n),slopes=new Float32Array(n*2);
+ const opaque=i=>pixels[4*i+3]>=128;
+ for(let i=0;i<n;i++)lum[i]=(.2126*pixels[4*i]+.7152*pixels[4*i+1]+.0722*pixels[4*i+2])/255;
+ // The local low-frequency component is subtracted; no conversion of
+ // overall hair colour, highlights or the alpha silhouette into depth.
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const i=y*w+x;if(!opaque(i))continue;
+  let sum=0,count=0;
+  for(const dy of [-4,0,4])for(const dx of [-4,0,4]){
+   const j=Math.max(0,Math.min(h-1,y+dy))*w+Math.max(0,Math.min(w-1,x+dx));
+   if(opaque(j)){sum+=lum[j];count++;}
+  }
+  high[i]=lum[i]-sum/count;
+ }
+ for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){
+  const i=y*w+x;
+  if(!opaque(i)||!opaque(i-1)||!opaque(i+1)||!opaque(i-w)||!opaque(i+w))continue;
+  // Image y grows down whereas UV v grows up. Clamp sufficiently to
+  // avoid folding tiny triangles around sharp texture changes.
+  slopes[2*i]=T.MathUtils.clamp((high[i+1]-high[i-1])*3,-1,1);
+  slopes[2*i+1]=T.MathUtils.clamp((high[i-w]-high[i+w])*3,-1,1);
+ }
+ const result={tex,w,h,slopes};entries.set(key,result);return result;
+}
+
 export function normalTexture(material,cache){
  const tex=material?.normalMap;
  if(!tex?.image||tex.channel!==0||material.normalMapType!==T.TangentSpaceNormalMap)return null;

@@ -19,7 +19,7 @@ import {fitEyeSize} from './eye-fit.js';
 import {facialHairKinds,facialHairPresets,facialHairColorKeys,defaultHairColor,facialHairColor,validFacialHair,facialHairThumbnail,loadFacialHair,createFacialHair,disposeFacialHair} from './facial-hair.js';
 import {roundEarContours} from './ear-shape.js';
 import {loadDetails,shapeDetailOffsets,breastDistanceId,moveBreastMass,stabilizeBreastGrowth} from './detail-shapes.js';
-import { garment, loadHairMaterial, installHairSurface, disposeHairSurface } from './clothing.js?v=20270101-hair-materials';
+import { garment, loadHairMaterial, installHairSurface, disposeHairSurface } from './clothing.js?v=20270101-stock-relief';
 import { smoothBody, detailedGarment, foldSettings, hasFolds, supportsRelief, importedRelief } from './surface-detail.js';
 import * as T from 'three';
 import { Male, Female, Child, getStage } from 'mannequin';
@@ -71,6 +71,8 @@ const cesiumNames={Skeleton_torso_joint_1:'Hips',Skeleton_torso_joint_2:'Spine',
  leg_joint_R_1:'Right hip',leg_joint_R_2:'Right knee',leg_joint_R_3:'Right ankle',leg_joint_R_5:'Right foot',leg_joint_L_1:'Left hip',leg_joint_L_2:'Left knee',leg_joint_L_3:'Left ankle',leg_joint_L_5:'Left foot'};
 let drag=null,detailPreview=null,previewRevision=0,previewPending=false;
 let shoulderAssist=null,shoulderSurface=null,rigAdapter=null,canonicalPoseFrames=null;
+const hairReliefCache=new WeakMap();
+const defaultHairRelief=.12;
 let glbAppearance={clay:false,relief:.15},glbMaterials=new Map(),glbHeightCache=new WeakMap(),glbMaterialEditor=createImportedMaterialEditor();
 let model,kind='makehuman',joints=[],selected=null,accessories=[],activeAccessory=null,glbData=null,busy=false,loading=false;
 let importedInfluencingBones=new Set();
@@ -1983,7 +1985,7 @@ function renderAccessories(){
   return x;
  }));
 }
-function addClothing({name,slot:location,source,clearance=.012,thickness,folds,libraryName,libraryFolder}){
+function addClothing({name,slot:location,source,clearance=.012,thickness,folds,hairRelief,libraryName,libraryFolder}){
  if(!bodyRig||!Object.hasOwn(slots,location))throw Error('Fitted clothing requires MakeHuman and a valid slot.');
  const mesh=garment(bodyRig,source);
  const spec=source.asset?catalog[source.asset]:Object.values(catalog).find(d=>d.cut&&d.cut===source.cut);
@@ -2003,12 +2005,12 @@ function addClothing({name,slot:location,source,clearance=.012,thickness,folds,l
  }
  bodyRig.mesh.add(mesh);
  slot=location;activeAccessory={name,slot,source,clearance,thickness,mesh,libraryName,libraryFolder};
- if(spec?.hair)mesh.userData.equipmentColor=true;
+ if(spec?.hair){mesh.userData.equipmentColor=true;activeAccessory.hairRelief=Number.isFinite(hairRelief)?T.MathUtils.clamp(hairRelief,0,.3):defaultHairRelief;}
  if(spec?.hair)setHairColor(bodyRig,"#"+mesh.material.color.getHexString());
  if(hasFolds(source.cut))activeAccessory.folds=foldSettings(folds);
  const a=activeAccessory;
  accessories.push(a);refreshBodyMasks();renderAccessories();renderAccessory();align();
- if(spec?.hair&&!spec.stock&&!spec.retired){
+ if(spec?.hair&&!spec.retired){
   a.hairMaterialReady=(async()=>{
    let loaded;
    try{
@@ -2365,6 +2367,10 @@ function renderAccessory(){
   }
   slider(box,'Clearance (model mm)',a.clearance*1000,0,60,1,val=>{a.clearance=val/1000;shoulderSurface?.restore(a.mesh);a.mesh.userData.fit(a.clearance,a.thickness);align();});
   slider(box,'Thickness (model mm)',a.thickness*1000,2,60,1,val=>{a.thickness=val/1000;shoulderSurface?.restore(a.mesh);a.mesh.userData.fit(a.clearance,a.thickness);align();});
+  if(catalog[a.source.asset]?.hair){
+   slider(box,'Hair relief (print mm)',a.hairRelief??defaultHairRelief,0,.3,.01,value=>{a.hairRelief=value;clearDetailPreview();});
+   const hint=document.createElement('p');hint.className='muted';hint.textContent='Physical strand detail in Smooth or Fine preview and STL; 0 = off.';box.append(hint);
+  }
   if(a.folds){
    const controls=document.createElement('details');controls.open=true;
    const title=document.createElement('summary');title.textContent='Fabric detail';controls.append(title);box.append(controls);
@@ -2478,7 +2484,7 @@ function openEquipmentSave(a){
 }
 function equipmentRecord(a,name,withGrip){
  const item={name,slot:a.slot};if(Number.isInteger(a.color))item.color=a.color;
- if(a.source)Object.assign(item,{source:a.source,clearance:a.clearance,thickness:a.thickness,folds:a.folds});
+ if(a.source)Object.assign(item,{source:a.source,clearance:a.clearance,thickness:a.thickness,folds:a.folds,hairRelief:a.hairRelief});
  else{
   const j=joints.find(j=>j.id===a.joint);
   if(!j)throw Error('Attachment joint no longer exists.');
@@ -2744,7 +2750,8 @@ function bakePose(level,preview=false){
     g=posedGeometry(o,points);g.computeVertexNormals();g.deleteAttribute('tangent');
    }else if(!level&&preview&&isBodySurface(o)&&Array.isArray(material))g=posedGeometry(o,points);
    else if(level&&isBodySurface(o))g=smoothBody(o,points,level,preview&&Array.isArray(o.material)&&!blendHead(),shoulderSurface?.reference(o));
-   else if(level&&a&&!a.source.preserveDetail&&o.userData.detailSurface)g=detailedGarment(o,points,level,a.source.cut,a.folds,pose,o.getWorldScale(new T.Vector3()).x);
+   else if(level&&a&&!a.source.preserveDetail&&o.userData.detailSurface)g=detailedGarment(o,points,level,a.source.cut,a.folds,pose,o.getWorldScale(new T.Vector3()).x,
+    printHair?{strength:(a.hairRelief??defaultHairRelief)*1.7/num('height'),cache:hairReliefCache}:null);
    else{
     g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(points,3));
     if((printHair||o.geometry).index)g.setIndex((printHair||o.geometry).index.clone());g.computeVertexNormals();
@@ -2801,6 +2808,8 @@ async function applyNeckBlend(group,settings,head=blendHead(),preview=false){
 async function previewDetail(force=false){
  if(extraction){msg('Finish reference fitting before opening the print detail preview.');return;}
  if(loading||busy||previewPending||!model)return;
+ await Promise.all(accessories.map(a=>a.hairMaterialReady));
+ if(loading||busy||previewPending||!model)return;
  if(detailPreview){clearDetailPreview();if(!force){msg('Editing pose');return;}}
  modelInspector.resetView();
  const settings=printSettings(),head=blendHead();
@@ -2825,6 +2834,7 @@ async function exportModel(){
  if(busy||previewPending||!model||loading)return;busy=true;$('export').disabled=$('export-glb').disabled=true;msg('Baking posed mesh…');
  let group;
  try{
+  await Promise.all(accessories.map(a=>a.hairMaterialReady));
   align();const exportKind=kind,s=printSettings(),convert=new T.Matrix4().makeRotationX(Math.PI/2),scale=new T.Matrix4().makeScale(s.height/1.7,s.height/1.7,s.height/1.7);convert.premultiply(scale);
   group=bakePose(s.quality);
   if(s.base){const g=base.geometry.clone();g.applyMatrix4(base.matrixWorld);group.add(new T.Mesh(g));}

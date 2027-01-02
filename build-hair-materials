@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bundle UVs and texture maps for the selected community hair styles."""
+"""Bundle UVs and texture maps for stock MakeHuman and selected community hair styles."""
 import argparse
 import base64
 import gzip
@@ -95,18 +95,15 @@ def uv_data(obj):
     return dict(uv=uv, triangles=triangles, corners=corners)
 
 
-def build(z, name):
-    prefix = 'hair/' + name + '/'
-    mapping = z.read(prefix + name + '.mhclo').decode()
-    field = lambda key: re.search(r'^'+key+r'\s+([^\r\n]+)', mapping, re.M).group(1).strip()
-    obj = z.read(prefix + field('obj_file')).decode()
-    original = z.read(prefix + field('material')).decode()
+def material_data(payload, original, read, companion_normal=None):
     fields = dict(line.strip().split(maxsplit=1) for line in original.splitlines() if len(line.strip().split(maxsplit=1)) == 2)
-    payload = uv_data(obj)
     payload.update(material=original, maps={}, alpha=False)
+    if companion_normal and 'normalmapTexture' not in fields:
+        fields['normalmapTexture'] = companion_normal
+        fields['normalmapIntensity'] = '0.65'
     for key, kind in [('diffuseTexture','map'),('normalmapTexture','normalMap'),('bumpmapTexture','bumpMap'),('specularmapTexture','specularIntensityMap')]:
         if key in fields:
-            payload['maps'][kind], alpha = texture(z.read(prefix + fields[key]), kind)
+            payload['maps'][kind], alpha = texture(read(fields[key]), kind)
             if kind == 'map':
                 payload['alpha'] = alpha
     assert 'map' in payload['maps']
@@ -114,20 +111,67 @@ def build(z, name):
     return payload
 
 
+def stock(path):
+    import numpy as np
+    with np.load(path.with_suffix('.mhpxy')) as mapping, np.load(path) as mesh:
+        assert b'licenseCC0' in mapping['lic_str'].tobytes()
+        assert mapping['basemesh'].tobytes() == b'hm08'
+        assert mesh['fvert'].shape == mesh['fuvs'].shape
+        uv = mesh['texco'].tolist()
+        triangles, corners = [], []
+        for vertices, texture_corners in zip(mesh['fvert'], mesh['fuvs']):
+            # Same deduplication/triangulation as build-stock-assets; keep
+            # each vertex's first corresponding UV in repeated quad corners.
+            pairs = {}
+            for v, t in zip(vertices, texture_corners):
+                pairs.setdefault(int(v), int(t))
+            v, t = list(pairs), list(pairs.values())
+            assert len(v) >= 3 and all(0 <= i < len(uv) for i in t)
+            for i in range(2, len(v)):
+                triangles.extend((v[0], v[i-1], v[i]))
+                corners.extend((t[0], t[i-1], t[i]))
+    mat = path.with_suffix('.mhmat').read_text()
+    companion = path.stem + '_normal.png'
+    # Short02 ships a corresponding normal map even though the original
+    # litsphere material disables it. Use it at a reduced strength.
+    return material_data(dict(uv=uv, triangles=triangles, corners=corners), mat,
+                         lambda name: (path.parent / name).read_bytes(),
+                         companion if (path.parent / companion).is_file() else None)
+
+
+def write(id, payload):
+    dst = OUT / (id+'.json.gz')
+    dst.write_bytes(gzip.compress(json.dumps(payload, separators=(',',':')).encode(), mtime=0))
+    print(dst.name, list(payload['maps']), payload['alpha'], dst.stat().st_size, flush=True)
+
+
+def build(z, name):
+    prefix = 'hair/' + name + '/'
+    mapping = z.read(prefix + name + '.mhclo').decode()
+    field = lambda key: re.search(r'^'+key+r'\s+([^\r\n]+)', mapping, re.M).group(1).strip()
+    obj = z.read(prefix + field('obj_file')).decode()
+    original = z.read(prefix + field('material')).decode()
+    return material_data(uv_data(obj), original, lambda name: z.read(prefix + name))
+
+
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     for kind in ('hair01','hair02','hair03'):
         p.add_argument('--'+kind, type=Path)
+    p.add_argument('--stock', type=Path, help='Extracted MakeHuman 1.3.0 data directory')
     args = p.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     for kind, path in vars(args).items():
         if not path:
             continue
+        if kind == 'stock':
+            meshes = sorted((path / 'hair').glob('*/*.npz'))
+            assert len(meshes) == 10
+            for mesh in meshes:
+                write('hair-mh-' + mesh.stem, stock(mesh))
+            continue
         with zipfile.ZipFile(path) as z:
             for id, (pack, name) in ASSETS.items():
                 if kind != pack:
                     continue
-                payload = build(z, name)
-                dst = OUT / (id+'.json.gz')
-                dst.write_bytes(gzip.compress(json.dumps(payload, separators=(',',':')).encode(), mtime=0))
-                print(dst.name, list(payload['maps']), payload['alpha'], dst.stat().st_size, flush=True)
+                write(id, build(z, name))
